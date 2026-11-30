@@ -321,12 +321,38 @@ class AxisArrows(Entity):
             Text(label, parent=holder, scale=15, color=col, origin=(0, 0), always_on_top=True)
 
 
+# 부서질 수 있는 부위 이름 (S-039). 전투 규칙 쪽 이름이 조금 달라도 받도록 PART_ALIASES로 맞춘다
+PARTS = ("track_l", "track_r", "barrel", "turret")
+PART_ALIASES = {
+    "left_track": "track_l", "track_left": "track_l", "ltrack": "track_l",
+    "right_track": "track_r", "track_right": "track_r", "rtrack": "track_r",
+    "gun": "barrel", "cannon": "barrel", "head": "turret",
+}
+PART_LABELS = {"track_l": "왼쪽 궤도", "track_r": "오른쪽 궤도", "barrel": "포신", "turret": "포탑"}
+
+
+def part_name(part: str) -> str:
+    """부위 이름을 이 모듈의 이름(PARTS)으로 맞춘다. 모르는 이름은 그대로 돌려준다."""
+    key = str(part).lower()
+    return PART_ALIASES.get(key, key)
+
+
+def part_label(part: str) -> str:
+    """부위의 한글 이름. 모르는 부위면 받은 이름 그대로."""
+    return PART_LABELS.get(part_name(part), str(part))
+
+
 class TankView(Entity):
     """탱크 한 대. 고양이를 닮은 둥글둥글한 2등신 모형이다.
 
     빵처럼 둥근 차체, 큰 돔 포탑(머리)에 귀와 얼굴, 짧고 통통한 포신, 큼직한 바퀴, 뒤에서 살랑거리는 꼬리.
     내 탱크는 주로 뒤에서 보게 되므로 귀와 꼬리처럼 뒤에서도 보이는 부분으로 표정을 낸다.
     모양만 바뀐 것이고 충돌 크기(core.trajectory.TANK_RADIUS)와 포신 끝 위치는 그대로다.
+
+    도탄, 부위 파손, 치명타가 눈으로 읽히도록 부위를 색과 모양으로 갈랐다 (S-039).
+      - 장갑 (은빛, 반짝이는 줄, 리벳): 비스듬한 앞 장갑판, 궤도 위 옆 치마, 머리 양옆의 귀마개 장갑. 여기는 튕긴다
+      - 약점 (살구색, 말랑한 모양): 뒤쪽 엔진 그릴, 머리 꼭대기 해치. 여기는 치명타
+      - 부위 (PARTS): 왼쪽·오른쪽 궤도, 포신, 포탑. set_broken으로 부서진 모습(회색 + 반창고 + 연기)을 켠다
     (내 탱크면) 좌표축, (상대면) 머리 위 이름표도 여기서 맡는다.
     """
 
@@ -344,27 +370,73 @@ class TankView(Entity):
         body = self.body
 
         bow = theme.rgb(*theme.TANK_BOW[k])
+        # 부위별 엔티티 (부서지면 색을 바꾸려고 모아 둔다)와 부서진 표시
+        self._part_ents: dict[str, list[Entity]] = {p: [] for p in PARTS}
+        self._part_marks: dict[str, Entity] = {}
+        self._broken: set[str] = set()
+        self._smoke_clock = 0.0
         # 궤도: 양옆의 짧고 둥근 덩어리 + 큼직한 흰 바퀴 세 개씩 (가운데는 몸 색 점)
         for side in (-1, 1):
-            toon_part(body, "sphere", dark, position=(side * (w / 2 + 0.02), 0.5, 0), scale=(0.8, 1.0, l + 0.1),
-                      outline=0.05)
+            track_name = "track_l" if side < 0 else "track_r"
+            track = toon_part(body, "sphere", dark, position=(side * (w / 2 + 0.02), 0.5, 0),
+                              scale=(0.8, 1.0, l + 0.1), outline=0.05)
+            self._part_ents[track_name].append(track)
             for zz in (-0.9, 0.0, 0.9):
                 Entity(parent=body, model="sphere", color=white, unlit=True,
                        position=(side * (w / 2 + 0.36), 0.5, zz), scale=(0.16, 0.66, 0.66))
-                Entity(parent=body, model="sphere", color=main, unlit=True,
-                       position=(side * (w / 2 + 0.43), 0.5, zz), scale=(0.1, 0.24, 0.24))
+                hub = Entity(parent=body, model="sphere", color=main, unlit=True,
+                             position=(side * (w / 2 + 0.43), 0.5, zz), scale=(0.1, 0.24, 0.24))
+                self._part_ents[track_name].append(hub)
+            self._part_marks[track_name] = self._bandage(body, (side * (w / 2 + 0.47), 0.62, 0.45), (0, 90, 0), 0.7)
         # 차체: 찹쌀떡처럼 둥글고 짧은 몸통, 배 쪽은 밝은 색으로 한 겹 더
         toon_part(body, "sphere", main, position=(0, 0.85, -0.05), scale=(w + 0.2, 1.3, l - 0.05), outline=0.05)
         Entity(parent=body, model="sphere", color=light, unlit=True, position=(0, 0.62, 0.3), scale=(w - 0.15, 0.9, l - 0.5))
-        # 옆구리의 흰 동그라미 무늬
+        # 장갑 1: 비스듬히 누운 앞 장갑판 (가슴받이). 반짝이는 줄과 리벳으로 단단하고 매끈해 보이게
+        glacis = Entity(parent=body, position=(0, 0.74, l / 2 - 0.2), rotation=(-48, 0, 0))
+        toon_part(glacis, "cube", theme.ARMOR, scale=(w - 0.7, 0.62, 0.12), outline=0.045)
+        Entity(parent=glacis, model="cube", color=theme.ARMOR_SHINE, unlit=True, position=(-0.25, 0.1, 0.065),
+               scale=(0.5, 0.07, 0.02), rotation=(0, 0, 20))
+        Entity(parent=glacis, model="cube", color=theme.ARMOR_SHINE, unlit=True, position=(-0.08, -0.02, 0.065),
+               scale=(0.26, 0.05, 0.02), rotation=(0, 0, 20))
+        for rx in (-0.6, 0.6):
+            for ry in (-0.2, 0.2):
+                Entity(parent=glacis, model="sphere", color=theme.ARMOR_RIVET, unlit=True,
+                       position=(rx, ry, 0.065), scale=0.09)
+        # 장갑 2: 궤도 위를 덮는 옆 치마. 아래가 바깥으로 벌어져 비스듬하다 (옆에서 쏘면 튕기는 면)
         for side in (-1, 1):
-            Entity(parent=body, model="sphere", color=white, unlit=True,
-                   position=(side * (w / 2 + 0.03), 1.0, -0.7), scale=(0.12, 0.34, 0.34))
+            skirt = Entity(parent=body, position=(side * (w / 2 + 0.34), 1.0, -0.05), rotation=(0, 0, side * 24))
+            toon_part(skirt, "cube", theme.ARMOR, scale=(0.1, 0.34, l - 0.9), outline=0.04)
+            Entity(parent=skirt, model="cube", color=theme.ARMOR_SHINE, unlit=True, position=(side * 0.055, 0.05, 0.3),
+                   scale=(0.02, 0.05, 0.7))
+            for zz in (-0.9, 0.9):
+                Entity(parent=skirt, model="sphere", color=theme.ARMOR_RIVET, unlit=True,
+                       position=(side * 0.06, -0.06, zz), scale=0.08)
+        # 약점 1: 뒤쪽 엔진 그릴. 살구색 둥근 판에 틈 세 줄 (뒤에서 맞으면 아프다)
+        toon_part(body, "sphere", theme.WEAK, position=(0, 0.72, -l / 2 + 0.2), scale=(1.5, 0.74, 0.5), outline=0.04)
+        for gy in (-0.16, 0.0, 0.16):
+            Entity(parent=body, model="cube", color=theme.WEAK_DARK, unlit=True,
+                   position=(0, 0.72 + gy, -l / 2 - 0.04), scale=(1.0 - abs(gy) * 1.6, 0.06, 0.04))
 
         # 머리(포탑): 몸보다 큰 돔 (2등신)과 밝은 정수리
         head_y, head_z = TURRET_HEIGHT + 0.35, 0.05
         hx, hy, hz = 1.2, 1.0, 1.15          # 머리 타원체의 반지름 (얼굴 부품을 표면에 붙일 때 쓴다)
-        toon_part(body, "sphere", main, position=(0, head_y, head_z), scale=(2 * hx, 2 * hy, 2 * hz), outline=0.05)
+        head = toon_part(body, "sphere", main, position=(0, head_y, head_z), scale=(2 * hx, 2 * hy, 2 * hz),
+                         outline=0.05)
+        self._part_ents["turret"].append(head)
+        self._part_marks["turret"] = self._bandage(body, (0.62, head_y + 0.62, head_z + 0.72), (-38, 25, 12), 0.75)
+        # 장갑 3: 머리 양옆의 귀마개 장갑 (포탑 옆면). 둥근 은빛 판에 반짝이는 줄
+        for side in (-1, 1):
+            toon_part(body, "sphere", theme.ARMOR, position=(side * (hx - 0.02), head_y - 0.2, head_z - 0.42),
+                      scale=(0.2, 0.62, 0.68), outline=0.04)
+            Entity(parent=body, model="sphere", color=theme.ARMOR_SHINE, unlit=True,
+                   position=(side * (hx + 0.07), head_y - 0.08, head_z - 0.34), scale=(0.05, 0.1, 0.26))
+            Entity(parent=body, model="sphere", color=theme.ARMOR_RIVET, unlit=True,
+                   position=(side * (hx + 0.07), head_y - 0.36, head_z - 0.46), scale=0.08)
+        # 약점 2: 머리 꼭대기 해치. 살구색 둥근 뚜껑과 손잡이 (위에서 떨어지는 포탄에 아프다)
+        toon_part(body, "sphere", theme.WEAK, position=(0, head_y + hy - 0.05, head_z - 0.2), scale=(0.66, 0.16, 0.66),
+                  outline=0.035)
+        Entity(parent=body, model="sphere", color=theme.WEAK_DARK, unlit=True,
+               position=(0, head_y + hy + 0.04, head_z - 0.2), scale=(0.24, 0.08, 0.1))
         Entity(parent=body, model="sphere", color=light, unlit=True, position=(0, head_y + 0.62, head_z - 0.1),
                scale=(1.5, 0.74, 1.45))
 
@@ -416,8 +488,10 @@ class TankView(Entity):
         self.turret = Entity(parent=self, position=MUZZLE_LOCAL)
         self.barrel = Entity(parent=self.turret)
         # 짧고 통통한 흰 포신 + 나팔처럼 벌어진 포구 (몸 색 띠)
-        toon_part(self.barrel, "sphere", theme.rgb(250, 252, 255), position=(0, 0, -BARREL_LENGTH / 2 - 0.1),
-                  scale=(0.42, 0.42, BARREL_LENGTH + 0.3), outline=0.045)
+        tube = toon_part(self.barrel, "sphere", theme.rgb(250, 252, 255), position=(0, 0, -BARREL_LENGTH / 2 - 0.1),
+                         scale=(0.42, 0.42, BARREL_LENGTH + 0.3), outline=0.045)
+        self._part_ents["barrel"].append(tube)
+        self._part_marks["barrel"] = self._bandage(self.barrel, (0, 0.2, -BARREL_LENGTH / 2), (90, 0, 0), 0.6)
         toon_part(self.barrel, "sphere", main, position=(0, 0, -0.18), scale=(0.56, 0.56, 0.42), outline=0.045)
         Entity(parent=self.barrel, model="sphere", color=theme.TANK_EYE, unlit=True, position=(0, 0, 0.0),
                scale=(0.34, 0.34, 0.16))
@@ -426,6 +500,38 @@ class TankView(Entity):
         self.label: Entity | None = None
         self._label_text: Text | None = None
         self._label_hp_bar: Entity | None = None
+
+    @staticmethod
+    def _bandage(parent, position, rotation, size: float) -> Entity:
+        """부서진 부위에 붙는 X자 반창고. 처음에는 숨겨 둔다."""
+        mark = Entity(parent=parent, position=position, rotation=rotation, enabled=False)
+        for tilt in (45, -45):
+            Entity(parent=mark, model="cube", color=theme.OUTLINE, unlit=True, rotation=(0, 0, tilt),
+                   scale=(size + 0.08, size * 0.3 + 0.08, 0.03))
+            Entity(parent=mark, model="cube", color=theme.BANDAGE, unlit=True, rotation=(0, 0, tilt),
+                   scale=(size, size * 0.3, 0.05))
+        return mark
+
+    def set_broken(self, part: str, broken: bool = True) -> None:
+        """부위 하나를 부서진 모습으로 바꾸거나 되돌린다. 모르는 부위 이름은 무시한다.
+
+        부서지면 그 부위가 회색이 되고 X자 반창고가 붙으며, update에서 그 자리에 검은 연기가 난다.
+        """
+        part = part_name(part)
+        if part not in self._part_ents or (part in self._broken) == broken:
+            return
+        for ent in self._part_ents[part]:
+            if broken:
+                ent.original_color = ent.color
+                ent.color = theme.BROKEN
+            else:
+                ent.color = getattr(ent, "original_color", ent.color)
+        self._part_marks[part].enabled = broken
+        (self._broken.add if broken else self._broken.discard)(part)
+
+    def broken_parts(self) -> set[str]:
+        """지금 부서진 모습인 부위들."""
+        return set(self._broken)
 
     def set_pose(self, pos: Vec3, yaw_deg: float) -> None:
         """월드 위치와 게임 yaw를 반영한다."""
@@ -449,6 +555,16 @@ class TankView(Entity):
         self.body.scale = (1 - 0.012 * breath, 1 + 0.025 * breath, 1 - 0.012 * breath)
         self.tail.rotation_y = 18 * math.sin(self._clock * 2.4)
         self.tail.rotation_x = 6 * math.sin(self._clock * 1.7)
+        if self._broken:
+            # 부서진 부위에서 0.45초마다 검은 연기 한 덩이
+            self._smoke_clock += time.dt
+            if self._smoke_clock >= 0.45:
+                self._smoke_clock = 0.0
+                from client import effects
+                for part in self._broken:
+                    wp = self._part_marks[part].world_position
+                    effects.Puff((wp.x, wp.y, wp.z), size=0.35, grow=2.4, life=1.0, rise=1.6,
+                                 col=(0.35, 0.33, 0.42, 0.7))
         if self.marker.enabled:
             self.marker.rotation_y = self._clock * 90
             self.marker.y = 4.2 + 0.18 * math.sin(self._clock * 3)

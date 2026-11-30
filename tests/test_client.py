@@ -662,3 +662,33 @@ def test_gui_four_hud(mode):
         pytest.skip("화면 테스트 환경 없음 (Linux는 xvfb-run, 그 밖은 TANK_GUI_TEST=1)")
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=240, cwd=root)
     assert result.returncode == 0 and result.stdout.strip().endswith("OK"), result.stdout[-2000:] + result.stderr[-2000:]
+
+
+def test_cone_velocities_point_along_direction():
+    """도탄 불꽃은 튕겨 나간 쪽으로 쏟아진다: 모든 조각이 그 방향 성분을 갖고, seed가 같으면 같다."""
+    from client import effects
+    d = (0.0, 0.6, 0.8)
+    vs = effects.cone_velocities(7, d, 20, 10.0, spread=0.5)
+    assert len(vs) == 20
+    assert all(v[0] * d[0] + v[1] * d[1] + v[2] * d[2] > 0 for v in vs)
+    assert all(5.4 <= math.sqrt(v[0] ** 2 + v[1] ** 2 + v[2] ** 2) <= 11.1 for v in vs)
+    assert vs == effects.cone_velocities(7, d, 20, 10.0, spread=0.5)
+    # 방향이 0벡터여도 멈추지 않고 위쪽으로 본다
+    assert all(v[1] > 0 for v in effects.cone_velocities(1, (0, 0, 0), 8, 5.0, spread=0.3))
+
+
+def test_reflect_mirrors_direction_on_face():
+    """면에서 튕긴 방향: 수직으로 맞으면 되돌아가고, 비스듬히 맞으면 면을 따라 미끄러진다."""
+    from client import effects
+    assert effects.reflect((0, -1, 0), (0, 1, 0)) == pytest.approx((0, 1, 0))
+    assert effects.reflect((1, -1, 0), (0, 2, 0)) == pytest.approx((1, 1, 0))
+    assert effects.reflect((1, 0, 0), (0, 0, 0)) == pytest.approx((-1, 0, 0))
+
+
+def test_part_names_and_labels():
+    """부위 이름: 다른 표기도 같은 부위로 맞추고, 한글 이름을 돌려준다."""
+    assert scene.PARTS == ("track_l", "track_r", "barrel", "turret")
+    assert scene.part_name("LEFT_TRACK") == "track_l" and scene.part_name("gun") == "barrel"
+    assert scene.part_name("track_r") == "track_r" and scene.part_name("무엇") == "무엇"
+    assert scene.part_label("right_track") == "오른쪽 궤도" and scene.part_label("turret") == "포탑"
+    assert scene.part_label("모름") == "모름"
