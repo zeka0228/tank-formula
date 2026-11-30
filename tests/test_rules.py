@@ -21,7 +21,13 @@ from core.protocol import (
     Aim, Drive, ErrorMsg, Fire, FlightDone, MatchOver, MatchStart, Ready,
     ShotFired, ShotRejected, TankStateUpdate, Turn,
 )
+from core.terrain import Terrain
+from core.trajectory import basis
 from core.types import CompiledShot, FormulaError, Impact, LevelSpec, ShotResult, ShotSpec
+
+# fake_core가 바꿔 끼우기 전의 B 실제 구현 (통합 테스트용)
+REAL_SIMULATE = trajectory.simulate_shot
+REAL_MUZZLE = trajectory.muzzle_position
 
 LEVEL = LevelSpec(
     id=1, name="테스트", funcs=frozenset(), allow_pow=False, allow_piecewise=False,
@@ -61,9 +67,26 @@ def fake_simulate_shot(shot, muzzle, yaw_deg, terrain, tanks, shooter_id):
     return ShotResult(samples=[(0.0, muzzle), (impact.t, impact.pos)], impact=impact)
 
 
+class FlatTerrain:
+    """높이가 항상 0인 평지. 이동과 피해 테스트가 B의 실제 지형 모양에 흔들리지 않게 쓴다 (B-001)."""
+
+    size = 120.0
+
+    def height(self, x, z):
+        return 0.0
+
+    def in_bounds(self, x, z):
+        half = self.size / 2
+        return -half <= x <= half and -half <= z <= half
+
+
+FLAT = FlatTerrain()
+
+
 @pytest.fixture(autouse=True)
 def fake_core(monkeypatch):
-    """A, B의 함수를 가짜로 바꾼다. 실제 구현이 병합된 뒤에도 규칙만 따로 검증하기 위함."""
+    """A, B의 함수와 지형을 가짜로 바꾼다. 실제 구현이 병합된 뒤에도 규칙만 따로 검증하기 위함."""
+    monkeypatch.setattr(rules, "_terrain", lambda seed, level_id: FLAT)
     monkeypatch.setattr(levels, "get_level", lambda level_id: LEVEL)
     monkeypatch.setattr(formula, "compile_shot", fake_compile_shot)
     monkeypatch.setattr(trajectory, "simulate_shot", fake_simulate_shot)
@@ -91,7 +114,7 @@ def place(s, tank_id, x, z):
     """테스트용으로 탱크를 (x, z)로 옮긴다 (평지 stub이면 y = 0)."""
     t = s.tank(tank_id)
     tanks = list(s.tanks)
-    tanks[tank_id] = replace(t, pos=(x, rules._terrain(s.seed).height(x, z), z))
+    tanks[tank_id] = replace(t, pos=(x, rules._terrain(s.seed, s.level_id).height(x, z), z))
     return replace(s, tanks=tuple(tanks))
 
 
@@ -117,9 +140,11 @@ def test_new_match_same_seed_same_positions():
     assert a.tanks != c.tanks
 
 
-def test_new_match_tanks_on_terrain_and_apart():
+def test_new_match_tanks_on_terrain_and_apart(monkeypatch):
+    """시작 위치는 B의 실제 지형(Terrain) 높이에 붙어야 한다."""
+    terrain = Terrain.for_level(11, 1)
+    monkeypatch.setattr(rules, "_terrain", lambda seed, level_id: terrain)
     s, _ = rules.new_match(11, 1, ["A", "B", "C"])
-    terrain = rules._terrain(11)
     for t in s.tanks:
         assert terrain.in_bounds(t.pos[0], t.pos[2])
         assert t.pos[1] == terrain.height(t.pos[0], t.pos[2])
@@ -225,9 +250,9 @@ def test_splash_damage_by_distance():
     s = started()
     s = place(s, 1, 10.0, 0.0)
     b = s.tank(1)
-    # 구 중심(바닥 + 1 m) 높이에서 수평으로 2.5 m 떨어진 지면 착탄 → 평지 stub에서는 d = √(2.5² + 1²)
+    # 구 중심(바닥 + 1 m)에서 수평으로 2.5 m 떨어진 지면 착탄 → 평지에서는 d = √(2.5² + 1²)
     s, ev = rules.apply(s, Fire(0, ShotSpec("ground:12.5,0", "0"), 1), now=1)
-    d = math.dist(_center(b), (12.5, 0.0, 0.0))
+    d = math.dist(_center(b), ev[0].impact.pos)
     expected = round(30 * (1 - d / 5))
     assert ev[0].damages[0].id == 1 and ev[0].damages[0].amount == expected
     assert s.tank(1).hp == 100 - expected
@@ -319,6 +344,13 @@ def test_drive_moves_forward_and_uses_fuel():
     assert ev == [TankStateUpdate(0, t.pos, t.yaw, t.fuel, 7)]
 
 
+@pytest.mark.parametrize("yaw", [0.0, 37.0, 90.0, 200.0])
+def test_forward_matches_trajectory_basis(yaw):
+    """이동 방향과 포탄의 정면 방향(B의 basis)이 같아야 한다."""
+    (fx, _, fz), _ = basis(yaw)
+    assert rules.forward_vector(yaw) == pytest.approx((fx, fz))
+
+
 def test_drive_direction_follows_yaw():
     s = started()
     s = place(s, 0, 0.0, 0.0)
@@ -399,7 +431,7 @@ def test_drive_blocked_by_other_tank():
 
 def test_drive_blocked_at_map_edge():
     s = started()
-    half = rules._terrain(s.seed).size / 2
+    half = rules._terrain(s.seed, s.level_id).size / 2
     s = place(s, 0, half - 0.1, 0.0)
     s = rules._replace_tank(s, replace(s.tank(0), yaw=0.0))
     s, _ = rules.apply(s, Drive(0, 1.0, 0.0, 0.1, 1), now=1)
@@ -424,7 +456,7 @@ class _RampTerrain:
 @pytest.mark.parametrize("deg, moves", [(30.0, True), (40.0, False)])
 def test_drive_slope_limit(monkeypatch, deg, moves):
     terrain = _RampTerrain(math.tan(math.radians(deg)))
-    monkeypatch.setattr(rules, "_terrain", lambda seed: terrain)
+    monkeypatch.setattr(rules, "_terrain", lambda seed, level_id: terrain)
     s = started()
     s = place(s, 0, 0.0, 0.0)
     s = rules._replace_tank(s, replace(s.tank(0), yaw=0.0))
@@ -438,7 +470,7 @@ def test_drive_slope_limit(monkeypatch, deg, moves):
 
 def test_drive_downhill_always_allowed(monkeypatch):
     terrain = _RampTerrain(math.tan(math.radians(60)))
-    monkeypatch.setattr(rules, "_terrain", lambda seed: terrain)
+    monkeypatch.setattr(rules, "_terrain", lambda seed, level_id: terrain)
     s = started()
     s = place(s, 0, 1.0, 0.0)
     s = rules._replace_tank(s, replace(s.tank(0), yaw=180.0))   # -x 쪽(내리막)으로
@@ -545,3 +577,40 @@ def test_three_players_skip_destroyed():
     assert s.tank(1).hp == 0
     s, ev = finish_flight(s, now=4)
     assert s.phase == "aim" and s.turn_player == 2    # 파괴된 B는 건너뜀
+
+
+def test_fire_with_real_trajectory_and_terrain(monkeypatch):
+    """B의 실제 지형과 궤적으로 A가 B를 포물선으로 맞히면 직격 피해가 들어간다.
+
+    수식(A)은 아직 가짜라서, 포신 끝에서 B 충돌 구 중심까지 t = 1에 닿는 포물선을 직접 만든다.
+    """
+    terrain = Terrain.for_level(42, 1)
+    monkeypatch.setattr(rules, "_terrain", lambda seed, level_id: terrain)
+    monkeypatch.setattr(trajectory, "simulate_shot", REAL_SIMULATE)
+    monkeypatch.setattr(trajectory, "muzzle_position", REAL_MUZZLE)
+    s = started()
+    a, b = s.tank(0), s.tank(1)
+    # A가 B를 정면으로 바라보게 한다
+    yaw = math.degrees(math.atan2(b.pos[2] - a.pos[2], b.pos[0] - a.pos[0]))
+    s, _ = rules.apply(s, Aim(0, yaw), now=1)
+    m = REAL_MUZZLE(s.tank(0))
+    target = _center(b)
+    dist = math.hypot(target[0] - m[0], target[2] - m[2])
+    dy = target[1] - m[1]
+    peak = 30.0   # 가운데 언덕을 넘도록 높게
+
+    def compile_arc(spec, level):
+        return CompiledShot(
+            fx=lambda t: dist * t,
+            fy=lambda t: dy * t + 4 * peak * t * (1 - t),
+            fz=lambda t: 0.0,
+            cost=5, canonical=(spec.x, spec.y, spec.z),
+        )
+
+    monkeypatch.setattr(formula, "compile_shot", compile_arc)
+    s, ev = rules.apply(s, Fire(0, ShotSpec("arc", "arc"), 1), now=2)
+    fired = ev[0]
+    assert isinstance(fired, ShotFired)
+    assert fired.impact.kind == "tank" and fired.impact.tank_id == 1
+    hit = {d.id: d for d in fired.damages}
+    assert hit[1].amount >= rules.DIRECT_DAMAGE and s.tank(1).hp == hit[1].hp

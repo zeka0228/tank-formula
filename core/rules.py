@@ -100,9 +100,12 @@ class GameState:
 
 
 @lru_cache(maxsize=8)
-def _terrain(seed: int) -> Terrain:
-    """seed별 지형. 만들 때 계산이 많을 수 있어서 캐시한다 (Terrain은 바뀌지 않는다고 본다)."""
-    return Terrain(seed)
+def _terrain(seed: int, level_id: int) -> Terrain:
+    """seed와 레벨별 지형. 레벨 1은 언덕이 낮다 (Terrain.for_level).
+
+    만들 때 계산이 많아서 캐시한다 (Terrain은 만든 뒤 바뀌지 않는다).
+    """
+    return Terrain.for_level(seed, level_id)
 
 
 def forward_vector(yaw_deg: float) -> tuple[float, float]:
@@ -110,7 +113,7 @@ def forward_vector(yaw_deg: float) -> tuple[float, float]:
 
     yaw 0 = 월드 +x, 반시계 증가 (02 · TankState). 위에서 내려다본 x-z 평면에서
     수학 좌표처럼 (cos, sin)을 쓴다. 포탄 회전(trajectory의 R_yaw)과 같아야 하므로
-    B와 맞춰 확인해야 한다 (인수인계 참고).
+    trajectory.basis(yaw)의 정면 벡터와 같다 (B가 정한 좌표 방향).
     """
     r = math.radians(yaw_deg)
     return math.cos(r), math.sin(r)
@@ -184,7 +187,7 @@ def new_match(seed: int, level_id: int, names: list[str]) -> tuple[GameState, li
         levels.get_level(level_id)  # 범위 밖 레벨이면 여기서 ValueError
     except NotImplementedError:
         pass  # A의 levels가 아직 stub이면 검사를 건너뛴다
-    terrain = _terrain(seed)
+    terrain = _terrain(seed, level_id)
     tanks = tuple(
         TankState(id=i, name=name, pos=pos, yaw=yaw, hp=MAX_HP, fuel=FUEL_PER_TURN)
         for i, (name, (pos, yaw)) in enumerate(zip(names, _spawn_positions(seed, len(names), terrain)))
@@ -298,7 +301,7 @@ def _on_drive(state: GameState, cmd: Drive) -> tuple[GameState, list[Event]]:
         x = tank.pos[0] + fx * dist * sign
         z = tank.pos[2] + fz * dist * sign
         if _can_move(state, tank, x, z, dist):
-            y = _terrain(state.seed).height(x, z)
+            y = _terrain(state.seed, state.level_id).height(x, z)
             tank = replace(tank, pos=(x, y, z), fuel=max(0.0, tank.fuel - dist))
 
     state = _replace_tank(state, tank)
@@ -310,7 +313,7 @@ def _on_drive(state: GameState, cmd: Drive) -> tuple[GameState, list[Event]]:
 
 def _can_move(state: GameState, tank: TankState, x: float, z: float, dist: float) -> bool:
     """(x, z)로 옮겨도 되는지. 지도 밖, 가파른 오르막, 탱크끼리 겹침을 막는다."""
-    terrain = _terrain(state.seed)
+    terrain = _terrain(state.seed, state.level_id)
     if not terrain.in_bounds(x, z):
         return False
     # 경사: 오르막일 때만 막는다. 내리막은 아무리 가팔라도 내려갈 수 있다.
@@ -362,7 +365,7 @@ def _on_fire(state: GameState, cmd: Fire, now: float) -> tuple[GameState, list[E
     shooter = state.tank(cmd.player_id)
     muzzle = trajectory.muzzle_position(shooter)
     result = trajectory.simulate_shot(
-        compiled, muzzle, shooter.yaw, _terrain(state.seed), list(state.tanks), shooter.id,
+        compiled, muzzle, shooter.yaw, _terrain(state.seed, state.level_id), list(state.tanks), shooter.id,
     )
     impact = result.impact
 
