@@ -46,7 +46,22 @@ def setup_korean_font() -> Path | None:
     if font is None:
         print("경고: 한글 폰트를 찾지 못했습니다. assets/fonts/NanumGothic.ttf를 확인하세요.")
         return None
-    # Ursina는 fonts_folder 안에서 파일 이름으로 폰트를 찾는다
+    # B-007: Ursina 7은 fonts_folder를 시작할 때만 읽어서, 창을 만든 뒤 바꾸면 검색되지 않는다.
+    # 그래서 폰트 폴더를 Panda3D 모델 검색 경로에 직접 넣는다 (Ursina 8도 같은 경로로 찾는다).
+    register_font_dir(font.parent)
     application.fonts_folder = font.parent
     Text.default_font = font.name
     return font
+
+
+def register_font_dir(folder: Path) -> bool:
+    """folder를 Panda3D 모델 검색 경로 맨 앞에 넣는다. 이미 있으면 그대로 두고 False."""
+    from panda3d.core import Filename, getModelPath
+
+    fn = Filename.fromOsSpecific(str(folder))
+    path = getModelPath()
+    for i in range(path.getNumDirectories()):
+        if path.getDirectory(i) == fn:
+            return False
+    path.prependDirectory(fn)
+    return True
