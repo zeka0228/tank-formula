@@ -95,6 +95,7 @@ class AudioPlayer:
         self._sounds: dict[str, object | None] = {}
         self._looping: set[str] = set()     # 지금 울리고 있어야 하는 반복 소리
         self._bgm_on = False
+        self.background = False             # 창이 백그라운드면 True: 효과음을 내지 않고 반복 소리 음량을 0으로
 
     # 읽기 ---------------------------------------------------------------------
     def _get(self, name: str, music: bool = False):
@@ -124,7 +125,7 @@ class AudioPlayer:
     # 효과음 --------------------------------------------------------------------
     def play(self, name: str, volume: float = 1.0) -> None:
         """효과음을 한 번 낸다. volume은 표의 기본 음량에 곱해진다."""
-        if self.muted or name not in SFX_VOLUME:
+        if self.muted or self.background or name not in SFX_VOLUME:
             return
         sound = self._get(name)
         if sound is None:
@@ -155,7 +156,8 @@ class AudioPlayer:
         """소리 하나를 반복으로 틀기 시작한다."""
         sound = self._get(name, music)
         if sound is not None:
-            self._safe(lambda: (sound.setLoop(True), sound.setVolume(volume), sound.play()))
+            vol = 0.0 if self.background else volume
+            self._safe(lambda: (sound.setLoop(True), sound.setVolume(vol), sound.play()))
 
     # BGM ----------------------------------------------------------------------
     def start_bgm(self) -> None:
@@ -181,3 +183,23 @@ class AudioPlayer:
             for name in self._looping:
                 self._start_loop(name, LOOP_VOLUME[name])
         return self.muted
+
+    # 백그라운드 -----------------------------------------------------------------
+    def set_background(self, background: bool) -> None:
+        """창이 포커스를 잃으면 소리를 줄이고, 돌아오면 되살린다. 매 프레임 불러도 바뀔 때만 동작한다.
+
+        반복 소리는 멈추지 않고 음량만 0으로 둔다. 그래서 돌아왔을 때 BGM이 처음부터 다시 시작하지 않는다.
+        M 키 음소거와는 따로 기억한다 (백그라운드에서 돌아와도 M으로 끈 소리는 꺼진 채로).
+        """
+        if background == self.background:
+            return
+        self.background = background
+        if self.muted:
+            return
+        playing = [(BGM, BGM_VOLUME)] if self._bgm_on else []
+        playing += [(n, LOOP_VOLUME[n]) for n in self._looping]
+        for name, volume in playing:
+            sound = self._sounds.get(name)
+            if sound is not None:
+                vol = 0.0 if background else volume
+                self._safe(lambda snd=sound, v=vol: snd.setVolume(v))
