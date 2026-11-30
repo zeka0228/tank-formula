@@ -505,7 +505,7 @@ SECTIONS = [
     ("verse", ["D", "A", "Bm", "F#m", "G", "D", "Em", "A"]),
     ("pre", ["G", "A", "Bm", "A"]),
     ("chorus", ["G", "A", "F#m", "Bm", "G", "A", "D", "D"]),
-    ("break", ["G", "A", "D", "Bm", "G", "A", "F#m", "Bm"]),
+    ("break", ["D", "A", "D", "Bm", "G", "A", "F#m", "Bm"]),
     ("pre", ["G", "A", "Bm", "A"]),
     ("chorus2", ["G", "A", "F#m", "Bm", "G", "A", "D", "D"]),
 ]
