@@ -78,10 +78,11 @@ def contour_rgba(grid: Sequence[Sequence[float]], px: int = MAP_PX, bands: int =
             b = bands_px[r][c]
             edge = (c + 1 < px and bands_px[r][c + 1] != b) or (r + 1 < px and bands_px[r + 1][c] != b)
             if edge:
-                out += bytes((215, 225, 205, 255))
+                out += bytes((250, 255, 245, 255))
             else:
-                g = 52 + b * 10
-                out += bytes((30 + b * 6, g, 32 + b * 4, 255))
+                # 낮은 곳 진한 풀색 → 높은 곳 연두 (파스텔)
+                k = b / max(1, bands - 1)
+                out += bytes((round(120 + 80 * k), round(196 + 40 * k), round(128 + 6 * k), 255))
     return bytes(out)
 
 
@@ -91,10 +92,12 @@ def contour_rgba(grid: Sequence[Sequence[float]], px: int = MAP_PX, bands: int =
 
 from PIL import Image  # noqa: E402  (ursina가 Pillow를 같이 설치한다)
 from ursina import Entity, Mesh, Text, Texture, camera, color, window  # noqa: E402
+from ursina.models.procedural.quad import Quad  # noqa: E402
 
-PX = 1 / 900
-PANEL_COLOR = color.rgba32(20, 30, 45, 215)
-TANK_MAP_COLORS = [color.rgb32(90, 150, 255), color.rgb32(235, 90, 70)]
+from client import theme  # noqa: E402
+
+PX = theme.PX
+TANK_MAP_COLORS = theme.HP_COLORS
 
 
 def _triangle_mesh() -> Mesh:
@@ -111,28 +114,29 @@ class Minimap(Entity):
         panel_w, panel_h = 258 * PX, 312 * PX
         x0 = half_w - 16 * PX - panel_w
         y0 = 0.5 - 84 * PX
-        Entity(parent=self, model="quad", origin=(-0.5, 0.5), position=(x0, y0), scale=(panel_w, panel_h), color=PANEL_COLOR)
-        self.title = Text("미니맵 · 흰 부채꼴 = 시야", parent=self, position=(x0 + 10 * PX, y0 - 10 * PX),
-                          origin=(-0.5, 0.5), scale=0.55, color=color.rgb32(200, 205, 215))
+        theme.panel(self, (x0, y0), (panel_w, panel_h))
+        self.title = Text("미니맵 · 파란 부채꼴 = 시야", parent=self, position=(x0 + 12 * PX, y0 - 12 * PX, -0.01),
+                          origin=(-0.5, 0.5), scale=0.55, color=theme.TEXT_SUB)
         self.map_size = MAP_PX * PX
         # 지도 영역의 중심 (UI 좌표)
-        self.map_root = Entity(parent=self, position=(x0 + 9 * PX + self.map_size / 2, y0 - 34 * PX - self.map_size / 2))
-        self.map_img = Entity(parent=self.map_root, model="quad", scale=self.map_size, color=color.white)
-        Text("N", parent=self.map_root, position=(self.map_size / 2 - 10 * PX, self.map_size / 2 - 8 * PX, -0.03),
-             origin=(0, 0), scale=0.6)
+        self.map_root = Entity(parent=self, position=(x0 + 9 * PX + self.map_size / 2, y0 - 34 * PX - self.map_size / 2,
+                                                      -0.01))
+        self.map_img = Entity(parent=self.map_root, model=Quad(radius=0.04), scale=self.map_size, color=color.white)
+        Text("N", parent=self.map_root, position=(self.map_size / 2 - 10 * PX, self.map_size / 2 - 10 * PX, -0.03),
+             origin=(0, 0), scale=0.65, color=theme.ACCENT_DARK)
         # 축척 막대: 20 m
         bar_len = self.map_size * SCALE_BAR_M / 120.0
         self.scale_bar = Entity(parent=self.map_root, model="quad", origin=(-0.5, 0),
                                 position=(-self.map_size / 2 + 10 * PX, -self.map_size / 2 + 12 * PX, -0.03),
-                                scale=(bar_len, 2 * PX), color=color.white)
+                                scale=(bar_len, 2 * PX), color=theme.TEXT)
         self.scale_text = Text(f"{SCALE_BAR_M} m", parent=self.map_root,
                                position=(-self.map_size / 2 + 14 * PX + bar_len, -self.map_size / 2 + 12 * PX, -0.03),
-                               origin=(-0.5, 0), scale=0.5)
-        self.wedge = Entity(parent=self.map_root, z=-0.01, color=color.rgba32(255, 255, 255, 50))
-        self.preview = Entity(parent=self.map_root, z=-0.02, color=color.rgb32(255, 150, 60))
+                               origin=(-0.5, 0), scale=0.5, color=theme.TEXT)
+        self.wedge = Entity(parent=self.map_root, z=-0.01, color=color.rgba32(40, 140, 255, 70))
+        self.preview = Entity(parent=self.map_root, z=-0.02, color=theme.PREVIEW)
         self.tanks: dict[int, Entity] = {}
-        self.footer = Text("", parent=self, position=(x0 + 10 * PX, y0 - panel_h + 22 * PX), origin=(-0.5, 0.5),
-                           scale=0.55, color=color.rgb32(200, 205, 215))
+        self.footer = Text("", parent=self, position=(x0 + 12 * PX, y0 - panel_h + 24 * PX, -0.01), origin=(-0.5, 0.5),
+                           scale=0.58, color=theme.TEXT)
         self.world_size = 120.0
 
     # 판 시작 때 한 번 ---------------------------------------------------------
@@ -141,7 +145,7 @@ class Minimap(Entity):
         self.world_size = size
         img = Image.frombytes("RGBA", (MAP_PX, MAP_PX), contour_rgba(grid))
         self.map_img.texture = Texture(img)
-        self.title.text = f"미니맵 · 흰 부채꼴 = 시야 · {size:g} × {size:g} m"
+        self.title.text = f"미니맵 · 파란 부채꼴 = 시야 · {size:g} × {size:g} m"
         self.scale_bar.scale_x = self.map_size * SCALE_BAR_M / size
 
     # 매 프레임 ---------------------------------------------------------------

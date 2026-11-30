@@ -149,16 +149,18 @@ def allowed_hint(level: LevelSpec | None) -> str:
 # ---------------------------------------------------------------------------
 
 from ursina import Button, Entity, InputField, Text, camera, color, window  # noqa: E402
+from ursina.models.procedural.quad import Quad  # noqa: E402
 
-PX = 1 / 900
-PANEL_COLOR = color.rgba32(18, 26, 38, 230)
-FIELD_COLOR = color.rgba32(8, 12, 20, 255)
-LOCKED_COLOR = color.rgba32(30, 36, 46, 200)
+from client import theme  # noqa: E402
+
+PX = theme.PX
+FIELD_COLOR = theme.FIELD
+LOCKED_COLOR = theme.FIELD_LOCKED
 COST_COLORS = {
-    "ok": color.rgb32(70, 190, 130),
-    "warn": color.rgb32(225, 185, 60),
-    "over": color.rgb32(225, 70, 60),
-    "unknown": color.rgb32(120, 130, 145),
+    "ok": theme.OK,
+    "warn": theme.WARN,
+    "over": theme.DANGER,
+    "unknown": theme.TEXT_SUB,
 }
 
 
@@ -195,8 +197,7 @@ class FormulaPanel(Entity):
         self._flash_until = -1.0
 
         right = window.aspect_ratio * 900 - 16   # 패널 오른쪽 끝 (px)
-        Entity(parent=self, model="quad", origin=(-0.5, 0.5), position=(ux(16), uy(690)),
-               scale=((right - 16) * PX, 195 * PX), color=PANEL_COLOR)
+        theme.panel(self, (ux(16), uy(690)), ((right - 16) * PX, 195 * PX))
 
         self.fields: dict[str, InputField] = {}
         self.canon_texts: dict[str, Text] = {}
@@ -207,46 +208,56 @@ class FormulaPanel(Entity):
         comp_cost_x = right - 370
         for comp in COMPONENTS:
             y = uy(self.ROW_Y[comp])
-            Text(f"{comp}(t) =", parent=self, position=(ux(34), y), origin=(-0.5, 0), scale=0.95)
+            Text(f"{comp}(t) =", parent=self, position=(ux(34), y, -0.01), origin=(-0.5, 0), scale=0.95,
+                 color=theme.AXIS[comp])
+            # 입력칸 테두리 (하늘색 얇은 둥근 판을 입력칸 뒤에 깐다)
+            Entity(parent=self, model=Quad(radius=0.25, aspect=(field_w + 4) / 40), position=(ux(107 + field_w / 2), y, -0.005),
+                   scale=((field_w + 4) * PX, 40 * PX), color=theme.rgb(170, 205, 245))
             f = InputField(parent=self, default_value="", character_limit=80, max_lines=1,
-                           position=(ux(107 + field_w / 2), y), scale=(field_w * PX, 36 * PX), color=FIELD_COLOR)
+                           position=(ux(107 + field_w / 2), y), scale=(field_w * PX, 36 * PX), color=FIELD_COLOR, z=-0.01)
+            f.text_field.text_entity.color = theme.TEXT
+            f.text_field.cursor.color = theme.ACCENT
             f.limit_content_to = ALLOWED_CHARS
             f.submit_on = ["enter"]
             f.on_submit = self._submit
             f.on_value_changed = (lambda c=comp: self._changed(c))
             self.fields[comp] = f
             self.canon_texts[comp] = Text("", parent=self, position=(ux(canon_x), y), origin=(-0.5, 0), scale=0.75,
-                                          color=color.rgb32(120, 210, 170))
+                                          color=theme.CANON)
             self.cost_texts[comp] = Text("", parent=self, position=(ux(comp_cost_x), y), origin=(0.5, 0), scale=0.75,
-                                         color=color.rgb32(190, 195, 205))
+                                         color=theme.TEXT)
             # 오류 위치 밑줄: 입력칸 커서와 같은 좌표계(글자 한 칸 = 1)에 둔다
             mark = Entity(parent=f.text_field.cursor_parent, model="quad", origin=(-0.5, 0.5), y=-1.0,
-                          scale=(1, 0.12), color=color.rgb32(240, 80, 70), enabled=False)
+                          scale=(1, 0.12), color=theme.DANGER, enabled=False)
             self.error_marks[comp] = mark
         self.fields["x"].next_field = self.fields["y"]
         self.fields["y"].next_field = self.fields["z"]
         self.fields["z"].next_field = self.fields["x"]
         self.z_lock_text = Text("레벨 4부터 입력 가능", parent=self, position=(ux(150), uy(self.ROW_Y["z"])),
-                                origin=(-0.5, 0), scale=0.7, color=color.rgb32(120, 125, 135))
-        self.hint = Text("", parent=self, position=(ux(107), uy(853)), origin=(-0.5, 0), scale=0.6,
-                         color=color.rgb32(170, 175, 185))
+                                origin=(-0.5, 0), scale=0.7, color=theme.TEXT_SUB, z=-0.02)
+        self.hint = Text("", parent=self, position=(ux(107), uy(853), -0.01), origin=(-0.5, 0), scale=0.6,
+                         color=theme.TEXT_SUB)
 
         # 오른쪽: 비용 막대, 상태 줄, 버튼
         bar_left = right - 345
         bar_w = 330
-        Text("비용", parent=self, position=(ux(bar_left), uy(714)), origin=(-0.5, 0), scale=0.75)
-        self.cost_big = Text("", parent=self, position=(ux(bar_left + bar_w), uy(720)), origin=(0.5, 0), scale=1.3)
+        Text("비용", parent=self, position=(ux(bar_left), uy(714), -0.01), origin=(-0.5, 0), scale=0.75, color=theme.TEXT)
+        self.cost_big = Text("", parent=self, position=(ux(bar_left + bar_w), uy(720), -0.01), origin=(0.5, 0), scale=1.3,
+                             color=theme.ACCENT_DARK)
         Entity(parent=self, model="quad", origin=(-0.5, 0), position=(ux(bar_left), uy(748)),
-               scale=(bar_w * PX, 14 * PX), color=color.rgba32(255, 255, 255, 40))
+               scale=(bar_w * PX, 14 * PX), color=theme.BAR_BG, z=-0.005)
         self.cost_bar = Entity(parent=self, model="quad", origin=(-0.5, 0), position=(ux(bar_left), uy(748), -0.01),
                                scale=(0.0001, 14 * PX), color=COST_COLORS["ok"])
         self.bar_w = bar_w * PX
-        self.status = Text("", parent=self, position=(ux(bar_left), uy(776)), origin=(-0.5, 0), scale=0.65)
+        self.status = Text("", parent=self, position=(ux(bar_left), uy(776), -0.01), origin=(-0.5, 0), scale=0.65)
         self.preview_btn = Button(text="미리보기 (P)", parent=self, position=(ux(bar_left + 80), uy(822)),
-                                  scale=(160 * PX, 46 * PX), color=color.rgb32(40, 48, 62))
+                                  scale=(160 * PX, 46 * PX), color=theme.rgb(226, 240, 255), z=-0.01,
+                                  model=Quad(radius=0.3, aspect=160 / 46))
+        self.preview_btn.text_color = theme.ACCENT_DARK
         self.preview_btn.on_click = lambda: self.on_preview_toggle and self.on_preview_toggle()
         self.fire_btn = Button(text="발사 (Enter)", parent=self, position=(ux(bar_left + 250), uy(822)),
-                               scale=(160 * PX, 46 * PX), color=color.rgb32(220, 90, 60))
+                               scale=(160 * PX, 46 * PX), color=theme.ACCENT, z=-0.01,
+                               model=Quad(radius=0.3, aspect=160 / 46))
         self.fire_btn.on_click = self._submit
         for btn in (self.preview_btn, self.fire_btn):
             btn.text_entity.scale *= 0.8
@@ -359,7 +370,7 @@ class FormulaPanel(Entity):
                 mark.enabled = True
             else:
                 mark.enabled = False
-            self.fields[comp].highlight_color = color.rgb32(60, 70, 90)
+            self.fields[comp].highlight_color = theme.FIELD_ACTIVE
         total = total_cost(self.results)
         level_key = cost_level(total, cap)
         if cap is None:
@@ -372,13 +383,13 @@ class FormulaPanel(Entity):
         text, ok = status_line(self.results, cap, self.checker_ready, self.debouncer.waiting)
         if self.clock < self._flash_until:
             self.status.text = self._flash_text
-            self.status.color = color.rgb32(240, 170, 90)
+            self.status.color = theme.PINK
         else:
             self.status.text = text
-            self.status.color = color.rgb32(120, 210, 150) if ok else color.rgb32(240, 120, 100)
+            self.status.color = theme.OK if ok else theme.DANGER
         self.can_fire = ok
         self.fire_btn.disabled = not ok
-        self.fire_btn.color = color.rgb32(220, 90, 60) if ok else color.rgb32(90, 70, 70)
+        self.fire_btn.color = theme.ACCENT if ok else theme.rgb(170, 185, 205)
 
     def update(self) -> None:
         """매 프레임: 디바운스가 끝난 성분을 검사하고 표시를 갱신한다."""
@@ -388,7 +399,7 @@ class FormulaPanel(Entity):
         for comp, f in self.fields.items():
             if comp == "z" and not self.z_open():
                 continue
-            f.color = color.rgb32(14, 24, 44) if f.active else FIELD_COLOR
+            f.color = theme.FIELD_ACTIVE if f.active else FIELD_COLOR
         due = self.debouncer.due(self.clock)
         if due:
             self._run_checks(due)

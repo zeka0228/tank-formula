@@ -436,3 +436,19 @@ def test_center_line_by_phase():
     assert hud.center_line("over", 3, "A", "B") == "판 종료 · B 승리"
     assert hud.center_line("over", 3, "A", None) == "판 종료 · 무승부"
     assert hud.center_line("lobby", 0, "A") == "준비 중"
+
+
+def test_bold_font_preferred_for_ui(tmp_path):
+    """bold면 나눔고딕 굵게를 먼저 고르고, 없으면 보통 굵기로 돌아간다."""
+    assert fonts.find_korean_font(bold=True).name == fonts.NANUM_BOLD_FILE
+    (tmp_path / fonts.NANUM_FILE).write_bytes(b"x")
+    assert fonts.find_korean_font(tmp_path, tmp_path / "none.ttf", bold=True).name == fonts.NANUM_FILE
+
+
+def test_sky_gradient_and_clouds():
+    """하늘은 위가 진하고 아래로 갈수록 밝아지며, 구름 배치는 seed마다 같다."""
+    rows = scene.sky_gradient_rows(64)
+    assert rows[0] == scene.theme.SKY_TOP and rows[-1] == scene.theme.SKY_HORIZON
+    assert sum(rows[0]) < sum(rows[40])
+    assert scene.cloud_layout(3) == scene.cloud_layout(3)
+    assert all(100 < math.hypot(x, z) < 200 and y > 30 for x, y, z, _ in scene.cloud_layout(3))

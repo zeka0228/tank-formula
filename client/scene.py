@@ -36,8 +36,10 @@ MUZZLE_LOCAL = (0.0, trajectory.MUZZLE_HEIGHT, trajectory.BARREL_LENGTH)
 DEFAULT_BARREL_PITCH = 10.0        # 수식이 없을 때 포신 기본 앙각 (도)
 
 # 지형 색: 낮은 곳(진한 초록) → 높은 곳(밝은 황록)
-LOW_COLOR = (0.30, 0.45, 0.25)
-HIGH_COLOR = (0.62, 0.68, 0.40)
+LOW_COLOR = (0.46, 0.80, 0.47)     # 낮은 곳 풀색 (파스텔)
+HIGH_COLOR = (0.78, 0.92, 0.52)    # 높은 곳 연두
+CONTOUR_STEP = 1.5                 # 이 높이(m)마다 옅은 흰 등고선 띠
+CEL_STEPS = ((0.80, 1.0), (0.45, 0.88), (-1.0, 0.74))   # (빛 세기 문턱, 밝기): 셀 셰이딩 3단계
 # 지형 음영에 쓰는 햇빛 방향 (위쪽 북서에서 비춤, 정규화 전)
 SUN_DIR = (-0.4, 1.0, 0.5)
 
@@ -135,11 +137,16 @@ def terrain_mesh_data(grid: Sequence[Sequence[float]], size: float):
             nx, ny, nz = -hx, 1.0, -hz
             nl = math.sqrt(nx * nx + ny * ny + nz * nz)
             light = max(0.0, (nx * sun[0] + ny * sun[1] + nz * sun[2]) / nl)
-            shade = 0.55 + 0.45 * light
+            # 셀 셰이딩: 부드러운 명암 대신 밝기를 3단계로만 나눈다 (만화풍)
+            shade = next(level for limit, level in CEL_STEPS if light >= limit)
             # 평지에서도 단조롭지 않게 칸마다 아주 약한 체크 무늬를 넣는다
-            check = 0.03 if (i // 5 + j // 5) % 2 else 0.0
+            check = 0.02 if (i // 5 + j // 5) % 2 else 0.0
             k = (h - hmin) / span
             rgb = [(LOW_COLOR[c] + (HIGH_COLOR[c] - LOW_COLOR[c]) * k + check) * shade for c in range(3)]
+            # 일정 높이마다 흰 등고선 띠를 섞어 지형의 높낮이를 읽기 쉽게 한다
+            if h > 0.3 and (h % CONTOUR_STEP) < 0.18:
+                rgb = [v + (1.0 - v) * 0.35 for v in rgb]
+            rgb = [min(1.0, v) for v in rgb]
             colors.append((rgb[0], rgb[1], rgb[2], 1.0))
 
     triangles: list[tuple[int, int, int]] = []
@@ -236,11 +243,31 @@ def clip_samples(samples: Sequence[tuple[float, Vec3]], t_end: float) -> list[tu
 from ursina import Entity, Mesh, Text, Vec3 as UVec3, color, destroy, time  # noqa: E402
 from ursina.models.procedural.cone import Cone  # noqa: E402
 
-# 색 규칙 (UI 목업 v2): 내 탱크 파랑, 상대 빨강, 미리보기 주황, 유령 흰색
-TANK_COLORS = [color.rgb32(70, 120, 210), color.rgb32(200, 70, 60)]
-PREVIEW_COLOR = color.rgb32(255, 140, 50)
-GHOST_COLOR = color.rgba32(255, 255, 255, 150)
-AXIS_COLORS = {"x": color.rgb32(240, 90, 90), "y": color.rgb32(110, 220, 120), "z": color.rgb32(90, 160, 255)}
+from panda3d.core import CullFaceAttrib  # noqa: E402
+
+from client import theme  # noqa: E402
+
+# 색 규칙 (UI 목업 v2): 내 탱크 하늘색, 상대 산호색, 미리보기 주황, 유령 회청색
+PREVIEW_COLOR = theme.PREVIEW
+GHOST_COLOR = theme.GHOST
+AXIS_COLORS = theme.AXIS
+OUTLINE_WIDTH = 0.07   # 만화풍 외곽선 두께 (m)
+
+
+def toon_part(parent, model, col, position=(0, 0, 0), scale=(1, 1, 1), rotation=(0, 0, 0),
+              outline: float = OUTLINE_WIDTH) -> Entity:
+    """만화풍 부품 하나: 단색 몸체 + 뒤집힌 껍데기 외곽선.
+
+    외곽선은 같은 모형을 조금 크게 만들고 앞면 대신 뒷면만 그려서(CullFace 반전) 테두리만 보이게 한다.
+    """
+    part = Entity(parent=parent, model=model, color=col, position=position, scale=scale, rotation=rotation,
+                  unlit=True)
+    if outline > 0:
+        sx, sy, sz = scale if isinstance(scale, (tuple, list)) else (scale, scale, scale)
+        shell = Entity(parent=parent, model=model, color=theme.OUTLINE, position=position, rotation=rotation,
+                       scale=(sx + 2 * outline, sy + 2 * outline, sz + 2 * outline), unlit=True)
+        shell.setAttrib(CullFaceAttrib.makeReverse())
+    return part
 
 
 def to_u(v: Vec3) -> UVec3:
@@ -291,7 +318,7 @@ class AxisArrows(Entity):
             # 글자를 직접 billboard로 만들면 뒤집혀 보이므로, billboard 뿌리 아래에 글자를 붙인다
             # 지형에 가려 글자 아래쪽이 잘리지 않도록 항상 위에 그린다
             holder = Entity(parent=self, position=d * (self.LENGTH + 0.6) + UVec3(0, 0.25, 0), billboard=True)
-            Text(label, parent=holder, scale=22, color=col, origin=(0, 0), always_on_top=True)
+            Text(label, parent=holder, scale=15, color=col, origin=(0, 0), always_on_top=True)
 
 
 class TankView(Entity):
@@ -300,22 +327,42 @@ class TankView(Entity):
     def __init__(self, tank_id: int, name: str, index: int, **kwargs):
         super().__init__(**kwargs)
         self.tank_id = tank_id
-        body_color = TANK_COLORS[index % len(TANK_COLORS)]
-        dark = body_color.tint(-0.35)
+        k = index % len(theme.TANK_MAIN)
+        main = theme.rgb(*theme.TANK_MAIN[k])
+        light = theme.rgb(*theme.TANK_LIGHT[k])
+        dark = theme.rgb(*theme.TANK_DARK[k])
         w, h, l = HULL_SIZE
-        # 차체와 궤도
-        Entity(parent=self, model="cube", color=body_color, position=(0, 0.25 + h / 2, 0), scale=(w, h, l))
+        # 아래 차체 (진한 색) 와 위 갑판 (밝은 색): 두 겹으로 셀 셰이딩 느낌을 낸다
+        toon_part(self, "cube", main, position=(0, 0.25 + h / 2, 0), scale=(w, h, l))
+        toon_part(self, "cube", light, position=(0, 0.25 + h + 0.06, -0.1), scale=(w - 0.3, 0.12, l - 0.5), outline=0.04)
+        # 옆면 흰 줄무늬
         for side in (-1, 1):
-            Entity(parent=self, model="cube", color=dark, position=(side * (w / 2 + 0.05), 0.35, 0), scale=(0.35, 0.7, l + 0.2))
-        # 포탑 돔
-        Entity(parent=self, model="sphere", color=body_color.tint(0.08), position=(0, TURRET_HEIGHT, 0.2),
-               scale=(1.5, 0.9, 1.7))
+            Entity(parent=self, model="cube", color=theme.rgb(255, 255, 255), unlit=True,
+                   position=(side * (w / 2 + 0.01), 0.25 + h * 0.55, 0.2), scale=(0.02, 0.12, l * 0.6))
+        # 궤도와 바퀴
+        for side in (-1, 1):
+            toon_part(self, "cube", dark, position=(side * (w / 2 + 0.12), 0.38, 0), scale=(0.4, 0.66, l + 0.3))
+            for zz in (-1.1, -0.37, 0.37, 1.1):
+                Entity(parent=self, model="sphere", color=light, unlit=True,
+                       position=(side * (w / 2 + 0.34), 0.36, zz), scale=(0.08, 0.42, 0.42))
+        # 포탑 돔과 밝은 뚜껑
+        toon_part(self, "sphere", main, position=(0, TURRET_HEIGHT, 0.2), scale=(1.5, 0.9, 1.7))
+        Entity(parent=self, model="sphere", color=light, unlit=True, position=(0, TURRET_HEIGHT + 0.36, 0.05),
+               scale=(0.7, 0.22, 0.7))
+        # 차례 표시: 머리 위에서 천천히 돌며 떠 있는 하늘색 마름모
+        self.marker = Entity(parent=self, y=4.2, enabled=False)
+        for flip in (0, 180):
+            Entity(parent=self.marker, model=Cone(4, radius=0.38, height=0.55, add_bottom=False),
+                   color=theme.ACCENT, rotation=(flip, 0, 0), unlit=True)
+        self._clock = 0.0
         # 포신: 포신 끝(MUZZLE_LOCAL)을 회전 중심으로 두고 뒤로 뻗는다.
         # turret.rotation_y로 좌우, barrel.rotation_x로 앙각 (Ursina는 rotation_x가 +면 앞이 아래로 숙는다)
         self.turret = Entity(parent=self, position=MUZZLE_LOCAL)
         self.barrel = Entity(parent=self.turret)
-        Entity(parent=self.barrel, model="cube", color=dark, position=(0, 0, -BARREL_LENGTH / 2),
-               scale=(0.2, 0.2, BARREL_LENGTH))
+        toon_part(self.barrel, "cube", theme.rgb(250, 252, 255), position=(0, 0, -BARREL_LENGTH / 2),
+                  scale=(0.22, 0.22, BARREL_LENGTH), outline=0.04)
+        # 포구 끝 색 띠
+        Entity(parent=self.barrel, model="cube", color=main, unlit=True, position=(0, 0, -0.12), scale=(0.27, 0.27, 0.22))
         self.set_aim(0.0, DEFAULT_BARREL_PITCH)
         self.axes: AxisArrows | None = None
         self.label: Entity | None = None
@@ -326,6 +373,17 @@ class TankView(Entity):
         """월드 위치와 게임 yaw를 반영한다."""
         self.position = to_u(pos)
         self.rotation_y = yaw_to_rotation_y(yaw_deg)
+
+    def set_marker(self, visible: bool) -> None:
+        """차례 표시 마름모를 켜고 끈다."""
+        self.marker.enabled = visible
+
+    def update(self) -> None:
+        """차례 표시 마름모를 돌리고 위아래로 살짝 띄운다."""
+        if self.marker.enabled:
+            self._clock += time.dt
+            self.marker.rotation_y = self._clock * 90
+            self.marker.y = 4.2 + 0.18 * math.sin(self._clock * 3)
 
     def set_aim(self, turret_deg: float, pitch_deg: float) -> None:
         """포탑 회전각(오른쪽 +)과 포신 앙각(위 +)을 반영한다."""
@@ -349,13 +407,14 @@ class TankView(Entity):
         if self.label is None:
             # 항상 카메라를 보는 이름표 뿌리. 글과 HP 막대를 따로 붙여 크기를 m 단위로 맞춘다
             self.label = Entity(parent=self, position=(0, 3.6, 0), billboard=True)
-            Entity(parent=self.label, model="quad", scale=(4.2, 1.5), y=-0.15, z=0.02,
-                   color=color.rgba32(20, 30, 45, 200))
-            self._label_text = Text(text, parent=self.label, scale=28, origin=(0, 0), y=0.15)
+            from ursina.models.procedural.quad import Quad
+            Entity(parent=self.label, model=Quad(radius=0.3, aspect=4.2 / 1.5), scale=(4.2, 1.5), y=-0.15, z=0.02,
+                   color=theme.PANEL)
+            self._label_text = Text(text, parent=self.label, scale=28, origin=(0, 0), y=0.15, color=theme.TEXT)
             Entity(parent=self.label, model="quad", origin=(-0.5, 0), position=(-1.8, -0.5, 0.01),
-                   scale=(3.6, 0.22), color=color.rgba32(255, 255, 255, 60))
+                   scale=(3.6, 0.22), color=theme.BAR_BG)
             self._label_hp_bar = Entity(parent=self.label, model="quad", origin=(-0.5, 0), position=(-1.8, -0.5, 0),
-                                        scale=(3.6, 0.22), color=color.rgb32(220, 80, 70))
+                                        scale=(3.6, 0.22), color=theme.DANGER)
         self.label.enabled = True
         self._label_text.text = text
         self._label_hp_bar.scale_x = max(0.001, 3.6 * max(0.0, min(1.0, hp_ratio)))
@@ -450,3 +509,74 @@ class Explosion(Entity):
 def make_points(samples: Iterable[tuple[float, Vec3]]) -> list[Vec3]:
     """재생 샘플에서 위치만 뽑는다."""
     return [p for _, p in samples]
+
+
+# ---------------------------------------------------------------------------
+# 하늘, 구름, 바다, 안개 (배경)
+# ---------------------------------------------------------------------------
+
+
+def sky_gradient_rows(height: int = 256) -> list[tuple[int, int, int]]:
+    """하늘 그라데이션의 줄별 색 (위 → 아래). 꼭대기 진한 하늘색, 지평선 근처 거의 흰색.
+
+    지평선 아래(맨 아래 1/4)는 지평선 색을 그대로 둔다.
+    """
+    rows = []
+    for r in range(height):
+        k = r / (height - 1)            # 0 = 꼭대기, 1 = 맨 아래
+        if k < 0.45:
+            a, b, t = theme.SKY_TOP, theme.SKY_MID, k / 0.45
+        elif k < 0.75:
+            a, b, t = theme.SKY_MID, theme.SKY_HORIZON, (k - 0.45) / 0.30
+        else:
+            a, b, t = theme.SKY_HORIZON, theme.SKY_HORIZON, 0.0
+        rows.append(tuple(round(a[c] + (b[c] - a[c]) * t) for c in range(3)))
+    return rows
+
+
+def cloud_layout(seed: int, count: int = 14) -> list[tuple[float, float, float, float]]:
+    """구름 덩어리 배치 (x, y, z, 크기). 지도 바깥 둘레 하늘에 고르게 흩어 놓는다. seed가 같으면 같은 하늘."""
+    import random
+    rng = random.Random(seed * 7919 + 17)
+    out = []
+    for k in range(count):
+        ang = 2 * math.pi * (k + rng.random() * 0.6) / count
+        dist = rng.uniform(110, 190)
+        out.append((math.cos(ang) * dist, rng.uniform(32, 60), math.sin(ang) * dist, rng.uniform(9, 18)))
+    return out
+
+
+class Backdrop(Entity):
+    """하늘 돔, 해, 구름, 지도 밖 호수, 안개. 판 시작 때 한 번 만든다."""
+
+    def __init__(self, seed: int, size: float, **kwargs):
+        super().__init__(**kwargs)
+        from PIL import Image
+        from ursina import Texture, scene
+
+        # 하늘 돔: 세로 그라데이션 그림을 안쪽에서 보이게 붙인다
+        rows = sky_gradient_rows()
+        img = Image.new("RGB", (4, len(rows)))
+        for r, rgb in enumerate(rows):
+            for c in range(4):
+                img.putpixel((c, r), rgb)
+        self.sky = Entity(parent=self, model="sky_dome", texture=Texture(img), scale=800, double_sided=True,
+                          unlit=True)
+        # 해: 밝은 원 두 겹 (빛번짐)
+        sun_pos = UVec3(-260, 230, 340)
+        Entity(parent=self, model="sphere", position=sun_pos, scale=60, color=theme.rgb(255, 252, 235), unlit=True)
+        Entity(parent=self, model="sphere", position=sun_pos, scale=110, color=theme.rgb(255, 250, 225, 70),
+               unlit=True)
+        # 구름: 납작한 구 여러 개를 뭉쳐 몽실몽실하게, 아랫면은 살짝 푸른 그늘
+        for x, y, z, s in cloud_layout(seed):
+            root = Entity(parent=self, position=(x, y, z), billboard=False)
+            for dx, dy, ds in ((0, 0, 1.0), (-0.8, -0.15, 0.7), (0.85, -0.1, 0.75), (0.3, 0.35, 0.65), (-0.35, 0.3, 0.6)):
+                Entity(parent=root, model="sphere", position=(dx * s, dy * s, 0), scale=(ds * s * 1.4, ds * s * 0.8, ds * s),
+                       color=theme.CLOUD, unlit=True)
+            Entity(parent=root, model="sphere", position=(0, -0.3 * s, 0), scale=(s * 2.4, s * 0.35, s * 1.1),
+                   color=theme.CLOUD_SHADE, unlit=True)
+        # 지도 밖 바닥: 넓은 호수 판 (지형 가장자리 아래로 살짝 내려 둔다)
+        Entity(parent=self, model="plane", scale=size * 8, y=-0.6, color=theme.SEA, unlit=True)
+        # 안개: 먼 곳을 하늘색으로 흐리게
+        scene.fog_color = theme.FOG
+        scene.fog_density = (90, 320)
