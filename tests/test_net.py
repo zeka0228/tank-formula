@@ -289,7 +289,7 @@ def test_version_mismatch_disconnects(host_factory):
 
 
 @pytest.mark.parametrize("first, code", [
-    (Ping(1.0), "bad_hello"),
+    (Ready(0), "bad_hello"),
     (Hello("A", "dev"), "bad_name"),                 # 1자
     (Hello("가" * 17, "dev"), "bad_name"),           # 17자
     (Hello("에이", "dev", "틀린토큰"), "bad_token"),
@@ -653,3 +653,22 @@ def test_full_match_with_real_store(host_factory, sessions, tmp_path):
     finally:
         con.close()
     assert list(tmp_path.glob("backup-*.db"))   # 판이 끝나면 백업
+
+
+def test_ping_before_hello_does_not_take_seat(host_factory, sessions):
+    """main.py ping: hello 없이 ping에 답하고, 자리를 차지하지 않는다."""
+    from net.client import measure_rtt
+    h = host_factory()
+    rtts = asyncio.run(measure_rtt("127.0.0.1", h.port, count=5, interval=0.0))
+    assert len(rtts) == 5 and all(0 <= r < 1.0 for r in rtts)
+    assert h.call(lambda: len(h.host.slots)) == 0
+    a = sessions(h.port, "에이")
+    assert a.connect() and a.my_id == 0
+
+
+def test_main_ping_prints_rtt(host_factory, capsys):
+    import main
+    h = host_factory()
+    assert main.main(["ping", "127.0.0.1", "--port", str(h.port), "--count", "3"]) == 0
+    assert "왕복 지연 3회" in capsys.readouterr().out
+

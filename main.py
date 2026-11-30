@@ -3,6 +3,7 @@
     python main.py local                         # 같은 PC 2인 핫시트
     python main.py host --port 7777 --db data/tank.db
     python main.py join <ip> --port 7777 --name A
+    python main.py ping <ip> --port 7777            # 왕복 지연 측정
 
 local은 에이전트 C(통합)와 D, host/join은 에이전트 E가 채운다.
 """
@@ -45,6 +46,11 @@ def build_parser() -> argparse.ArgumentParser:
     join.add_argument("--port", type=int, default=DEFAULT_PORT)
     join.add_argument("--name", default="플레이어", help="닉네임 (2~16자)")
     join.add_argument("--token", default=None, help="재접속 토큰 (프로그램을 다시 켜서 같은 자리로 돌아갈 때)")
+
+    ping = sub.add_parser("ping", help="호스트까지 왕복 지연 측정 (자리를 차지하지 않음)")
+    ping.add_argument("ip", help="호스트 주소")
+    ping.add_argument("--port", type=int, default=DEFAULT_PORT)
+    ping.add_argument("--count", type=int, default=20, help="측정 횟수")
     return parser
 
 
@@ -106,6 +112,26 @@ def run_join_mode(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_ping_mode(args: argparse.Namespace) -> int:
+    """ping: 호스트에 ping만 보내 왕복 지연을 잰다 (07 · 지연 예산 실측용). 담당: 에이전트 E."""
+    import asyncio
+
+    from net.client import measure_rtt
+
+    try:
+        rtts = asyncio.run(measure_rtt(args.ip, args.port, args.count))
+    except (OSError, ConnectionError, asyncio.TimeoutError) as exc:
+        print(f"측정 실패: {exc}")
+        return 1
+    ms = sorted(r * 1000 for r in rtts)
+    if not ms:
+        print("측정 실패: 응답이 없습니다")
+        return 1
+    print(f"{args.ip}:{args.port} 왕복 지연 {len(ms)}회: "
+          f"최소 {ms[0]:.1f} ms, 중앙값 {ms[len(ms) // 2]:.1f} ms, 최대 {ms[-1]:.1f} ms")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """인자를 읽어 모드별로 실행한다. 종료 코드를 돌려준다."""
     args = build_parser().parse_args(argv)
@@ -115,6 +141,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_host_mode(args)
     if args.mode == "join":
         return run_join_mode(args)
+    if args.mode == "ping":
+        return run_ping_mode(args)
     print(f"'{args.mode}' 모드는 아직 구현 안 됨")
     return 0
 
