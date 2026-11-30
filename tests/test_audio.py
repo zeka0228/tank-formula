@@ -45,7 +45,7 @@ def make_player(muted=False):
 
 def test_all_sound_files_exist_and_are_ogg():
     """표에 있는 모든 소리의 파일이 저장소에 있고 OGG 형식이다."""
-    names = [audio.BGM, *audio.SFX_VOLUME, *audio.LOOP_VOLUME]
+    names = [*audio.bgm_names(), *audio.SFX_VOLUME, *audio.LOOP_VOLUME]
     for name in names:
         path = audio.sound_path(name)
         assert path.exists(), name
@@ -167,3 +167,53 @@ def test_loop_started_in_background_is_silent():
     assert loaded[loop_name].volume == 0.0
     player.set_background(False)
     assert loaded[loop_name].volume == audio.LOOP_VOLUME[loop_name]
+
+
+def test_bgm_track_list():
+    """BGM이 두 곡 이상이고, 다음 곡 넘기기가 목록을 한 바퀴 돈다."""
+    names = audio.bgm_names()
+    assert len(names) >= 2 and names[0] == audio.BGM and len(set(names)) == len(names)
+    assert all(audio.bgm_title(n) for n in names)
+    name = audio.BGM
+    seen = []
+    for _ in names:
+        name = audio.next_bgm_name(name)
+        seen.append(name)
+    assert sorted(seen) == sorted(names) and seen[-1] == audio.BGM
+    assert audio.next_bgm_name("없는 곡") == audio.BGM
+    assert audio.bgm_title("없는 곡") == audio.BGM_TRACKS[0][1]
+
+
+def test_next_bgm_stops_old_and_plays_new():
+    """BGM을 바꾸면 앞 곡이 멈추고 새 곡이 반복으로 나온다. 음량은 설정 음량을 따른다."""
+    player, loaded = make_player()
+    player.set_volumes(0.5, 1.0)
+    player.start_bgm()
+    first = audio.BGM
+    second = player.next_bgm()
+    assert second == audio.bgm_names()[1] and player.bgm == second
+    assert not loaded[first].playing
+    assert loaded[second].playing and loaded[second].loop
+    assert loaded[second].volume == pytest.approx(audio.BGM_VOLUME * 0.5)
+    # 한 바퀴 돌면 첫 곡으로 돌아온다
+    for _ in range(len(audio.bgm_names()) - 1):
+        player.next_bgm()
+    assert player.bgm == first and loaded[first].playing and not loaded[second].playing
+
+
+def test_set_bgm_before_start_and_while_muted():
+    """틀기 전에 고르면 start_bgm이 그 곡을 틀고, 음소거 중에 바꾸면 소리를 켤 때 새 곡이 나온다."""
+    player, loaded = make_player()
+    second = audio.bgm_names()[1]
+    assert player.set_bgm(second) == second
+    assert loaded == {}                       # 아직 아무것도 틀지 않았다
+    player.start_bgm()
+    assert loaded[second].playing and audio.BGM not in loaded
+    assert player.set_bgm("없는 곡") == audio.BGM and loaded[audio.BGM].playing
+
+    muted, loaded2 = make_player(muted=True)
+    muted.start_bgm()
+    muted.next_bgm()
+    assert not any(s.playing for s in loaded2.values())
+    muted.toggle_mute()
+    assert loaded2[second].playing and not loaded2.get(audio.BGM, FakeSound(None)).playing

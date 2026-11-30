@@ -229,3 +229,16 @@ def test_mmr_text_and_mode_rows():
     assert row.detail.startswith("4인 개인전 2등 · ") and row.xp.endswith("MMR -12")
     custom = mm.match_row(_rec(mode="team", ranked=False))
     assert custom.detail.startswith("2대2 팀전 커스텀 · ")
+
+
+def test_config_bgm_track_roundtrip_and_fallback(tmp_path):
+    """고른 BGM이 설정 파일에 남고, 모르는 곡 이름은 기본 곡으로 돌아간다."""
+    from client import audio
+    p = tmp_path / "client.json"
+    second = audio.bgm_names()[1]
+    cfg = mm.ClientConfig(bgm_track=second)
+    assert cfg.save(p)
+    assert mm.ClientConfig.load(p).bgm_track == second
+    p.write_text(json.dumps({"bgm_track": "없는 곡"}), encoding="utf-8")
+    assert mm.ClientConfig.load(p).bgm_track == audio.BGM
+    assert mm.ClientConfig().bgm_track == audio.BGM
