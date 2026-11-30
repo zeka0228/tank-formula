@@ -128,7 +128,7 @@ from ursina import Sky  # noqa: E402
 
 from client.camera import CameraRig  # noqa: E402
 from client.fonts import setup_korean_font  # noqa: E402
-from client.hud import Banner, FuelPanel, TopHud, level_line  # noqa: E402
+from client.hud import Banner, FuelPanel, TopHud, center_line, level_line  # noqa: E402
 from client.input_panel import FormulaPanel, preview_mode  # noqa: E402
 from client.minimap import Minimap, distance_line  # noqa: E402
 
@@ -476,8 +476,9 @@ class GameClient(Entity):
         if state.phase == "aim" and self._turn_end is not None:
             remaining = max(0.0, self._turn_end - now)
         turn_name = state.tank(state.turn_player).name
+        winner_name = state.tank(state.winner).name if state.winner is not None else None
         self.hud.set_values([(t.id, t.name, self.shown_hp.get(t.id, t.hp)) for t in state.tanks], MAX_HP,
-                            state.turn_no, turn_name, remaining,
+                            center_line(state.phase, state.turn_no, turn_name, winner_name), remaining,
                             level_line(state.level_id, self.level.name if self.level else None,
                                        self.level.cost_cap if self.level else None),
                             self.my_id)
