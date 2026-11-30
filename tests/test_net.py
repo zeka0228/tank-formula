@@ -854,3 +854,65 @@ def test_history_without_db_is_empty(host_factory):
     h = host_factory()
     hist = asyncio.run(fetch_history("127.0.0.1", h.port, "에이"))
     assert not hist.found and hist.level == 1
+
+
+# ---------------------------------------------------------------------------
+# 계정: 회원가입, 로그인, 프로필 편집, 개발자 경험치 (S-030)
+# ---------------------------------------------------------------------------
+
+
+def test_signup_login_and_hello_needs_session(host_factory, sessions, tmp_path):
+    from core.protocol import DevSetXp, Login, ProfileUpdate, Signup
+    from net.client import account_request, fetch_history
+    store = _store_with_xp(tmp_path)
+    try:
+        h = host_factory(store=store, keep=True, dev_key="열쇠")
+        ask = lambda msg: asyncio.run(account_request("127.0.0.1", h.port, msg))   # noqa: E731
+        r = ask(Signup("alpha", "pw1234"))
+        assert r.ok and r.action == "signup" and len(r.session) == 32
+        assert ask(Signup("alpha", "pw9999")).code == "name_taken"
+        assert ask(Login("alpha", "nope!")).code == "wrong_password"
+        r = ask(Login("alpha", "pw1234"))
+        assert r.ok
+        session = r.session
+        # 세션 없이 가입한 닉네임으로 hello → login_required, 세션이 있으면 들어간다
+        bad = sessions(h.port, "alpha")
+        assert bad.connect() is False or pump([bad], lambda: bad.status == "failed")
+        assert "로그인" in (bad.last_error or "")
+        ok = sessions(h.port, "alpha", session=session)
+        assert ok.connect()
+        assert pump([ok], lambda: ok.my_id is not None)
+        # 판(대기열) 중에는 프로필을 못 바꾼다
+        assert ask(ProfileUpdate("alpha", session, "alpha", "안녕", 2)).code == "in_match"
+        ok.close()
+        assert pump([], lambda: h.call(lambda: len(h.host.queue)) == 0)
+        r = ask(ProfileUpdate("alpha", session, "alpha", "안녕", 2))
+        assert r.ok and r.nickname == "alpha"
+        hist = asyncio.run(fetch_history("127.0.0.1", h.port, "alpha"))
+        assert (hist.intro, hist.color, hist.has_account) == ("안녕", 2, True)
+        # 개발자 경험치
+        assert ask(DevSetXp("alpha", 400, "틀림")).code == "bad_dev_key"
+        r = ask(DevSetXp("alpha", 400, "열쇠"))
+        assert r.ok and r.xp == 400
+        assert asyncio.run(fetch_history("127.0.0.1", h.port, "alpha")).level == 3
+        # 가입하지 않은 닉네임은 예전처럼 손님으로 들어온다
+        guest = sessions(h.port, "guest1")
+        assert guest.connect()
+        assert pump([guest], lambda: guest.my_id is not None)
+    finally:
+        store.close()
+
+
+def test_account_requests_without_db_or_dev_key(host_factory, tmp_path):
+    from core.protocol import DevSetXp, Signup
+    from net.client import account_request
+    h = host_factory()
+    r = asyncio.run(account_request("127.0.0.1", h.port, Signup("alpha", "pw1234")))
+    assert not r.ok and r.code == "no_db"
+    store = _store_with_xp(tmp_path, alpha=0)
+    try:
+        h2 = host_factory(store=store)
+        r = asyncio.run(account_request("127.0.0.1", h2.port, DevSetXp("alpha", 400, "")))
+        assert not r.ok and r.code == "dev_disabled"
+    finally:
+        store.close()

@@ -13,6 +13,7 @@ local은 에이전트 C(통합)와 D, host/join은 에이전트 E가 채운다.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -46,6 +47,9 @@ def build_parser() -> argparse.ArgumentParser:
     host.add_argument("--bind", default="0.0.0.0", help="받을 주소 (기본 모든 주소)")
     host.add_argument("--keep", action="store_true",
                       help="판이 끝나도 끄지 않고 계속 매칭한다 (방 여러 개 동시 진행)")
+    host.add_argument("--dev-key", default=None,
+                      help="개발자 모드 열쇠. 주면 메인 화면 개발자 페이지에서 경험치를 바꿀 수 있다 "
+                           "(없으면 환경 변수 TANK_DEV_KEY, 그것도 없으면 끔)")
 
     join = sub.add_parser("join", help="호스트에 접속")
     join.add_argument("ip", help="호스트 주소")
@@ -99,7 +103,7 @@ def run_host_mode(args: argparse.Namespace) -> int:
     """host: 화면 없는 호스트 서버를 띄운다. ursina 없이 돈다 (EC2용). 담당: 에이전트 E."""
     from net.host import run_host
     run_host(args.port, args.db, level_id=args.level, seed=args.seed, players=args.players,
-             bind=args.bind, keep=args.keep)
+             bind=args.bind, keep=args.keep, dev_key=args.dev_key or os.environ.get("TANK_DEV_KEY") or None)
     return 0
 
 

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import hmac
 import logging
 import secrets
 import subprocess
@@ -37,8 +38,10 @@ from typing import Any, Callable
 
 from core import progression, rules
 from core.protocol import (
+    Account,
     CLIENT_TYPES,
     Command,
+    DevSetXp,
     Drive,
     ErrorMsg,
     Event,
@@ -48,6 +51,7 @@ from core.protocol import (
     History,
     HistoryRequest,
     LevelProgress,
+    Login,
     MatchOver,
     MatchStart,
     MatchSummary,
@@ -55,12 +59,14 @@ from core.protocol import (
     Ping,
     Pong,
     Profile,
+    ProfileUpdate,
     ProtocolError,
     QueueStatus,
     Ready,
     Reward,
     ShotFired,
     ShotRejected,
+    Signup,
     Stats,
     StatsRequest,
     Turn,
@@ -81,6 +87,7 @@ LINGER_AFTER_OVER = 3.0     # match_over 뒤 연결을 닫기 전 기다리는 �
 MAX_PROBE_PINGS = 100       # hello 전에 답해 주는 ping 수 (지연 측정 전용 접속)
 NAME_MIN, NAME_MAX = 2, 16  # 닉네임 길이 (10 데이터베이스 · players)
 MAX_WAITING = 16            # --keep 호스트의 매칭 대기열 최대 인원
+ACCOUNT_TYPES = (Signup, Login, ProfileUpdate, DevSetXp)   # hello 없이도 받는 계정 요청 (S-030)
 MAX_ROOMS = 8               # 동시에 돌리는 방(판) 최대 개수 (t4g.micro 한 대 기준 넉넉한 값, 추측)
 
 
@@ -228,7 +235,7 @@ class Host:
 
     def __init__(self, port: int = 7777, bind: str = "0.0.0.0", level_id: int | None = None,
                  seed: int | None = None, players: int = 2, store: Any = None,
-                 keep: bool = False, clock: Callable[[], float] = time.monotonic):
+                 keep: bool = False, clock: Callable[[], float] = time.monotonic, dev_key: str | None = None):
         if players < 2:
             raise ValueError("플레이어는 2명 이상이어야 합니다")
         self.port = port
@@ -239,6 +246,7 @@ class Host:
         self.store = store if store is not None else NullStore()
         self.keep = keep
         self.clock = clock
+        self.dev_key = dev_key or None        # 개발자 모드 열쇠 (S-030). None이면 dev_set_xp를 받지 않는다
         self.version = code_version()
         # 테스트에서 줄일 수 있는 시간 값
         self.reconnect_window = RECONNECT_WINDOW
@@ -368,6 +376,10 @@ class Host:
                 # 메인 화면의 프로필, 대전 기록 조회: 자리를 차지하지 않고 답만 한다
                 conn.send(self._history(msg))
                 continue
+            if isinstance(msg, ACCOUNT_TYPES):
+                # 회원가입, 로그인, 프로필 편집, 개발자 경험치 (S-030): 자리 없이 답만 한다
+                conn.send(self._account(msg))
+                continue
             if not isinstance(msg, Ping):
                 return msg
             conn.send(Pong(msg.client_time, self.clock()))
@@ -398,6 +410,10 @@ class Host:
             return False
         if any(s.name == name for s in self.slots):
             conn.send(ErrorMsg("name_taken", "같은 닉네임이 이미 있습니다"))
+            return False
+        # 가입한 닉네임은 로그인 세션이 맞아야 한다 (S-030). 가입하지 않은 닉네임은 예전처럼 손님으로 받는다
+        if self._db("session_status", name, hello.session) == "bad":
+            conn.send(ErrorMsg("login_required", "가입한 닉네임입니다. 로그인한 뒤 접속해 주세요"))
             return False
 
         slot = Slot(id=len(self.queue), name=name, token=secrets.token_hex(16), conn=conn,
@@ -581,6 +597,9 @@ class Host:
         if isinstance(msg, HistoryRequest):
             conn.send(self._history(msg))
             return
+        if isinstance(msg, ACCOUNT_TYPES):
+            conn.send(self._account(msg))
+            return
         # 여기부터 Command. player_id는 접속별 id로 덮어쓴다 (클라이언트 값을 믿지 않음, S-001)
         cmd: Command = replace(msg, player_id=slot.id)
         room = slot.room
@@ -605,6 +624,39 @@ class Host:
             return False
         q.append(now)
         return True
+
+    def _account(self, msg: Signup | Login | ProfileUpdate | DevSetXp) -> Account:
+        """계정 요청 처리 (S-030). 거절 이유는 Account.code로 돌려준다 (연결은 끊지 않는다)."""
+        from net.db import AccountError   # host는 DB 없이도 돌아야 하므로 여기서 불러온다
+        action = type(msg).type
+        if not hasattr(self.store, "signup"):
+            return Account(action, False, code="no_db", message="이 호스트는 DB 없이 떠 있어 계정을 쓸 수 없습니다")
+        try:
+            if isinstance(msg, Signup):
+                nick = msg.nickname.strip()
+                return Account(action, True, nickname=nick, session=self.store.signup(nick, msg.password))
+            if isinstance(msg, Login):
+                nick = msg.nickname.strip()
+                return Account(action, True, nickname=nick, session=self.store.login(nick, msg.password))
+            if isinstance(msg, ProfileUpdate):
+                if any(s.name == msg.nickname for s in self.slots):
+                    return Account(action, False, code="in_match", message="매칭이나 판 중에는 프로필을 바꿀 수 없습니다")
+                new = self.store.update_profile(msg.nickname, msg.session, msg.new_nickname.strip(), msg.intro,
+                                                msg.color, msg.new_password)
+                return Account(action, True, nickname=new)
+            # DevSetXp
+            if self.dev_key is None:
+                return Account(action, False, code="dev_disabled", message="호스트를 --dev-key로 띄워야 합니다")
+            if not hmac.compare_digest(msg.dev_key.encode("utf-8"), self.dev_key.encode("utf-8")):
+                return Account(action, False, code="bad_dev_key", message="개발자 열쇠가 맞지 않습니다")
+            xp = self.store.set_xp(msg.target.strip(), msg.xp)
+            log.info("개발자 모드: '%s' 경험치 %d", msg.target, xp)
+            return Account(action, True, nickname=msg.target.strip(), xp=xp)
+        except AccountError as exc:
+            return Account(action, False, code=exc.code, message=exc.message)
+        except Exception:
+            log.exception("계정 처리 실패: %s", action)
+            return Account(action, False, code="db_error", message="호스트 DB 오류")
 
     def _history(self, req: HistoryRequest) -> History:
         """history_request 응답. DB가 없거나 실패하면 found=False인 빈 기록."""
@@ -800,7 +852,7 @@ def _make_shot_record(values: dict[str, Any]) -> Any:
 
 
 def run_host(port: int, db_path: str | None, level_id: int | None = None, seed: int | None = None,
-             players: int = 2, bind: str = "0.0.0.0", keep: bool = False) -> None:
+             players: int = 2, bind: str = "0.0.0.0", keep: bool = False, dev_key: str | None = None) -> None:
     """호스트를 띄우고 판이 끝날 때까지 돈다. db_path가 None이면 DB를 쓰지 않는다."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     store = None
@@ -814,7 +866,7 @@ def run_host(port: int, db_path: str | None, level_id: int | None = None, seed: 
 
     async def _main() -> None:
         host = Host(port=port, bind=bind, level_id=level_id, seed=seed, players=players,
-                    store=store, keep=keep)
+                    store=store, keep=keep, dev_key=dev_key)
         await host.serve()
 
     try:

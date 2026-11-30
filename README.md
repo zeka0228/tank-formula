@@ -25,6 +25,21 @@ python -X utf8 -I main.py join <호스트 IP> --port 7777 --name A
 python -X utf8 -I main.py xp <닉네임> 300 --db data/tank.db   # 관리용: 경험치 더하기
 ```
 
+## 계정과 개발자 모드
+
+- 메인 화면을 처음 열면 계정 화면이 나온다. 호스트 주소, 닉네임, 비밀번호로 회원가입하거나 로그인한다.
+  계정, 경험치, 대전 기록은 호스트의 `data/tank.db`에 저장된다. 비밀번호는 소금을 친 scrypt 해시로만 저장된다.
+  연결은 암호화되지 않으므로 다른 곳에서 쓰는 비밀번호는 쓰지 않는다.
+- 전에 비밀번호 없이 쓰던 닉네임으로 가입하면 그 기록을 이어받는다.
+- 프로필 편집: 닉네임, 한 줄 소개(영문), 프로필 색, 새 비밀번호. 저장하면 호스트 DB에 바로 쓴다.
+- 개발자 모드: 호스트를 `--dev-key <열쇠>`로 띄우고, 클라이언트를 `$env:TANK_DEV=1`(열쇠는 `$env:TANK_DEV_KEY`)로 켜면
+  메인 화면 아래에 "개발자 모드" 버튼이 생긴다. 아무 플레이어의 경험치(레벨)를 바로 정할 수 있다.
+
+```powershell
+python -X utf8 -I main.py host --port 7777 --db data/tank.db --keep --dev-key 열쇠
+$env:TANK_DEV=1; $env:TANK_DEV_KEY="열쇠"; python -X utf8 -I main.py
+```
+
 ## 경험치와 매칭
 
 - 온라인 대전이 끝나면 경험치를 얻는다: 승리 100, 패배 40, 무승부 60 (연결을 끊고 나가면 0).

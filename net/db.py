@@ -19,10 +19,12 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import json
 import logging
 import queue
 import re
+import secrets
 import sqlite3
 import threading
 from concurrent.futures import Future
@@ -58,6 +60,58 @@ _STOP = object()
 def _now() -> str:
     """현재 시각을 ISO 8601 UTC 문자열로 (초 단위, 끝에 Z)."""
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# 계정 (S-030) -----------------------------------------------------------------
+# 계정 닉네임: 영문, 숫자, _, - 2~16자 (클라이언트 menu_model.NICK_CHARS와 같은 규칙)
+ACCOUNT_NICK = re.compile(r"^[A-Za-z0-9_-]{2,16}$")
+PASSWORD_MIN, PASSWORD_MAX = 4, 64
+INTRO_MAX = 40
+COLOR_COUNT = 6                  # 프로필 색 개수 (client/theme.PROFILE_COLORS)
+XP_MAX = 99_999                  # 개발자 모드로 정할 수 있는 경험치 상한
+# scrypt 매개변수: n=2^14, r=8, p=1 (메모리 16 MB, 한 번에 수십 ms). 바꾸면 저장 문자열에 함께 남아 예전 해시도 검사된다
+SCRYPT_N, SCRYPT_R, SCRYPT_P = 1 << 14, 8, 1
+
+
+class AccountError(Exception):
+    """계정 요청이 거절된 이유. code는 account 메시지의 code로 그대로 보낸다."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def hash_password(password: str, salt: bytes | None = None) -> str:
+    """비밀번호를 소금(salt)을 친 scrypt로 해시한다. 'scrypt$n$r$p$소금hex$해시hex' 문자열."""
+    salt = salt if salt is not None else secrets.token_bytes(16)
+    digest = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P, dklen=32)
+    return f"scrypt${SCRYPT_N}${SCRYPT_R}${SCRYPT_P}${salt.hex()}${digest.hex()}"
+
+
+def check_password(password: str, stored: str | None) -> bool:
+    """저장된 해시와 비밀번호가 맞는지. 시간 차로 정보가 새지 않게 compare_digest로 비교한다."""
+    if not stored:
+        return False
+    try:
+        kind, n, r, p, salt_hex, digest_hex = stored.split("$")
+        if kind != "scrypt":
+            return False
+        digest = hashlib.scrypt(password.encode("utf-8"), salt=bytes.fromhex(salt_hex), n=int(n), r=int(r),
+                                p=int(p), dklen=len(digest_hex) // 2)
+    except (ValueError, TypeError):
+        return False
+    return hmac.compare_digest(digest.hex(), digest_hex)
+
+
+def _check_account_nick(nickname: str) -> None:
+    if not isinstance(nickname, str) or not ACCOUNT_NICK.match(nickname):
+        raise AccountError("bad_name", "닉네임은 영문, 숫자, _, - 로 2~16자여야 합니다")
+
+
+def _check_password_rule(password: str) -> None:
+    if not isinstance(password, str) or not PASSWORD_MIN <= len(password) <= PASSWORD_MAX:
+        raise AccountError("bad_password", f"비밀번호는 {PASSWORD_MIN}~{PASSWORD_MAX}자여야 합니다")
 
 
 def hash_token(token: str) -> str:
@@ -282,6 +336,29 @@ class Store:
         시연 준비나 테스트 매치 뒤 조정에 쓴다 (main.py xp). 없는 닉네임이면 ValueError.
         """
         return self._call(_grant_xp, nickname, amount)
+
+    # 계정 (S-030). 거절되면 AccountError(code, message)
+
+    def signup(self, nickname: str, password: str) -> str:
+        """회원가입. 로그인 세션 원문을 돌려준다. 비밀번호 없는 예전 닉네임이면 그 기록을 이어받는다."""
+        return self._call(_signup, nickname, password)
+
+    def login(self, nickname: str, password: str) -> str:
+        """로그인. 새 세션 원문을 돌려준다 (이전 세션은 끊긴다)."""
+        return self._call(_login, nickname, password)
+
+    def session_status(self, nickname: str, session: str | None) -> str:
+        """hello 검사: 'guest'(계정 없는 닉네임), 'ok'(세션 맞음), 'bad'(계정인데 세션이 틀림)."""
+        return self._call(_session_status, nickname, session)
+
+    def update_profile(self, nickname: str, session: str, new_nickname: str, intro: str, color: int,
+                       new_password: str = "") -> str:
+        """프로필 편집. 바뀐 닉네임을 돌려준다."""
+        return self._call(_update_profile, nickname, session, new_nickname, intro, color, new_password)
+
+    def set_xp(self, nickname: str, xp: int) -> int:
+        """개발자 모드: 경험치를 xp로 정한다 (0~XP_MAX). 그 레벨까지 해금한다. 없는 닉네임이면 AccountError."""
+        return self._call(_set_xp, nickname, xp)
 
     # profile / stats 메시지용 (07 네트워크, 10 데이터베이스 · 네트워크 메시지 추가)
 
@@ -549,10 +626,11 @@ HISTORY_MAX = 30   # 한 번에 돌려주는 최대 판 수 (메시지 한 줄 1
 
 def _history(conn: sqlite3.Connection, nickname: str, limit: int) -> History:
     limit = max(1, min(HISTORY_MAX, int(limit)))
-    row = conn.execute("SELECT id, xp, created_at FROM players WHERE nickname = ?", (nickname,)).fetchone()
+    row = conn.execute("SELECT id, xp, created_at, intro, color, password_hash IS NOT NULL FROM players "
+                       "WHERE nickname = ?", (nickname,)).fetchone()
     if row is None:
         return History(nickname, False, 1, 0, 0, 0, 0, 0, 0, "", (), ())
-    pid, xp, created = row
+    pid, xp, created, intro, color, has_account = row
     # 끝난 판의 승, 패, 무승부
     wins, losses, draws = conn.execute(
         """SELECT COALESCE(SUM(m.winner_id = ?1), 0),
@@ -589,7 +667,92 @@ def _history(conn: sqlite3.Connection, nickname: str, limit: int) -> History:
         matches.append(MatchRecord(mid, ended, level_id, result, reason or "hp",
                                    tuple(opps.split(chr(31))) if opps else (), gain, n_shots, n_hits, dmg))
     return History(nickname, True, progression.level_for_xp(xp), xp, wins, losses, draws, shots, hits,
-                   created, _top_funcs(conn, pid, 5), tuple(matches))
+                   created, _top_funcs(conn, pid, 5), tuple(matches), intro or "", int(color or 0),
+                   bool(has_account))
+
+
+def _new_session(conn: sqlite3.Connection, pid: int) -> str:
+    session = secrets.token_hex(16)
+    conn.execute("UPDATE players SET session_hash = ? WHERE id = ?", (hash_token(session), pid))
+    return session
+
+
+def _signup(conn: sqlite3.Connection, nickname: str, password: str) -> str:
+    _check_account_nick(nickname)
+    _check_password_rule(password)
+    pw = hash_password(password)
+    with _Tx(conn):
+        row = conn.execute("SELECT id, password_hash FROM players WHERE nickname = ?", (nickname,)).fetchone()
+        if row is not None and row[1]:
+            raise AccountError("name_taken", "이미 가입한 닉네임입니다")
+        if row is None:
+            # 재접속 토큰은 hello 때 정해진다. 그 전까지는 아무 토큰과도 맞지 않는 값을 넣어 둔다
+            pid = conn.execute(
+                "INSERT INTO players (nickname, token_hash, created_at) VALUES (?, ?, ?)",
+                (nickname, "-", _now()),
+            ).lastrowid
+            _unlock_up_to(conn, pid, MIN_LEVEL, _now())
+        else:
+            pid = row[0]   # 비밀번호 없이 쓰던 닉네임: 기록을 이어받는다
+        conn.execute("UPDATE players SET password_hash = ? WHERE id = ?", (pw, pid))
+        return _new_session(conn, pid)
+
+
+def _login(conn: sqlite3.Connection, nickname: str, password: str) -> str:
+    row = conn.execute("SELECT id, password_hash FROM players WHERE nickname = ?", (nickname,)).fetchone()
+    if row is None or not row[1]:
+        raise AccountError("no_account", "가입하지 않은 닉네임입니다")
+    if not check_password(password, row[1]):
+        raise AccountError("wrong_password", "비밀번호가 맞지 않습니다")
+    with _Tx(conn):
+        return _new_session(conn, row[0])
+
+
+def _session_status(conn: sqlite3.Connection, nickname: str, session: str | None) -> str:
+    row = conn.execute("SELECT password_hash, session_hash FROM players WHERE nickname = ?",
+                       (nickname,)).fetchone()
+    if row is None or not row[0]:
+        return "guest"
+    if session and row[1] and hmac.compare_digest(row[1], hash_token(session)):
+        return "ok"
+    return "bad"
+
+
+def _update_profile(conn: sqlite3.Connection, nickname: str, session: str, new_nickname: str, intro: str,
+                    color: int, new_password: str = "") -> str:
+    if _session_status(conn, nickname, session) != "ok":
+        raise AccountError("bad_session", "로그인이 끊겼습니다. 다시 로그인해 주세요")
+    _check_account_nick(new_nickname)
+    intro = (intro or "").strip()
+    if len(intro) > INTRO_MAX or any(ord(c) < 32 for c in intro):
+        raise AccountError("bad_intro", f"소개는 {INTRO_MAX}자까지 한 줄로 적어 주세요")
+    if not isinstance(color, int) or isinstance(color, bool) or not 0 <= color < COLOR_COUNT:
+        raise AccountError("bad_color", "없는 색입니다")
+    if new_password:
+        _check_password_rule(new_password)
+    with _Tx(conn):
+        pid = conn.execute("SELECT id FROM players WHERE nickname = ?", (nickname,)).fetchone()[0]
+        if new_nickname != nickname:
+            taken = conn.execute("SELECT 1 FROM players WHERE nickname = ? AND id != ?", (new_nickname, pid)).fetchone()
+            if taken:
+                raise AccountError("name_taken", "이미 있는 닉네임입니다")
+        conn.execute("UPDATE players SET nickname = ?, intro = ?, color = ? WHERE id = ?",
+                     (new_nickname, intro, color, pid))
+        if new_password:
+            conn.execute("UPDATE players SET password_hash = ? WHERE id = ?", (hash_password(new_password), pid))
+    return new_nickname
+
+
+def _set_xp(conn: sqlite3.Connection, nickname: str, xp: int) -> int:
+    if not isinstance(xp, int) or isinstance(xp, bool) or not 0 <= xp <= XP_MAX:
+        raise AccountError("bad_xp", f"경험치는 0~{XP_MAX}이어야 합니다")
+    with _Tx(conn):
+        row = conn.execute("SELECT id FROM players WHERE nickname = ?", (nickname,)).fetchone()
+        if row is None:
+            raise AccountError("no_account", f"없는 닉네임입니다: {nickname}")
+        conn.execute("UPDATE players SET xp = ? WHERE id = ?", (xp, row[0]))
+        _unlock_up_to(conn, row[0], progression.level_for_xp(xp), _now())
+    return xp
 
 
 def _grant_xp(conn: sqlite3.Connection, nickname: str, amount: int) -> int:
@@ -670,6 +833,11 @@ _ASYNC_METHODS: dict[str, Callable[..., Any]] = {
     "player_xp": _player_xp,
     "match_rewards": _match_rewards,
     "grant_xp": _grant_xp,
+    "signup": _signup,
+    "login": _login,
+    "session_status": _session_status,
+    "update_profile": _update_profile,
+    "set_xp": _set_xp,
     "history": lambda conn, nick, limit=20: _history(conn, nick, limit),
     "profile_progress": _profile_progress,
     "recent_matches": lambda conn, pid, limit=10: _recent_matches(conn, pid, limit),

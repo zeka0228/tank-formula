@@ -23,6 +23,11 @@ CONFIG_PATH = ROOT / "data" / "client.json"
 NICK_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
 NICK_MIN, NICK_MAX = 2, 16
 HOST_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789.-:"
+# 비밀번호와 소개에 쓸 수 있는 글자: 출력 가능한 ASCII (게임 창은 입력기를 꺼서 한글을 칠 수 없다, B-008)
+PASSWORD_CHARS = "".join(chr(c) for c in range(33, 127))
+INTRO_CHARS = "".join(chr(c) for c in range(32, 127))
+PASSWORD_MIN, PASSWORD_MAX = 4, 64    # net/db.py와 같은 값
+INTRO_MAX = 40
 VOLUME_STEP = 0.1
 
 
@@ -39,6 +44,8 @@ class ClientConfig:
     sfx_volume: float = 1.0
     show_fps: bool = False
     local_level: int = 1           # 로컬 대전에서 마지막으로 고른 레벨
+    session: str = ""              # 로그인 세션 (S-030). 비밀번호가 아니라 호스트가 준 무작위 값. 빈 값이면 로그아웃 상태
+    color: int = 0                 # 프로필 색 번호 사본 (theme.PROFILE_COLORS)
 
     @property
     def level(self) -> int:
@@ -81,6 +88,7 @@ class ClientConfig:
         self.bgm_volume = round(min(1.0, max(0.0, self.bgm_volume)), 2)
         self.sfx_volume = round(min(1.0, max(0.0, self.sfx_volume)), 2)
         self.local_level = min(MAX_LEVEL, max(MIN_LEVEL, self.local_level))
+        self.color = self.color if 0 <= self.color < 6 else 0   # theme.PROFILE_COLORS 개수
 
     def save(self, path: Path = CONFIG_PATH) -> bool:
         """파일에 쓴다. 실패하면 False (읽기 전용 폴더 등)."""
@@ -304,3 +312,40 @@ def profile_stats(h) -> list[tuple[str, str]]:
         ("판 수", f"{total}판"),
         ("누적 경험치", f"{h.xp} XP"),
     ]
+
+
+# ---------------------------------------------------------------------------
+# 계정과 프로필 편집 (S-030)
+# ---------------------------------------------------------------------------
+
+
+def password_error(pw: str, confirm: str | None = None) -> str | None:
+    """비밀번호가 틀렸으면 안내 문구. confirm을 주면 같은지도 본다."""
+    if not PASSWORD_MIN <= len(pw) <= PASSWORD_MAX:
+        return f"비밀번호는 {PASSWORD_MIN}~{PASSWORD_MAX}자로 적어 주세요"
+    if any(c not in PASSWORD_CHARS for c in pw):
+        return "비밀번호는 영문, 숫자, 기호만 쓸 수 있습니다 (빈칸 없이)"
+    if confirm is not None and confirm != pw:
+        return "비밀번호 확인이 다릅니다"
+    return None
+
+
+def intro_error(intro: str) -> str | None:
+    if len(intro.strip()) > INTRO_MAX:
+        return f"소개는 {INTRO_MAX}자까지 적을 수 있습니다"
+    if any(c not in INTRO_CHARS for c in intro):
+        return "소개는 영문, 숫자, 기호로 적어 주세요"
+    return None
+
+
+def parse_xp(text: str) -> int | None:
+    """개발자 모드 경험치 칸: 0~99999 정수만."""
+    text = text.strip()
+    if not text.isdigit() or len(text) > 5:
+        return None
+    return int(text)
+
+
+def initial(nick: str) -> str:
+    """프로필 동그라미에 쓰는 첫 글자 (없으면 '?')."""
+    return nick[:1].upper() if nick else "?"

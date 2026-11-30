@@ -60,7 +60,15 @@ SAMPLES = [
         created_at="2026-11-30T08:00:00Z", top_funcs=(p.FuncCount(name="sin", count=2),),
         matches=(p.MatchRecord(match_id=3, ended_at="2026-11-30T09:00:00Z", level_id=1, result="win",
                                reason="hp", opponents=("bravo",), xp_gain=100, shots=3, hits=2, damage=70),),
+        intro="포물선 장인", color=2, has_account=True,
     ),
+    p.Hello(name="alpha", version="abc1234", session="s" * 32),
+    p.Signup(nickname="alpha", password="비밀번호123"),
+    p.Login(nickname="alpha", password="pw1234"),
+    p.ProfileUpdate(nickname="alpha", session="s", new_nickname="alpha2", intro="안녕", color=3, new_password=""),
+    p.DevSetXp(target="bravo", xp=400, dev_key="k"),
+    p.Account(action="login", ok=True, nickname="alpha", session="abc"),
+    p.Account(action="signup", ok=False, code="name_taken", message="이미 있는 닉네임입니다"),
 ]
 
 

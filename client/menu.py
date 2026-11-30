@@ -1,4 +1,4 @@
-"""메인 화면과 화면 전환 (06 렌더링과 UI · 메인 화면, S-028, S-029). 담당: 클라이언트.
+"""메인 화면과 화면 전환 (06 렌더링과 UI · 메인 화면, S-028, S-029, S-030). 담당: 클라이언트.
 
 창 하나 안에서 메인 화면 ↔ 게임 화면을 오간다. Ursina 창은 한 프로세스에 하나만 만들 수 있으므로
 게임 화면으로 갈 때는 scene.clear()로 지난 화면의 Entity를 모두 지우고 새로 만든다.
@@ -12,8 +12,10 @@
         ├─ 프로필                     ─ 전적, 승률, 명중률, 자주 쓴 함수, 해금 → 프로필 편집 / 대전 기록
         ├─ 대전 기록                  ─ 최근 판 (상대, 결과, 경험치, 명중)
         ├─ 함수 도감 · 연습
-        ├─ 프로필 편집                ─ 닉네임, 호스트 주소
-        └─ 설정                       ─ 소리, 음량, FPS
+        ├─ 프로필 편집                ─ 닉네임, 한 줄 소개, 프로필 색, 비밀번호 (호스트 DB에 저장)
+        ├─ 설정                       ─ 소리, 음량, FPS
+        ├─ 계정                       ─ 로그인 / 회원가입 (호스트 주소 포함), 로그아웃 (S-030)
+        └─ 개발자 모드 (TANK_DEV=1)   ─ 아무 플레이어의 경험치·레벨 정하기 (호스트 --dev-key 필요)
 
 프로필과 대전 기록은 호스트 DB에서 온다. 매칭 대기열에 들어가지 않는 조회 전용 연결
 (history_request)을 별도 스레드에서 보내고, 받은 값은 Shell.history에 둔다.
@@ -24,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import os
 import random
 import threading
 import time as _time
@@ -133,6 +136,16 @@ def tile(parent, x_px: float, y_px: float, w_px: float, h_px: float, title: str,
     return b
 
 
+def avatar(parent, x_px: float, y_px: float, size_px: float, nick: str, color_idx: int) -> Entity:
+    """프로필 동그라미: 프로필 색 바탕에 닉네임 첫 글자. x_px, y_px는 가운데."""
+    cols = theme.PROFILE_COLORS
+    e = Entity(parent=parent, model=Quad(radius=0.5), position=(ux(x_px), uy(y_px), -0.02),
+               scale=(size_px * PX, size_px * PX), color=cols[color_idx % len(cols)])
+    t = label(parent, mm.initial(nick), x_px, y_px, scale=size_px / 40, col=theme.TEXT_ON_ACCENT, origin=(0, 0))
+    t.z = -0.03
+    return e
+
+
 # ---------------------------------------------------------------------------
 # 메인 화면
 # ---------------------------------------------------------------------------
@@ -142,7 +155,8 @@ class MainMenu(Entity):
     """메인 화면. 화면(page) 하나를 그리고, 홈 ↔ 각 화면을 오간다. 버튼은 shell(Shell)의 메서드를 부른다."""
 
     TITLES = {"home": "", "match": "매칭 시작", "local": "로컬 대전", "profile": "프로필", "history": "대전 기록",
-              "dex": "함수 도감 · 연습", "edit": "프로필 편집", "settings": "설정"}
+              "dex": "함수 도감 · 연습", "edit": "프로필 편집", "settings": "설정",
+              "account": "계정", "dev": "개발자 모드"}
 
     def __init__(self, shell: "Shell", start_page: str = "home", notice: str | None = None):
         super().__init__()
@@ -154,7 +168,9 @@ class MainMenu(Entity):
         self.online_events: list = []       # 판 시작 전에 받은 Event (게임 화면에 다시 넘긴다)
         self.online_started = 0.0
         self.local_choice = self.cfg.local_level
-        self.nick_field = self.host_field = None
+        self.fields: list[InputField] = []  # 지금 화면의 입력칸 (Tab으로 돌아가며 옮긴다)
+        self.account_mode = "login"         # 계정 화면: "login" 또는 "signup"
+        self.busy = False                   # 호스트에 계정 요청을 보내고 답을 기다리는 중
         self._orbit = 0.0
         self._seen_version = shell.history_version
         self.notice_text = notice
@@ -165,6 +181,10 @@ class MainMenu(Entity):
         self.open(start_page, sound=False)
         if self.cfg.nickname:
             shell.refresh_history()
+
+    @property
+    def logged_in(self) -> bool:
+        return bool(self.cfg.nickname and self.cfg.session)
 
     # 배경 ---------------------------------------------------------------------
     def _build_world(self) -> None:
@@ -199,6 +219,9 @@ class MainMenu(Entity):
         for f in self._fields():
             f.color = theme.FIELD_ACTIVE if f.active else theme.FIELD
             f.text_field.text_entity.color = theme.TEXT
+        if self.page == "edit" and self.logged_in and self.fields and \
+                getattr(self, "_preview_key", None) != (self.nick_field.text, self.intro_field.text, self.edit_color):
+            self._refresh_preview()
         if self._seen_version != self.shell.history_version:
             self._seen_version = self.shell.history_version
             self._refresh_header()
@@ -216,17 +239,22 @@ class MainMenu(Entity):
         cw = 380
         chip = Button(parent=ui, position=(ux(W - 48 - cw / 2), uy(70), -0.01), scale=(cw * PX, 76 * PX),
                       color=theme.PANEL, highlight_color=theme.PANEL_SOFT, model=Quad(radius=0.3, aspect=cw / 76))
-        chip.on_click = lambda: self.open("profile")
-        self.chip_name = label(ui, "", W - 48 - cw + 20, 52, scale=0.8)
+        chip.on_click = lambda: self.open("profile" if self.logged_in else "account")
+        self.chip_root = Entity(parent=ui)
+        self.chip_name = label(ui, "", W - 48 - cw + 70, 52, scale=0.8)
         self.chip_xp = label(ui, "", W - 68, 52, scale=0.66, col=theme.ACCENT_DARK, origin=(0.5, 0))
-        self.chip_bar = XpBarView(ui, W - 48 - cw + 20, 84, cw - 40, 10)
+        self.chip_bar = XpBarView(ui, W - 48 - cw + 70, 84, cw - 90, 10)
         self._refresh_header()
 
     def _refresh_header(self) -> None:
         cfg = self.cfg
         bar = progression.xp_bar(cfg.xp)
-        name = cfg.nickname or "닉네임 없음"
+        name = cfg.nickname if self.logged_in else "로그인 안 함"
         self.chip_name.text = f"{name} · {mm.level_title(bar.level)}"
+        destroy(self.chip_root)
+        self.chip_root = Entity(parent=self.ui)
+        W = screen_w_px()
+        avatar(self.chip_root, W - 48 - 380 + 38, 70, 46, cfg.nickname if self.logged_in else "", cfg.color)
         self.chip_xp.text = mm.xp_text(cfg.xp)
         self.chip_bar.set_ratio(bar.ratio)
 
@@ -242,7 +270,9 @@ class MainMenu(Entity):
             self.shell.audio.play("click")
         if self.page_root is not None:
             destroy(self.page_root)
-        self.nick_field = self.host_field = None
+        self.fields = []
+        if key == "dev" and not self.shell.dev:
+            key = "home"
         self.page = key if key in self.TITLES else "home"
         root = Entity(parent=self.ui)
         self.page_root = root
@@ -253,7 +283,7 @@ class MainMenu(Entity):
 
     def back(self) -> None:
         """한 단계 위로: 프로필 편집 → 프로필, 나머지 → 홈."""
-        self.open("profile" if self.page == "edit" else "home")
+        self.open("profile" if self.page == "edit" and self.logged_in else "home")
 
     def input(self, key: str) -> None:
         typing = any(f.active for f in self._fields())
@@ -261,7 +291,7 @@ class MainMenu(Entity):
             self.back()
 
     def _fields(self) -> list:
-        return [f for f in (self.nick_field, self.host_field) if f is not None]
+        return [f for f in self.fields if f is not None]
 
     def _frame(self, root, title: str) -> None:
         """홈이 아닌 화면의 큰 흰 판, 뒤로 버튼, 제목."""
@@ -282,9 +312,11 @@ class MainMenu(Entity):
         cx, cy, cw, ch = 48, TOP + 10, 520, 250
         card = Button(parent=root, position=(ux(cx + cw / 2), uy(cy + ch / 2), -0.005), scale=(cw * PX, ch * PX),
                       color=theme.PANEL, highlight_color=theme.PANEL_SOFT, model=Quad(radius=0.08, aspect=cw / ch))
-        card.on_click = lambda: self.open("profile")
-        label(root, cfg.nickname or "닉네임을 정해 주세요", cx + 26, cy + 36, scale=0.95,
-              col=theme.TEXT if cfg.nickname else theme.PINK)
+        card.on_click = lambda: self.open("profile" if self.logged_in else "account")
+        if self.logged_in:
+            avatar(root, cx + cw - 50, cy + 40, 52, cfg.nickname, cfg.color)
+        label(root, cfg.nickname if self.logged_in else "로그인 / 회원가입을 해 주세요", cx + 26, cy + 36, scale=0.95,
+              col=theme.TEXT if self.logged_in else theme.PINK)
         label(root, mm.level_title(bar.level), cx + 26, cy + 84, scale=1.6)
         label(root, mm.xp_text(cfg.xp), cx + cw - 26, cy + 88, scale=0.72, col=theme.ACCENT_DARK, origin=(0.5, 0))
         XpBarView(root, cx + 26, cy + 124, cw - 52).set_ratio(bar.ratio)
@@ -296,7 +328,8 @@ class MainMenu(Entity):
         else:
             line = "쓸 수 있는 것  " + mm.unlocked_text(bar.level)
         label(root, line, cx + 26, cy + 190, scale=0.68, col=theme.CANON)
-        label(root, "눌러서 프로필 보기", cx + cw - 26, cy + 224, scale=0.58, col=theme.TEXT_SUB, origin=(0.5, 0))
+        label(root, "눌러서 프로필 보기" if self.logged_in else "눌러서 로그인", cx + cw - 26, cy + 224, scale=0.58,
+              col=theme.TEXT_SUB, origin=(0.5, 0))
 
         # 큰 매칭 시작 버튼
         my = cy + ch + 30
@@ -307,6 +340,13 @@ class MainMenu(Entity):
         big.highlight_color = theme.ACCENT_DARK
         make_button(root, "종료", cx + 70, 900 - 60, 140, 46, on_click=self.shell.quit, primary=False,
                     text_scale=0.8)
+        make_button(root, "로그아웃" if self.logged_in else "로그인", cx + 230, 900 - 60, 160, 46,
+                    on_click=self.logout if self.logged_in else (lambda: self.open("account")), primary=False,
+                    text_scale=0.8)
+        if self.shell.dev:
+            # TANK_DEV=1일 때만 보이는 개발자 모드 입구
+            make_button(root, "개발자 모드", cx + 410, 900 - 60, 180, 46, on_click=lambda: self.open("dev"),
+                        col=theme.PURPLE_TEXT, text_scale=0.8)
 
         # 메뉴 칸 6개 (2열 × 3행)
         gx = 600
@@ -316,7 +356,7 @@ class MainMenu(Entity):
                  ("profile", "프로필", "레벨, 전적, 명중률, 자주 쓴 함수", theme.ACCENT, theme.SKY_SOFT),
                  ("history", "대전 기록", "최근 판과 얻은 경험치", theme.CREAM, theme.CREAM_SOFT),
                  ("dex", "함수 도감 · 연습", "레벨별 함수와 예시 식", theme.LAVENDER, theme.LAVENDER_SOFT),
-                 ("edit", "프로필 편집", "닉네임과 호스트 주소", theme.PINK, theme.PINK_SOFT),
+                 ("edit", "프로필 편집", "닉네임, 소개, 프로필 색, 비밀번호", theme.PINK, theme.PINK_SOFT),
                  ("settings", "설정", "소리, 음량, FPS 표시", theme.PURPLE_TEXT, theme.PANEL_SOFT)]
         for i, (key, title, sub, col, tint) in enumerate(items):
             r, c = divmod(i, 2)
@@ -330,8 +370,8 @@ class MainMenu(Entity):
         label(root, self.shell.history_status, W - 48 - 24, ry + 30, scale=0.6, col=theme.TEXT_SUB, origin=(0.5, 0))
         rows = list(h.matches[:HOME_ROWS]) if h is not None else []
         if not rows:
-            msg = "아직 대전 기록이 없습니다. 매칭 시작으로 첫 판을 해 보세요." if cfg.nickname else \
-                "프로필 편집에서 닉네임과 호스트 주소를 정하면 기록을 불러옵니다."
+            msg = "아직 대전 기록이 없습니다. 매칭 시작으로 첫 판을 해 보세요." if self.logged_in else \
+                "로그인하면 호스트에 저장된 기록을 불러옵니다."
             label(root, msg, gx + 24, ry + 80, scale=0.68, col=theme.TEXT_SUB)
         for i, m in enumerate(rows):
             self._history_row(root, gx + 16, ry + 58 + i * 52, W - gx - 48 - 32, mm.match_row(m), compact=True)
@@ -361,12 +401,13 @@ class MainMenu(Entity):
               col=theme.TEXT_SUB, wordwrap=95)
         bar = progression.xp_bar(cfg.xp)
         label(root, "닉네임", x, TOP + 190, scale=0.7, col=theme.TEXT_SUB)
-        label(root, cfg.nickname or "(없음)", x, TOP + 226, scale=1.2, col=theme.TEXT if cfg.nickname else theme.PINK)
+        label(root, cfg.nickname if self.logged_in else "(로그인 안 함)", x, TOP + 226, scale=1.2,
+              col=theme.TEXT if self.logged_in else theme.PINK)
         label(root, "레벨", x + 380, TOP + 190, scale=0.7, col=theme.TEXT_SUB)
         label(root, mm.level_title(bar.level), x + 380, TOP + 226, scale=1.2)
         label(root, "호스트", x + 760, TOP + 190, scale=0.7, col=theme.TEXT_SUB)
         label(root, f"{cfg.host}:{cfg.port}", x + 760, TOP + 226, scale=1.2)
-        make_button(root, "바꾸기", W - 48 - 40 - 70, TOP + 226, 140, 46, on_click=lambda: self.open("edit"),
+        make_button(root, "바꾸기", W - 48 - 40 - 70, TOP + 226, 140, 46, on_click=lambda: self.open("account"),
                     primary=False, text_scale=0.8)
         self.online_status = label(root, "", x, TOP + 320, scale=0.95, col=theme.ACCENT_DARK, wordwrap=80)
         self.online_queue = label(root, "", x, TOP + 370, scale=0.75, col=theme.TEXT_SUB, wordwrap=90)
@@ -375,22 +416,22 @@ class MainMenu(Entity):
         self.cancel_btn = make_button(root, "매칭 취소", x + 160, TOP + 470, 320, 84, on_click=self.cancel_online,
                                       primary=False)
         self.cancel_btn.enabled = False
-        if not cfg.nickname:
-            self.online_status.text = "먼저 프로필 편집에서 닉네임을 정해 주세요"
+        if not self.logged_in:
+            self.online_status.text = "먼저 로그인하거나 회원가입해 주세요"
             self.online_status.color = theme.PINK
             self.match_btn.enabled = False
-            make_button(root, "프로필 편집으로", x + 160, TOP + 570, 320, 56, on_click=lambda: self.open("edit"),
+            make_button(root, "로그인 / 회원가입", x + 160, TOP + 570, 320, 56, on_click=lambda: self.open("account"),
                         primary=False)
 
     def start_online(self) -> None:
         """호스트에 접속한다. 접속과 대기는 update에서 살핀다 (화면이 멈추지 않게)."""
-        if self.online_session is not None or not self.cfg.nickname:
+        if self.online_session is not None or not self.logged_in:
             return
         from net.host import code_version
         from session import RemoteSession
         cfg = self.cfg
         self.online_events = []
-        s = RemoteSession(cfg.host, cfg.port, cfg.nickname, version=code_version())
+        s = RemoteSession(cfg.host, cfg.port, cfg.nickname, version=code_version(), session=cfg.session)
         s.on_event(self.online_events.append)
         s.net.start()
         self.online_session = s
@@ -508,16 +549,21 @@ class MainMenu(Entity):
 
         # 왼쪽: 나
         box(root, x, TOP + 90, 440, 330, col=theme.PANEL_SOFT)
-        label(root, cfg.nickname or "닉네임 없음", x + 24, TOP + 130, scale=1.3,
-              col=theme.TEXT if cfg.nickname else theme.PINK)
-        label(root, mm.level_title(bar.level), x + 24, TOP + 182, scale=1.5, col=theme.ACCENT_DARK)
-        label(root, mm.xp_text(cfg.xp), x + 416, TOP + 186, scale=0.7, col=theme.ACCENT_DARK, origin=(0.5, 0))
-        XpBarView(root, x + 24, TOP + 222, 392).set_ratio(bar.ratio)
-        label(root, mm.next_unlock_text(cfg.xp), x + 24, TOP + 256, scale=0.6, col=theme.TEXT_SUB)
+        if self.logged_in:
+            avatar(root, x + 56, TOP + 140, 64, cfg.nickname, cfg.color)
+        label(root, cfg.nickname if self.logged_in else "로그인 안 함", x + 100, TOP + 126, scale=1.2,
+              col=theme.TEXT if self.logged_in else theme.PINK)
+        intro = h.intro if h is not None and h.found and h.intro else ("소개 없음" if self.logged_in else "")
+        label(root, intro, x + 100, TOP + 160, scale=0.62, col=theme.TEXT_SUB)
+        label(root, mm.level_title(bar.level), x + 24, TOP + 206, scale=1.3, col=theme.ACCENT_DARK)
+        label(root, mm.xp_text(cfg.xp), x + 416, TOP + 208, scale=0.7, col=theme.ACCENT_DARK, origin=(0.5, 0))
+        XpBarView(root, x + 24, TOP + 240, 392).set_ratio(bar.ratio)
+        label(root, mm.next_unlock_text(cfg.xp), x + 24, TOP + 268, scale=0.6, col=theme.TEXT_SUB)
         since = mm.local_time(h.created_at) if h is not None and h.found and h.created_at else "-"
-        label(root, f"처음 접속  {since}", x + 24, TOP + 292, scale=0.62, col=theme.TEXT_SUB)
-        label(root, f"호스트  {cfg.host}:{cfg.port}", x + 24, TOP + 322, scale=0.62, col=theme.TEXT_SUB)
-        make_button(root, "프로필 편집", x + 24 + 95, TOP + 380, 190, 50, on_click=lambda: self.open("edit"),
+        label(root, f"처음 접속  {since}", x + 24, TOP + 298, scale=0.62, col=theme.TEXT_SUB)
+        label(root, f"호스트  {cfg.host}:{cfg.port}", x + 24, TOP + 326, scale=0.62, col=theme.TEXT_SUB)
+        make_button(root, "프로필 편집" if self.logged_in else "로그인", x + 24 + 95, TOP + 380, 190, 50,
+                    on_click=lambda: self.open("edit" if self.logged_in else "account"),
                     primary=False, text_scale=0.8)
         make_button(root, "대전 기록", x + 24 + 300, TOP + 380, 190, 50, on_click=lambda: self.open("history"),
                     primary=False, text_scale=0.8)
@@ -588,7 +634,7 @@ class MainMenu(Entity):
                   x, TOP + 100, scale=0.8, col=theme.ACCENT_DARK)
         rows = list(h.matches[:HISTORY_ROWS]) if h is not None else []
         if not rows:
-            msg = "아직 대전 기록이 없습니다." if self.cfg.nickname else "프로필 편집에서 닉네임을 정해 주세요."
+            msg = "아직 대전 기록이 없습니다." if self.logged_in else "로그인하면 기록을 볼 수 있습니다."
             label(root, msg, x, TOP + 160, scale=0.8, col=theme.TEXT_SUB)
         for i, m in enumerate(rows):
             self._history_row(root, x, TOP + 130 + i * 58, w, mm.match_row(m))
@@ -623,58 +669,300 @@ class MainMenu(Entity):
 
     # 프로필 편집 -------------------------------------------------------------------
     def _page_edit(self, root) -> None:
+        """프로필 편집 (S-030): 닉네임, 한 줄 소개, 프로필 색, 새 비밀번호. 저장하면 호스트 DB에 바로 쓴다."""
         x = 48 + 40
         cfg = self.cfg
-        label(root, "닉네임 (영문, 숫자, _, - 2~16자)", x, TOP + 120, scale=0.78)
-        self.nick_field = self._field(root, x, TOP + 166, mm.NICK_CHARS, cfg.nickname)
-        label(root, "경험치와 기록은 닉네임별로 호스트에 저장됩니다. 닉네임을 바꾸면 다른 플레이어로 기록됩니다.",
-              x + 560, TOP + 166, scale=0.62, col=theme.TEXT_SUB, wordwrap=46)
-        label(root, "호스트 주소 (예: 3.35.10.20 또는 3.35.10.20:7777)", x, TOP + 240, scale=0.78)
-        addr = cfg.host if cfg.port == 7777 else f"{cfg.host}:{cfg.port}"
-        self.host_field = self._field(root, x, TOP + 286, mm.HOST_CHARS + "ABCDEFGHIJKLMNOPQRSTUVWXYZ", addr)
-        self.nick_field.next_field = self.host_field
-        self.host_field.next_field = self.nick_field
-        self.edit_status = label(root, "", x, TOP + 350, scale=0.75, col=theme.TEXT_SUB)
-        make_button(root, "저장", x + 110, TOP + 430, 220, 64, on_click=self.save_profile, text_scale=1.1)
-        make_button(root, "취소", x + 350, TOP + 430, 180, 64, on_click=self.back, primary=False)
+        if not self.logged_in:
+            label(root, "프로필은 호스트에 저장됩니다. 먼저 로그인하거나 회원가입해 주세요.", x, TOP + 130, scale=0.85,
+                  col=theme.PINK)
+            make_button(root, "로그인 / 회원가입", x + 160, TOP + 220, 320, 64, on_click=lambda: self.open("account"))
+            return
+        h = self.shell.history
+        intro = h.intro if h is not None and h.found else ""
+        self.edit_color = h.color if h is not None and h.found else cfg.color
+        label(root, "닉네임 (영문, 숫자, _, - 2~16자 · 로그인할 때도 이 이름)", x, TOP + 110, scale=0.74)
+        self.nick_field = self._field(root, x, TOP + 152, mm.NICK_CHARS, cfg.nickname, on_submit=self.save_profile)
+        label(root, f"한 줄 소개 ({mm.INTRO_MAX}자까지, 영문·숫자·기호)", x, TOP + 214, scale=0.74)
+        self.intro_field = self._field(root, x, TOP + 256, mm.INTRO_CHARS, intro, w=700, on_submit=self.save_profile)
+        label(root, "프로필 색", x, TOP + 318, scale=0.74)
+        self.swatch_ring = Entity(parent=root, model=Quad(radius=0.5), scale=(66 * PX, 66 * PX), color=theme.PURPLE_TEXT)
+        self.swatches = []
+        for i, col in enumerate(theme.PROFILE_COLORS):
+            sx = x + 30 + i * 84
+            b = Button(parent=root, model=Quad(radius=0.5), position=(ux(sx), uy(TOP + 372), -0.02),
+                       scale=(54 * PX, 54 * PX), color=col, highlight_color=col)
+            b.on_click = (lambda k=i: self._pick_color(k))
+            self.swatches.append(b)
+        self.color_name = label(root, "", x + 30 + 6 * 84, TOP + 372, scale=0.72, col=theme.TEXT_SUB)
+        self._pick_color(self.edit_color, sound=False)
+        label(root, "새 비밀번호 (바꿀 때만, 4자 이상)", x, TOP + 434, scale=0.74)
+        self.newpw_field = self._field(root, x, TOP + 476, mm.PASSWORD_CHARS, "", hide=True,
+                                       on_submit=self.save_profile)
+        self.edit_status = label(root, "", x, TOP + 536, scale=0.75, col=theme.TEXT_SUB)
+        make_button(root, "저장", x + 110, TOP + 610, 220, 64, on_click=self.save_profile, text_scale=1.1)
+        make_button(root, "취소", x + 350, TOP + 610, 180, 64, on_click=self.back, primary=False)
+        make_button(root, "로그아웃", x + 560, TOP + 610, 180, 64, on_click=self.logout, primary=False)
+        # 오른쪽: 미리 보기 카드
+        W = screen_w_px()
+        px_ = W - 48 - 40 - 420
+        box(root, px_, TOP + 100, 420, 200, col=theme.PANEL_SOFT)
+        self.preview_root = Entity(parent=root)
+        self.preview_x = px_
+        self._refresh_preview()
 
-    def _field(self, root, x_px: float, y_px: float, chars: str, value: str) -> InputField:
-        """입력칸 하나 (수식 입력칸과 같은 모양)."""
-        w = 500
+    def _refresh_preview(self) -> None:
+        """프로필 편집 오른쪽 미리 보기 (입력할 때마다 다시 그린다)."""
+        if getattr(self, "preview_root", None) is None or self.page != "edit":
+            return
+        destroy(self.preview_root)
+        self.preview_root = Entity(parent=self.page_root)
+        x, y = self.preview_x, TOP + 100
+        nick = self.nick_field.text.strip() or "?"
+        avatar(self.preview_root, x + 60, y + 60, 72, nick, self.edit_color)
+        label(self.preview_root, nick, x + 112, y + 44, scale=1.1)
+        label(self.preview_root, mm.level_title(self.cfg.level), x + 112, y + 82, scale=0.72, col=theme.ACCENT_DARK)
+        label(self.preview_root, self.intro_field.text.strip() or "(소개 없음)", x + 24, y + 150, scale=0.68,
+              col=theme.TEXT_SUB)
+        self._preview_key = (self.nick_field.text, self.intro_field.text, self.edit_color)
+
+    def _pick_color(self, k: int, sound: bool = True) -> None:
+        self.edit_color = max(0, min(len(theme.PROFILE_COLORS) - 1, int(k)))
+        b = self.swatches[self.edit_color]
+        self.swatch_ring.position = (b.x, b.y, -0.015)
+        self.color_name.text = theme.PROFILE_COLOR_NAMES[self.edit_color]
+        if sound:
+            self.shell.audio.play("click")
+        self._refresh_preview()
+
+    def _field(self, root, x_px: float, y_px: float, chars: str, value: str, w: float = 500, hide: bool = False,
+               on_submit: Callable[[], None] | None = None) -> InputField:
+        """입력칸 하나 (수식 입력칸과 같은 모양). hide면 비밀번호처럼 *로 보인다. Tab으로 다음 칸."""
         Entity(parent=root, model=Quad(radius=0.25, aspect=(w + 4) / 48), position=(ux(x_px + w / 2), uy(y_px), -0.015),
                scale=((w + 4) * PX, 48 * PX), color=theme.LAVENDER)
-        f = InputField(parent=root, default_value=value, character_limit=32, max_lines=1,
+        f = InputField(parent=root, default_value=value, character_limit=64, max_lines=1,
                        position=(ux(x_px + w / 2), uy(y_px)), scale=(w * PX, 44 * PX), color=theme.FIELD, z=-0.02)
         f.text_field.text_entity.color = theme.TEXT
         f.text_field.cursor.color = theme.ACCENT
         f.limit_content_to = chars
+        if hide:
+            f.hide_content = True
+            f.text_field.render()
         f.submit_on = ["enter"]
-        f.on_submit = self.save_profile
+        if on_submit is not None:
+            f.on_submit = on_submit
         f.highlight_color = theme.FIELD_ACTIVE
+        if self.fields:
+            self.fields[-1].next_field = f
+            f.next_field = self.fields[0]
+        self.fields.append(f)
         return f
 
-    def save_profile(self) -> None:
-        """입력을 검사하고 저장한다. 닉네임이 바뀌면 경험치 사본을 비우고 호스트에서 다시 받는다."""
-        nick = self.nick_field.text.strip()
-        err = mm.nickname_error(nick)
-        addr = mm.parse_address(self.host_field.text)
-        if err or addr is None:
-            self.edit_status.text = err or "호스트 주소를 확인해 주세요"
-            self.edit_status.color = theme.DANGER
+    def _say(self, text: str, ok: bool = False, wait: bool = False) -> None:
+        """계정 화면, 프로필 편집, 개발자 모드의 안내 줄."""
+        lab = getattr(self, "edit_status", None)
+        if lab is None:
+            return
+        lab.text = text
+        lab.color = theme.ACCENT_DARK if wait else (theme.OK if ok else theme.DANGER)
+        if not ok and not wait:
             self.shell.audio.play("error")
+
+    def save_profile(self) -> None:
+        """입력을 검사하고 호스트에 profile_update를 보낸다. 답이 오면 프로필 화면으로."""
+        from core.protocol import ProfileUpdate
+        if self.busy:
+            return
+        nick = self.nick_field.text.strip()
+        intro = self.intro_field.text.strip()
+        pw = self.newpw_field.text
+        err = mm.nickname_error(nick) or mm.intro_error(intro) or (mm.password_error(pw) if pw else None)
+        if err:
+            self._say(err)
             return
         cfg = self.cfg
-        changed = nick != cfg.nickname or addr != (cfg.host, cfg.port)
-        if nick != cfg.nickname:
-            cfg.xp = 0
-            self.shell.history = None
-        cfg.nickname = nick
-        cfg.host, cfg.port = addr
+        msg = ProfileUpdate(cfg.nickname, cfg.session, nick, intro, self.edit_color, pw)
+        self._say("호스트에 저장하는 중…", wait=True)
+        self.busy = True
+        self.shell.account(msg, self._profile_saved)
+
+    def _profile_saved(self, res) -> None:
+        self.busy = False
+        if isinstance(res, str):          # 접속 실패
+            self._say(res)
+            return
+        if not res.ok:
+            if res.code == "bad_session":
+                self.logout(notice=res.message)
+                return
+            self._say(res.message or res.code)
+            return
+        cfg = self.cfg
+        cfg.nickname = res.nickname
+        cfg.color = self.edit_color
         cfg.save()
         self._refresh_header()
-        if changed:
-            self.shell.refresh_history()
+        self.shell.refresh_history(force=True)
         self.open("profile")
+
+    # 계정 (로그인, 회원가입) ------------------------------------------------------------
+    def _page_account(self, root) -> None:
+        """로그인 / 회원가입 (S-030). 로그인한 상태면 계정 정보와 로그아웃."""
+        x = 48 + 40
+        cfg = self.cfg
+        if self.logged_in:
+            avatar(root, x + 40, TOP + 150, 72, cfg.nickname, cfg.color)
+            label(root, f"{cfg.nickname} 로 로그인했습니다", x + 100, TOP + 136, scale=1.1)
+            label(root, f"호스트 {cfg.host}:{cfg.port}", x + 100, TOP + 176, scale=0.72, col=theme.TEXT_SUB)
+            label(root, "다른 호스트나 다른 계정으로 들어가려면 로그아웃하세요.", x, TOP + 250, scale=0.75,
+                  col=theme.TEXT_SUB)
+            make_button(root, "프로필 편집", x + 110, TOP + 330, 220, 60, on_click=lambda: self.open("edit"))
+            make_button(root, "로그아웃", x + 350, TOP + 330, 180, 60, on_click=self.logout, primary=False)
+            return
+        signup = self.account_mode == "signup"
+        # 탭: 로그인 / 회원가입
+        for i, (mode, name) in enumerate((("login", "로그인"), ("signup", "회원가입"))):
+            on = self.account_mode == mode
+            b = make_button(root, name, x + 90 + i * 190, TOP + 110, 180, 52, on_click=(lambda m=mode: self._set_mode(m)),
+                            primary=on, text_scale=0.9)
+            if not on:
+                b.color = theme.BUTTON_SOFT
+        addr = cfg.host if cfg.port == 7777 else f"{cfg.host}:{cfg.port}"
+        label(root, "호스트 주소 (예: 3.35.10.20 또는 3.35.10.20:7777)", x, TOP + 180, scale=0.72)
+        self.host_field = self._field(root, x, TOP + 220, mm.HOST_CHARS + "ABCDEFGHIJKLMNOPQRSTUVWXYZ", addr,
+                                      on_submit=self.submit_account)
+        label(root, "닉네임 (영문, 숫자, _, - 2~16자)", x, TOP + 274, scale=0.72)
+        self.nick_field = self._field(root, x, TOP + 314, mm.NICK_CHARS, cfg.nickname, on_submit=self.submit_account)
+        label(root, "비밀번호 (4자 이상)", x, TOP + 368, scale=0.72)
+        self.pw_field = self._field(root, x, TOP + 408, mm.PASSWORD_CHARS, "", hide=True, on_submit=self.submit_account)
+        self.pw2_field = None
+        if signup:
+            label(root, "비밀번호 확인", x, TOP + 462, scale=0.72)
+            self.pw2_field = self._field(root, x, TOP + 502, mm.PASSWORD_CHARS, "", hide=True,
+                                         on_submit=self.submit_account)
+        by = TOP + (590 if signup else 500)
+        self.edit_status = label(root, self.notice_text or "", x, by - 44, scale=0.72, col=theme.PINK)
+        self.notice_text = None
+        make_button(root, "가입하기" if signup else "로그인", x + 110, by + 20, 220, 64, on_click=self.submit_account,
+                    text_scale=1.1)
+        make_button(root, "나중에 (로컬만)", x + 350, by + 20, 220, 64, on_click=lambda: self.open("home"),
+                    primary=False, text_scale=0.85)
+        # 오른쪽 안내
+        W = screen_w_px()
+        gx = x + 600
+        box(root, gx, TOP + 200, W - 48 - 40 - gx, 260, col=theme.LAVENDER_SOFT)
+        tips = ["계정은 호스트 DB에 저장됩니다. 경험치, 레벨, 대전 기록이 계정에 쌓입니다.",
+                "비밀번호는 소금을 친 해시로만 저장되고 원문은 남지 않습니다.",
+                "연결은 암호화되지 않으니 다른 곳에서 쓰는 비밀번호는 쓰지 마세요.",
+                "전에 비밀번호 없이 쓰던 닉네임으로 가입하면 그 기록을 이어받습니다."]
+        for i, t in enumerate(tips):
+            label(root, mm.wrap("· " + t, 44), gx + 24, TOP + 240 + i * 56, scale=0.64, col=theme.TEXT_SUB)
+
+    def _set_mode(self, mode: str) -> None:
+        self.account_mode = mode
+        self.open("account")
+
+    def submit_account(self) -> None:
+        """로그인 또는 회원가입 요청을 보낸다."""
+        from core.protocol import Login, Signup
+        if self.busy:
+            return
+        addr = mm.parse_address(self.host_field.text)
+        nick = self.nick_field.text.strip()
+        pw = self.pw_field.text
+        confirm = self.pw2_field.text if self.pw2_field is not None else None
+        err = (None if addr else "호스트 주소를 확인해 주세요") or mm.nickname_error(nick) or mm.password_error(pw, confirm)
+        if err:
+            self._say(err)
+            return
+        msg = Signup(nick, pw) if self.account_mode == "signup" else Login(nick, pw)
+        self._say("호스트에 확인하는 중…", wait=True)
+        self.busy = True
+        self.shell.account(msg, self._account_done, address=addr)
+        self._pending_addr = addr
+
+    def _account_done(self, res) -> None:
+        self.busy = False
+        if isinstance(res, str):
+            self._say(res)
+            return
+        if not res.ok:
+            self._say(res.message or res.code)
+            return
+        cfg = self.cfg
+        if res.nickname != cfg.nickname:
+            cfg.xp = 0                     # 다른 계정: 호스트에서 다시 받는다
+            self.shell.history = None
+        cfg.nickname = res.nickname
+        cfg.session = res.session
+        cfg.host, cfg.port = self._pending_addr
+        cfg.save()
+        self._refresh_header()
+        self.shell.audio.play("click")
+        self.shell.refresh_history(force=True)
+        self.open("profile")
+
+    def logout(self, notice: str | None = None) -> None:
+        """로그아웃: 이 PC의 세션만 지운다 (호스트의 기록은 그대로)."""
+        self.cfg.session = ""
+        self.cfg.save()
+        self.shell.history = None
+        self.notice_text = notice
+        self._refresh_header()
+        self.account_mode = "login"
+        self.open("account")
+
+    # 개발자 모드 (TANK_DEV=1) -----------------------------------------------------------
+    def _page_dev(self, root) -> None:
+        """아무 플레이어의 경험치를 정한다 (S-030). 호스트를 --dev-key로 띄웠을 때만 받아들여진다."""
+        x = 48 + 40
+        cfg = self.cfg
+        label(root, f"호스트 {cfg.host}:{cfg.port} 의 DB를 바로 바꿉니다. 시연 준비와 테스트용입니다.", x, TOP + 110,
+              scale=0.72, col=theme.TEXT_SUB)
+        label(root, "대상 닉네임", x, TOP + 170, scale=0.72)
+        self.nick_field = self._field(root, x, TOP + 210, mm.NICK_CHARS, cfg.nickname, on_submit=self.dev_apply)
+        label(root, "경험치 (0~99999)", x, TOP + 266, scale=0.72)
+        self.xp_field = self._field(root, x, TOP + 306, "0123456789", str(cfg.xp), w=240, on_submit=self.dev_apply)
+        for i, need in enumerate(progression.LEVEL_XP):
+            lv = i + 1
+            make_button(root, f"Lv{lv}", x + 320 + i * 96, TOP + 306, 86, 48,
+                        on_click=(lambda v=need: self._dev_fill(v)), primary=False, text_scale=0.85)
+        label(root, "개발자 열쇠 (호스트 --dev-key, 환경 변수 TANK_DEV_KEY면 자동으로 채움)", x, TOP + 362, scale=0.72)
+        self.key_field = self._field(root, x, TOP + 402, mm.PASSWORD_CHARS, os.environ.get("TANK_DEV_KEY", ""),
+                                     hide=True, on_submit=self.dev_apply)
+        self.edit_status = label(root, "", x, TOP + 462, scale=0.75, col=theme.TEXT_SUB)
+        make_button(root, "적용", x + 110, TOP + 540, 220, 64, on_click=self.dev_apply, text_scale=1.1)
+
+    def _dev_fill(self, xp: int) -> None:
+        self.xp_field.text = str(xp)
+
+    def dev_apply(self) -> None:
+        from core.protocol import DevSetXp
+        if self.busy:
+            return
+        target = self.nick_field.text.strip()
+        xp = mm.parse_xp(self.xp_field.text)
+        if not target or xp is None:
+            self._say("닉네임과 경험치(0~99999)를 확인해 주세요")
+            return
+        self._say("호스트에 보내는 중…", wait=True)
+        self.busy = True
+        self.shell.account(DevSetXp(target, xp, self.key_field.text), self._dev_done)
+
+    def _dev_done(self, res) -> None:
+        self.busy = False
+        if isinstance(res, str):
+            self._say(res)
+            return
+        if not res.ok:
+            self._say(res.message or res.code)
+            return
+        lv = progression.level_for_xp(res.xp)
+        self._say(f"{res.nickname}: 경험치 {res.xp} ({mm.level_title(lv)})", ok=True)
+        if res.nickname == self.cfg.nickname:
+            self.cfg.xp = res.xp
+            self.cfg.save()
+            self._refresh_header()
+            self.shell.refresh_history(force=True)
 
     # 설정 -------------------------------------------------------------------------
     def _page_settings(self, root) -> None:
@@ -761,10 +1049,20 @@ class Shell(Entity):
         self.history_version = 0              # 새 결과가 올 때마다 1씩 (화면이 다시 그릴 때를 안다)
         self._fetching = False
         self._fetch_result = None             # 스레드가 넣는 ("ok", History) 또는 ("err", 이유)
+        self._again = False                   # 받는 중에 다시 받기를 요청받음
+        self._done_jobs: list = []            # 계정 요청 스레드가 넣는 (done, 결과)
         self._pending: Callable[[], None] | None = None
-        self.show_menu()
+        # 로그인하지 않았으면 계정 화면부터 (회원가입 / 로그인, "나중에"로 홈)
+        self.show_menu("home" if self.cfg.nickname and self.cfg.session else "account")
 
     def update(self) -> None:
+        while self._done_jobs:
+            done, res = self._done_jobs.pop(0)
+            try:
+                done(res)
+            except Exception:              # 화면이 바뀌어 콜백 대상이 없어졌을 때 등: 메인 화면은 멈추지 않는다
+                import logging
+                logging.getLogger(__name__).exception("계정 응답 처리 실패")
         if self._fetch_result is not None:
             self._apply_fetch(*self._fetch_result)
             self._fetch_result = None
@@ -790,10 +1088,17 @@ class Shell(Entity):
         self.view = None
 
     # 프로필과 대전 기록 받기 ------------------------------------------------------------
-    def refresh_history(self) -> None:
-        """호스트에 history_request를 보낸다 (별도 스레드, 화면은 멈추지 않음). 이미 받는 중이면 무시."""
+    def refresh_history(self, force: bool = False) -> None:
+        """호스트에 history_request를 보낸다 (별도 스레드, 화면은 멈추지 않음).
+
+        이미 받는 중이면 무시한다. force면 지금 받는 것이 끝난 뒤 한 번 더 받는다 (저장 직후 새 값을 보려고).
+        로그인하지 않았으면 받지 않는다.
+        """
         cfg = self.cfg
-        if self._fetching or not cfg.nickname:
+        if not (cfg.nickname and cfg.session):
+            return
+        if self._fetching:
+            self._again = self._again or force
             return
         from net.client import fetch_history
         self._fetching = True
@@ -814,14 +1119,33 @@ class Shell(Entity):
         self._fetching = False
         if kind == "ok" and value.nickname == self.cfg.nickname:
             self.history = value
-            if value.found and value.xp != self.cfg.xp:
+            if value.found and (value.xp, value.color) != (self.cfg.xp, self.cfg.color):
                 self.cfg.xp = value.xp   # 호스트 DB가 원본
+                self.cfg.color = value.color
                 self.cfg.save()
             from datetime import datetime
             self.history_status = datetime.now().strftime("%H:%M에 받음") if value.found else "호스트에 아직 기록 없음"
         elif kind == "err":
             self.history_status = "호스트에 연결하지 못했습니다"
         self.history_version += 1
+        if self._again:
+            self._again = False
+            self.refresh_history()
+
+    # 계정 요청 (S-030) -------------------------------------------------------------------
+    def account(self, msg, done: Callable[[object], None], address: tuple[str, int] | None = None) -> None:
+        """계정 요청을 별도 스레드에서 보낸다. 답(Account) 또는 실패 문구(str)를 다음 프레임에 done으로 넘긴다."""
+        from net.client import account_request
+        host, port = address if address is not None else (self.cfg.host, self.cfg.port)
+
+        def work():
+            try:
+                res = asyncio.run(account_request(host, port, msg, timeout=5.0))
+            except Exception as exc:    # 접속 실패, 시간 초과
+                res = f"호스트 {host}:{port}에 연결하지 못했습니다 ({type(exc).__name__})"
+            self._done_jobs.append((done, res))
+
+        threading.Thread(target=work, daemon=True).start()
 
     # 메인 화면 -------------------------------------------------------------------
     def show_menu(self, page: str = "home", notice: str | None = None) -> None:

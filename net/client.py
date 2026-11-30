@@ -34,7 +34,7 @@ RECONNECT_DELAY = 1.0       # 재접속 시도 간격 (초)
 RTT_KEEP = 50               # 최근 왕복 지연을 몇 개 보관할지
 
 # 호스트가 이 오류를 보내면 다시 접속해도 소용없으므로 재접속하지 않는다
-FATAL_ERRORS = frozenset({"version", "bad_token", "full", "bad_name", "name_taken", "bad_hello"})
+FATAL_ERRORS = frozenset({"version", "bad_token", "full", "bad_name", "name_taken", "bad_hello", "login_required"})
 
 
 @dataclass(frozen=True)
@@ -53,12 +53,13 @@ class NetClient:
     """호스트 하나와의 TCP 연결 (별도 스레드에서 돈다)."""
 
     def __init__(self, host: str, port: int, name: str = "플레이어", version: str = "dev",
-                 token: str | None = None):
+                 token: str | None = None, session: str | None = None):
         self.host = host
         self.port = port
         self.name = name
         self.version = version
         self.token = token                 # welcome에서 받으면 바뀐다
+        self.session = session             # 로그인 세션 (S-030). 가입한 닉네임은 이것이 있어야 들어간다
         self.player_id: int | None = None
         self.inbox: queue.Queue[tuple[float, Message | NetStatus]] = queue.Queue()
         self.rtts: deque[float] = deque(maxlen=RTT_KEEP)   # 왕복 지연 (초)
@@ -169,7 +170,7 @@ class NetClient:
         writer_task = asyncio.get_running_loop().create_task(self._write_loop(writer, self._out))
         ping_task: asyncio.Task | None = None
         try:
-            self._out.put_nowait(Hello(self.name, self.version, self.token))
+            self._out.put_nowait(Hello(self.name, self.version, self.token, self.session))
             while True:
                 try:
                     _, msg = await read_message(reader)
@@ -263,5 +264,27 @@ async def fetch_history(host: str, port: int, nickname: str, limit: int = 20,
             _, msg = await asyncio.wait_for(read_message(reader), timeout)
             if isinstance(msg, History):
                 return msg
+    finally:
+        writer.close()
+
+
+async def account_request(host: str, port: int, msg: "Message", timeout: float = CONNECT_TIMEOUT) -> "Account":
+    """hello 없이 계정 요청(signup, login, profile_update, dev_set_xp) 하나를 보내고 account 응답을 받는다 (S-030).
+
+    메인 화면이 별도 스레드에서 asyncio.run으로 부른다. 접속 실패나 시간 초과는 예외로 올린다.
+    """
+    from core.protocol import Account
+
+    reader, writer = await asyncio.wait_for(
+        asyncio.open_connection(host, port, limit=STREAM_LIMIT), timeout,
+    )
+    try:
+        await write_message(writer, msg, 1)
+        while True:
+            _, reply = await asyncio.wait_for(read_message(reader), timeout)
+            if isinstance(reply, Account):
+                return reply
+            if isinstance(reply, ErrorMsg):
+                return Account(type(msg).type, False, code=reply.code, message=reply.message)
     finally:
         writer.close()
