@@ -10,7 +10,8 @@
 필요한 것 (게임 실행에는 필요 없고, 소리를 다시 만들 때만): numpy, scipy, ffmpeg(libvorbis).
 난수는 고정 seed라 같은 환경에서 다시 돌리면 같은 파형이 나온다.
 
-BGM "맑은 날 운동회" (가제): D장조, 152 BPM, 32마디(약 50초) 반복.
+BGM "맑은 날 운동회" (가제): D장조, 164 BPM, 32마디(약 47초) 반복. 신스 중심 편곡
+(유니즌 톱니파 리드와 화음, 8분음표로 끊는 화음, 펌핑, 칩튠 아르페지오, 반짝이는 고음).
   전주 4마디 → 후렴 8마디 → 절 8마디 → 고조 4마디 → 후렴 8마디 → (처음으로)
 """
 
@@ -319,22 +320,124 @@ def bell(midi: float, length: float = 0.6) -> np.ndarray:
 
 
 # ---------------------------------------------------------------------------
+# BGM 전용 신스 악기
+# ---------------------------------------------------------------------------
+
+
+def unison_saw(freq, n: int, voices: int = 7, spread: float = 0.22) -> np.ndarray:
+    """유니즌 톱니파 (스테레오): 조금씩 음이 어긋난 톱니파 여러 개를 좌우로 펼친다.
+
+    freq는 숫자 또는 표본별 주파수 배열. spread는 가장 바깥 목소리가 어긋나는 정도 (반음 단위).
+    신스 특유의 두껍고 넓게 퍼지는 소리가 여기서 나온다.
+    """
+    out = np.zeros((n, 2))
+    f = np.asarray(freq, dtype=float)
+    for v in range(voices):
+        k = v / (voices - 1) - 0.5                        # -0.5 ~ 0.5
+        x = saw(f * 2 ** (k * 2 * spread / 12), n, RNG.uniform())
+        ang = (k * 1.7 + 1) * np.pi / 4
+        out[:, 0] += x * np.cos(ang)
+        out[:, 1] += x * np.sin(ang)
+    return out / np.sqrt(voices)
+
+
+def synth_chord(midis, length: float, bright: float = 1.0) -> np.ndarray:
+    """신스 화음 (스테레오): 음마다 유니즌 톱니파 + 한 옥타브 위를 얇게 겹친다.
+
+    bright가 클수록 고음이 많이 열린다 (0~1). 음 머리에서 밝았다가 살짝 닫히는 필터 느낌을 섞는다.
+    """
+    n = int(length * SR)
+    out = np.zeros((n, 2))
+    for m in midis:
+        out += unison_saw(hz(m), n, 7, 0.24)
+        out += unison_saw(hz(m + 12), n, 3, 0.16) * 0.35
+    out /= len(midis)
+    dark = lowpass(out, 1500 + 3500 * bright)
+    open_env = (0.35 + 0.65 * decay(n, 0.12))[:, None] * bright
+    out = dark * (1 - open_env) + out * open_env
+    return out * adsr(n, 0.005, 0.1, 0.8, 0.05)[:, None]
+
+
+def gate_wobble(n: int, step: float, floor: float = 0.12) -> np.ndarray:
+    """화음을 step초마다 '왑-왑' 끊어 주는 음량 곡선: 매 칸 처음에 크게 열렸다가 톱니 모양으로 줄어든다."""
+    t = (np.arange(n) / SR) % step / step
+    attack = np.clip(t / 0.06, 0, 1)                      # 칸 머리의 '틱'을 막는 짧은 어택
+    return attack * (floor + (1 - floor) * (1 - t) ** 1.6)
+
+
+def synth_lead(midi: float, length: float, prev: float | None = None) -> np.ndarray:
+    """신스 리드 (스테레오): 유니즌 톱니파 + 한 옥타브 위 사각파.
+
+    prev(바로 앞 음)가 있으면 그 음에서 미끄러져 들어온다 (포르타멘토). 길게 끄는 음에는 비브라토.
+    """
+    n = int(length * SR)
+    t = np.arange(n) / SR
+    start = prev if prev is not None else midi - 0.5
+    glide = midi + (start - midi) * np.exp(-t / 0.022)    # 음 높이가 0.02초쯤에 걸쳐 목표 음으로 붙는다
+    vib = 0.16 * np.sin(2 * np.pi * 6.0 * t) * np.clip((t - 0.16) / 0.12, 0, 1)
+    f = hz(glide + vib)
+    body = unison_saw(f, n, 5, 0.17)
+    top = square(f * 2, n, 0.5)[:, None] * 0.28           # 칩튠 같은 맑은 윗소리
+    out = lowpass(body + top, 9000)
+    return out * fade_edges(adsr(n, 0.004, 0.06, 0.78, 0.04), 1)[:, None]
+
+
+def chip(midi: float, length: float, width: float = 0.25) -> np.ndarray:
+    """칩튠 음: 좁은 사각파(펄스파) 그대로. 옛 게임기 같은 또랑또랑한 소리."""
+    n = int(length * SR)
+    return fade_edges(square(hz(midi), n, width) * adsr(n, 0.002, 0.03, 0.65, 0.02), 1)
+
+
+def sparkle(midi: float, length: float = 0.3) -> np.ndarray:
+    """반짝이는 높은 음: 사인파 + 한 옥타브 위, 아주 빨리 줄어든다."""
+    n = int(length * SR)
+    f = hz(midi)
+    return fade_edges((sine(f, n) + 0.4 * sine(f * 2, n) + 0.15 * sine(f * 3, n)) * decay(n, 0.07), 1)
+
+
+def synth_bass(midi: float, length: float) -> np.ndarray:
+    """신스 베이스: 어긋난 톱니파 둘(으르렁거림) + 한 옥타브 아래 사인파(무게), 필터가 열렸다 닫힌다."""
+    n = int(length * SR)
+    f = hz(midi)
+    x = saw(f * 1.006, n) + saw(f * 0.994, n, 0.3) + square(f, n) * 0.6
+    growl = lowpass(x, 700) * 0.55 + lowpass(x, 3200) * 0.6 * decay(n, 0.06)[:n]
+    sub = sine(f / 2 if midi >= 43 else f, n) * 0.7
+    return fade_edges((growl + sub) * adsr(n, 0.004, 0.08, 0.75, 0.03), 1)
+
+
+def pitch_riser(length: float) -> np.ndarray:
+    """후렴 직전 '피유우웅' 올라가는 음: 주파수가 두 옥타브 넘게 올라가는 사각파 + 사인파."""
+    n = int(length * SR)
+    k = np.linspace(0, 1, n)
+    f = 220 * 2 ** (k ** 1.5 * 2.6)
+    return lowpass(square(f, n, 0.3) * 0.5 + sine(f, n), 8000) * k ** 1.5
+
+
+def downlifter(length: float = 1.4) -> np.ndarray:
+    """후렴 첫 박의 '쉬이이' 내려가는 잡음: 밝은 잡음에서 어두운 잡음으로 넘어가며 사라진다."""
+    n = int(length * SR)
+    x = noise(n)
+    k = np.linspace(0, 1, n)
+    return (bandpass(x, 3000, 11000) * (1 - k) + lowpass(x, 1200) * k) * (1 - k) ** 2
+
+
+# ---------------------------------------------------------------------------
 # BGM
 # ---------------------------------------------------------------------------
 
-BPM = 152
+BPM = 164
 BEAT = 60 / BPM
 S16 = BEAT / 4              # 16분음표 길이 (초)
 BAR = BEAT * 4
 
-# 화음: (베이스 음, 화음 구성음). D장조
+# 화음: (베이스 음, 화음 구성음). D장조. 7음·9음을 얹어 맑고 달콤한 색을 낸다
 CH = {
-    "D": (38, [62, 66, 69, 74]),
-    "Em": (40, [59, 64, 67, 71]),
-    "F#m": (42, [61, 64, 66, 69]),
-    "G": (43, [59, 62, 67, 71]),
-    "A": (45, [61, 64, 69, 73]),
-    "Bm": (47, [62, 66, 71, 74]),
+    "D": (38, [62, 66, 69, 76]),      # Dadd9
+    "Em": (40, [59, 62, 64, 67]),     # Em7
+    "F#m": (42, [61, 64, 66, 69]),    # F#m7
+    "G": (43, [62, 66, 69, 71]),      # Gmaj9 (근음 없이)
+    "A": (45, [61, 64, 69, 71]),      # Aadd9
+    "Bm": (47, [62, 66, 69, 74]),     # Bm7
 }
 
 # 구성: (구간 이름, 마디별 화음)
@@ -355,7 +458,7 @@ CHORUS_MELODY = [
     [(0, 3, 83), (3, 3, 81), (6, 2, 79), (8, 2, 74), (10, 2, 79), (12, 2, 83), (14, 2, 86)],
     [(0, 3, 85), (3, 3, 83), (6, 2, 81), (8, 2, 76), (10, 2, 81), (12, 4, 85)],
     [(0, 6, 86), (6, 2, 81), (8, 2, 78), (10, 2, 81), (12, 2, 86), (14, 2, 88)],
-    [(0, 3, 90), (3, 3, 88), (6, 8, 86)],
+    [(0, 3, 90), (3, 3, 88), (6, 6, 86)],
 ]
 VERSE_MELODY = [
     [(0, 2, 78), (2, 2, 81), (6, 2, 74), (8, 4, 78), (12, 2, 76), (14, 2, 74)],
@@ -367,11 +470,12 @@ VERSE_MELODY = [
     [(0, 2, 79), (2, 2, 76), (4, 2, 79), (6, 4, 83), (10, 2, 81), (12, 4, 79)],
     [(0, 2, 81), (2, 2, 76), (4, 2, 81), (6, 4, 85), (10, 2, 83), (12, 4, 85)],
 ]
-STAB_STEPS = [0, 3, 6, 8, 11, 14]      # 후렴 화음을 찍는 16분 위치 (3-3-2 엇박)
+STAB_STEPS = [0, 3, 6, 8, 11, 14]      # 화음을 찍는 16분 위치 (3-3-2 엇박)
 ARP_ORDER = [0, 1, 2, 3, 2, 1, 0, 2]   # 아르페지오가 화음 구성음을 도는 순서
+SPARKLE_ORDER = [3, 1, 2, 0, 3, 2, 1, 2, 0, 3, 1, 2, 3, 0, 2, 1]   # 반짝이 음이 화음 구성음을 도는 순서
 
 
-def sidechain(n: int, depth: float = 0.7, release: float = 0.26) -> np.ndarray:
+def sidechain(n: int, depth: float = 0.8, release: float = 0.24) -> np.ndarray:
     """킥이 칠 때마다 음량이 푹 꺼졌다 돌아오는 펌핑 포락선 (한 박 주기)."""
     t = (np.arange(n) / SR) % BEAT
     return 1 - depth * np.clip(1 - t / release, 0, 1) ** 2
@@ -382,7 +486,18 @@ def render_bgm() -> np.ndarray:
     bars = [(name, i, chord) for name, chords in SECTIONS for i, chord in enumerate(chords)]
     total = len(bars) * BAR
     drums, bassbus, music, wet = Mix(total), Mix(total), Mix(total), Mix(total)
+    # lead는 펌핑을 덜 받게 따로 모은다 (선율이 킥에 묻혀 출렁이지 않게)
+    lead = Mix(total)
     k_snd, c_snd, h_snd, oh_snd = kick(), clap(), hat(), hat(True)
+
+    def add_lead(t: float, note: np.ndarray, gain: float, echo: bool = True) -> None:
+        """리드 음 하나를 넣고, 잔향과 점8분 메아리(왼쪽 → 오른쪽)를 붙인다."""
+        lead.add_stereo(t, note, gain)
+        wet.add_stereo(t, note, gain * 0.45)
+        if echo:
+            mono = note.mean(axis=1)
+            lead.add(t + 3 * S16, mono, gain * 0.24, -0.75)
+            lead.add(t + 6 * S16, mono, gain * 0.11, 0.75)
 
     for b, (sec, idx, chord) in enumerate(bars):
         t0 = b * BAR
@@ -401,22 +516,31 @@ def render_bgm() -> np.ndarray:
             # 엇박 열린 하이햇 ('쿵-치-쿵-치')
             if not (sec == "intro" and idx < 1):
                 drums.add(tb + BEAT / 2, oh_snd, 0.34 if chorus else 0.24, pan=0.2)
+        # 후렴은 짝수 마디 끝에 킥을 한 번 더 넣어 앞으로 쏠리는 느낌을 준다
+        if chorus and idx % 2 == 1:
+            drums.add(t0 + 14 * S16, k_snd, 0.75)
         for s in range(16):
             if chorus or sec == "pre" or (sec == "verse" and s % 2 == 0) or (sec == "intro" and idx >= 2):
                 accent = 0.2 if s % 4 == 0 else (0.13 if s % 2 == 0 else 0.08)
                 drums.add(t0 + s * S16, h_snd, accent, pan=-0.25)
+        # 후렴 넷째 마디마다 끝 박에 32분음표 하이햇 연타
+        if chorus and idx % 4 == 3:
+            for j in range(8):
+                drums.add(t0 + 12 * S16 + j * S16 / 2, h_snd, 0.1 + 0.02 * j, pan=0.3)
         # 고조부 끝 두 마디: 스네어 연타가 8분 → 16분으로 빨라지며 커진다
         if last_pre:
             steps = range(0, 16, 2) if idx == 2 else range(16)
             for s in steps:
                 k = ((idx - 2) * 16 + s) / 32
                 drums.add(t0 + s * S16, c_snd, 0.25 + 0.6 * k)
-        # 후렴 직전 한 박: 탐 느낌의 짧은 필인 (마디 끝 16분 3개)
+        # 후렴 직전 한 박: 짧은 필인 (마디 끝 16분 3개)
         if (sec == "intro" and idx == 3) or (sec == "verse" and idx == 7):
             for j, s in enumerate((13, 14, 15)):
                 drums.add(t0 + s * S16, c_snd, 0.4 + 0.15 * j)
         if idx == 0 and sec in ("chorus", "chorus2", "verse"):
             drums.add(t0, crash(), 0.3)
+        if idx == 0 and chorus:
+            music.add(t0, downlifter(), 0.35)
 
         # 베이스 -------------------------------------------------------------
         if sec == "intro" and idx < 2:
@@ -425,79 +549,118 @@ def render_bgm() -> np.ndarray:
             # 8분음표로 낮은 음과 옥타브 위를 번갈아 치는 통통 튀는 베이스
             for e in range(8):
                 m = root + (12 if e % 2 else 0)
-                bassbus.add(t0 + e * BEAT / 2, bass_note(m, BEAT / 2 * 0.85), 0.9 if e % 2 == 0 else 0.7)
+                bassbus.add(t0 + e * BEAT / 2, synth_bass(m, BEAT / 2 * 0.85), 0.9 if e % 2 == 0 else 0.7)
         else:
-            # 절: 엇박에만 쳐서 가볍게, 마디 끝에 다음 화음으로 가는 경과음 하나
+            # 절: 첫 박과 엇박에만 쳐서 가볍게
             for beat in range(4):
-                bassbus.add(t0 + beat * BEAT + BEAT / 2, bass_note(root + 12, BEAT / 2 * 0.8), 0.65)
-            bassbus.add(t0, bass_note(root, BEAT / 2 * 0.9), 0.7)
+                bassbus.add(t0 + beat * BEAT + BEAT / 2, synth_bass(root + 12, BEAT / 2 * 0.8), 0.65)
+            bassbus.add(t0, synth_bass(root, BEAT / 2 * 0.9), 0.7)
 
         # 화음 ---------------------------------------------------------------
         if chorus:
+            # 한 마디 내내 깔리는 신스 화음을 8분음표로 '왑-왑' 끊는다. 2마디째 끝 박은 16분으로 잘게
+            ch = synth_chord(tones, BAR * 1.0)
+            n = len(ch)
+            gate = gate_wobble(n, BEAT / 2)
+            if idx % 2 == 1:
+                cut = int(3 * BEAT * SR)
+                gate[cut:] = gate_wobble(n - cut, S16)
+            music.add_stereo(t0, ch * gate[:, None], 0.62)
+            # 그 위에 3-3-2 엇박으로 한 옥타브 위 화음을 짧게 찍는다
             for s in STAB_STEPS:
-                music.add_stereo(t0 + s * S16, supersaw_chord(tones, S16 * 2.2), 0.5)
+                music.add_stereo(t0 + s * S16, synth_chord([m + 12 for m in tones[:3]], S16 * 1.8), 0.2)
         elif sec == "pre":
-            # 8분음표로 계속 찍으며 점점 커진다
+            # 8분음표로 계속 찍으며 점점 밝아지고 커진다
             for e in range(8):
-                g = 0.25 + 0.3 * (idx * 8 + e) / 32
-                music.add_stereo(t0 + e * BEAT / 2, supersaw_chord(tones, BEAT / 2 * 0.8), g)
+                k = (idx * 8 + e) / 32
+                music.add_stereo(t0 + e * BEAT / 2, synth_chord(tones, BEAT / 2 * 0.8, bright=0.3 + 0.7 * k),
+                                 0.3 + 0.35 * k)
+        elif sec == "verse":
+            # 절: 엇박('응-짝')에만 짧은 신스 화음
+            for beat in range(4):
+                music.add_stereo(t0 + beat * BEAT + BEAT / 2, synth_chord(tones, BEAT / 2 * 0.7, bright=0.55), 0.3)
         else:
-            music.add_stereo(t0, pad_chord(tones, BAR * 1.02), 0.3 if sec == "verse" else 0.24)
+            # 전주: 필터가 닫힌 어두운 화음이 마디마다 조금씩 열린다
+            music.add_stereo(t0, synth_chord(tones, BAR, bright=0.1 + 0.2 * idx) * gate_wobble(int(BAR * SR), BEAT / 2)[:, None],
+                             0.4)
 
         # 아르페지오 (16분음표 플럭, 좌우로 번갈아) ---------------------------
-        arp_gain = {"intro": 0.34, "chorus": 0.16, "verse": 0.26, "pre": 0.3, "chorus2": 0.2}[sec]
+        arp_gain = {"intro": 0.36, "chorus": 0.12, "verse": 0.26, "pre": 0.26, "chorus2": 0.12}[sec]
         for s in range(16):
             if sec == "verse" and s % 4 == 3:
                 continue     # 절에서는 군데군데 쉬어 리듬에 숨을 준다
-            m = tones[ARP_ORDER[s % 8]] + (12 if (s // 8) % 2 else 0) + (12 if sec == "chorus2" else 0)
+            m = tones[ARP_ORDER[s % 8]] + (12 if (s // 8) % 2 else 0)
             bright = 0.5 + 0.5 * (b * 16 + s) / 64 if sec == "intro" else 1.0   # 전주는 점점 밝아진다
             p = pluck(m, bright=bright)
             pan = 0.55 if s % 2 else -0.55
             music.add(t0 + s * S16, p, arp_gain, pan)
             wet.add(t0 + s * S16, p, arp_gain * 0.35, -pan)
 
+        # 반짝이 (아주 높은 16분음표, 후렴과 고조부) ---------------------------
+        if chorus or last_pre:
+            for s in range(16):
+                m = tones[SPARKLE_ORDER[(s + 5 * idx) % 16]] + 24
+                sp = sparkle(m)
+                pan = 0.8 * np.sin(s * 1.9 + idx)
+                music.add(t0 + s * S16, sp, 0.085, pan)
+                wet.add(t0 + s * S16, sp, 0.06, -pan)
+
         # 선율 ---------------------------------------------------------------
         if chorus:
+            prev = None
             for s, ln, m in CHORUS_MELODY[idx]:
-                note = lead_note(m, ln * S16 * 0.92)
-                music.add(t0 + s * S16, note, 0.34)
-                wet.add(t0 + s * S16, note, 0.16)
-                # 점8분 뒤 메아리 (왼쪽 → 오른쪽)
-                music.add(t0 + (s + 3) * S16, note, 0.085, -0.7)
-                music.add(t0 + (s + 6) * S16, note, 0.04, 0.7)
+                add_lead(t0 + s * S16, synth_lead(m, ln * S16 * 0.94, prev), 0.36)
                 if sec == "chorus2":
-                    # 두 번째 후렴은 한 옥타브 아래를 겹쳐 두껍게
-                    music.add(t0 + s * S16, lead_note(m - 12, ln * S16 * 0.92), 0.15)
+                    # 두 번째 후렴은 한 옥타브 위 칩튠 소리를 겹쳐 더 화려하게
+                    lead.add(t0 + s * S16, chip(m + 12, ln * S16 * 0.9), 0.07, 0.3)
+                prev = m
+            # 2마디째마다 마지막 박에 32분음표 칩튠 아르페지오가 위로 솟구친다
+            if idx % 4 == 3:
+                run = [tones[j % 4] + 12 * (1 + j // 4) for j in range(8)]
+                for j, m in enumerate(run):
+                    c = chip(m, S16 / 2 * 0.95, 0.5)
+                    lead.add(t0 + 12 * S16 + j * S16 / 2, c, 0.13, -0.5 + j / 7)
+                    wet.add(t0 + 12 * S16 + j * S16 / 2, c, 0.05)
         elif sec == "verse":
+            # 절: 칩튠 리드 + 한 옥타브 위 벨을 얇게
             for s, ln, m in VERSE_MELODY[idx]:
-                note = bell(m, max(0.35, ln * S16 * 1.6))
-                music.add(t0 + s * S16, note, 0.3, 0.1)
-                wet.add(t0 + s * S16, note, 0.2)
+                c = chip(m, ln * S16 * 0.9)
+                lead.add(t0 + s * S16, c, 0.2, -0.1)
+                lead.add(t0 + (s + 3) * S16, c, 0.05, 0.7)
+                wet.add(t0 + s * S16, c, 0.07)
+                bl = bell(m + 12, max(0.3, ln * S16 * 1.4))
+                lead.add(t0 + s * S16, bl, 0.1, 0.2)
+                wet.add(t0 + s * S16, bl, 0.1)
         elif sec == "pre":
             # 화음 구성음을 8분음표로 타고 올라가는 리드
+            prev = None
             for e in range(8):
                 m = tones[e % 4] + 12 + (12 if e >= 4 else 0)
-                note = lead_note(m, BEAT / 2 * 0.85)
-                music.add(t0 + e * BEAT / 2, note, 0.2 + 0.1 * idx / 3)
-                wet.add(t0 + e * BEAT / 2, note, 0.1)
+                add_lead(t0 + e * BEAT / 2, synth_lead(m, BEAT / 2 * 0.85, prev), 0.2 + 0.1 * idx / 3, echo=False)
+                prev = m
 
-    # 고조부 끝 두 마디와 전주 끝 한 마디의 올라가는 잡음
+    # 올라가는 효과음: 고조부 끝 두 마디와 전주 끝 한 마디
     pre_start = sum(len(c) for n_, c in SECTIONS[:3]) * BAR
     music.add(pre_start + 2 * BAR, riser(2 * BAR), 0.5)
+    lead.add(pre_start + 2 * BAR, pitch_riser(2 * BAR), 0.16)
     music.add(3 * BAR, riser(BAR), 0.3)
+    lead.add(3 * BAR, pitch_riser(BAR), 0.12)
 
-    # 킥에 맞춰 베이스와 화음을 눌러 주는 펌핑 (전자음악 특유의 출렁임)
+    # 킥에 맞춰 베이스와 화음을 눌러 주는 펌핑 (전자음악 특유의 출렁임). 리드는 조금만
     n = drums.n
     duck = sidechain(n)[:, None]
-    body = bassbus.looped() * 0.6 * (duck ** 1.2) + music.looped() * 1.35 * (0.45 + 0.55 * duck)
+    body = (bassbus.looped() * 0.55 * (duck ** 1.2) + music.looped() * 1.3 * (0.25 + 0.75 * duck)
+            + lead.looped() * 1.3 * (0.7 + 0.3 * duck))
     # 잔향은 반복 길이에 맞춰 접어 넣는다
-    rv = reverb(wet.looped())
+    rv = reverb(wet.looped(), 1.5, 7000)
     rv_loop = rv[:n].copy()
     rv_loop[: len(rv) - n] += rv[n:]
     bass_mono = bassbus.looped().mean(axis=1, keepdims=True)
-    out = drums.looped() * 0.8 + body + rv_loop * 1.1
+    out = drums.looped() * 0.8 + body + rv_loop * 1.1 * (0.5 + 0.5 * duck)
     # 베이스 저역은 가운데로 모은다 (스피커에서 힘이 빠지지 않게)
     out += np.repeat(lowpass(bass_mono, 140) * 0.1, 2, axis=1)
+    # 고음을 조금 올려 신스의 반짝임을 살린다
+    out += highpass(out, 6000) * 0.3
     return master(out)
 
 
