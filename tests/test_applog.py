@@ -96,12 +96,33 @@ def test_cli_host_writes_log_file(tmp_path):
             time.sleep(0.1)
         assert "호스트 시작" in _read(log_file)
     finally:
-        p.send_signal(2)   # SIGINT = Ctrl+C
-        try:
-            p.wait(10)
-        except subprocess.TimeoutExpired:
+        _stop_host(p)
+    if sys.platform != "win32":
+        # Ctrl+C로 끝냈을 때만 "깨끗이 끝남"을 따진다 (Windows는 강제 종료라 해당 없음)
+        assert "Traceback" not in _read(tmp_path / "logs" / "host-errors.txt")
+
+
+def _stop_host(p: subprocess.Popen) -> None:
+    """띄운 호스트를 반드시 끝낸다 (B-015).
+
+    Windows의 send_signal은 SIGINT(2)를 받지 않고 ValueError를 내므로, 그대로 두면
+    호스트 프로세스가 남는다. Windows에서는 terminate로 끝내고, 어디서든 실패하면 kill한다.
+    """
+    try:
+        if sys.platform == "win32":
+            p.terminate()
+        else:
+            p.send_signal(2)   # SIGINT = Ctrl+C
+        p.wait(10)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        pass
+    finally:
+        if p.poll() is None:
             p.kill()
-    assert "Traceback" not in _read(tmp_path / "logs" / "host-errors.txt")
+            p.wait(10)
+        for f in (p.stdout, p.stderr):
+            if f is not None:
+                f.close()
 
 
 # ----------------------------------------------------------------------
