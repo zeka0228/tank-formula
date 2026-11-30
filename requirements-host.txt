@@ -1,2 +1,2 @@
-# EC2 호스트용 (화면 없음)
+# EC2 host, no screen (ASCII only: pip reads this file with the system encoding)
 sympy
