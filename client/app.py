@@ -29,7 +29,7 @@ from core.terrain import Terrain
 from core.types import LevelSpec, ShotSpec, TankState, Vec3
 from session import Session
 
-from client import scene
+from client import effects, scene
 
 DRIVE_HZ = 20.0            # drive 전송 주기 (06 · 입력 규칙)
 PREVIEW_INTERVAL = 0.1     # 탱크가 움직일 때 미리보기를 다시 계산하는 최소 간격 (초)
@@ -158,7 +158,7 @@ class GameClient(Entity):
         self.ghosts: dict[int, list[Vec3]] = {}     # 플레이어별 지난 발 궤적
         self.flight: FlightPlayback | None = None
         self.flight_event: ShotFired | None = None
-        self.shell: scene.ShellView | None = None
+        self.shell: effects.ShellView | None = None
         self.preview_on = True
         self.preview_points: list[Vec3] = []
         self.compiled = None                        # 지금 입력된 식의 CompiledShot (포신 방향, 미리보기용)
@@ -276,7 +276,15 @@ class GameClient(Entity):
         self.flight_event = ev
         if self.shell is not None:
             self.shell.remove()
-        self.shell = scene.ShellView(position=scene.to_u(ev.muzzle))
+        self.shell = effects.ShellView(position=scene.to_u(ev.muzzle))
+        # 포구 화염과 반동, 카메라 살짝 흔들기
+        s = self.flight.samples
+        direction = tuple(s[1][1][c] - s[0][1][c] for c in range(3)) if len(s) > 1 else (0.0, 1.0, 0.0)
+        effects.muzzle_flash(ev.muzzle, direction)
+        view = self.tank_views.get(ev.shooter)
+        if view is not None:
+            view.recoil()
+        self.cam.shake(0.25, 0.25)
         self.preview_line.clear()
         self.panel.blur()
 
@@ -286,7 +294,11 @@ class GameClient(Entity):
         assert ev is not None and self.flight is not None
         exploding = ev.impact.kind in ("tank", "terrain", "timeout", "broken")
         if exploding:
-            scene.Explosion(ev.impact.pos, big=ev.impact.kind == "tank")
+            big = ev.impact.kind == "tank"
+            effects.Explosion(ev.impact.pos, big=big)
+            self.cam.shake(0.9 if big else 0.55, 0.5)
+        else:
+            effects.fizzle_puff(ev.impact.pos)
         for d in ev.damages:
             self.shown_hp[d.id] = d.hp
         self.ghosts[ev.shooter] = scene.make_points(self.flight.samples)

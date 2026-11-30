@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import math
+import random
 from dataclasses import dataclass
 
 from core.types import Vec3
@@ -103,6 +104,14 @@ def look_rotation(pos: Vec3, target: Vec3) -> tuple[float, float]:
     return pitch, yaw
 
 
+def shake_offset_amplitude(amplitude: float, left: float, total: float) -> float:
+    """흔들림 세기: 남은 시간 비율의 제곱으로 줄어든다 (처음 세고 빠르게 잦아듦)."""
+    if total <= 0 or left <= 0:
+        return 0.0
+    k = min(1.0, left / total)
+    return amplitude * k * k
+
+
 def smooth_factor(dt: float, rate: float = 6.0) -> float:
     """프레임 속도와 상관없이 일정하게 따라가도록 지수 감쇠 보간 계수를 구한다 (0~1)."""
     return 1.0 - math.exp(-rate * max(0.0, dt))
@@ -129,6 +138,9 @@ class CameraRig(Entity):
         self._hold_until = 0.0
         self._clock = 0.0
         self._look = UVec3(0, 0, 0)
+        self._shake_amp = 0.0       # 흔들림 세기 (m)
+        self._shake_left = 0.0      # 남은 흔들림 시간 (초)
+        self._shake_total = 1.0
         # 카메라를 이 엔티티에 붙이지 않고 매 프레임 world_position을 직접 정한다
         camera.fov = 70
 
@@ -152,6 +164,11 @@ class CameraRig(Entity):
         self.mode = "hold"
         self._shell_pos = impact
         self._hold_until = self._clock + HOLD_AFTER_IMPACT
+
+    def shake(self, amplitude: float, duration: float) -> None:
+        """카메라를 잠깐 흔든다 (발사, 폭발). 더 센 흔들림이 오면 그것으로 바꾼다."""
+        if amplitude >= self._shake_amp * (self._shake_left / self._shake_total if self._shake_total else 0):
+            self._shake_amp, self._shake_left, self._shake_total = amplitude, duration, max(1e-6, duration)
 
     @property
     def view_yaw_world(self) -> float:
@@ -190,6 +207,11 @@ class CameraRig(Entity):
         camera.world_position = camera.world_position + (UVec3(*pos) - camera.world_position) * k
         self._look = self._look + (UVec3(*look) - self._look) * k
         self._aim_camera()
+        if self._shake_left > 0:
+            self._shake_left = max(0.0, self._shake_left - time.dt)
+            amp = shake_offset_amplitude(self._shake_amp, self._shake_left, self._shake_total)
+            camera.world_position += UVec3(random.uniform(-amp, amp), random.uniform(-amp, amp),
+                                           random.uniform(-amp, amp))
 
     def _aim_camera(self) -> None:
         """카메라가 self._look을 기울기 없이 바라보게 한다."""
