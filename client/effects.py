@@ -145,6 +145,39 @@ def debris_velocities(seed: int, count: int, speed: float) -> list[Vec3]:
     return out
 
 
+def cone_velocities(seed: int, direction: Vec3, count: int, speed: float, spread: float = 0.55) -> list[Vec3]:
+    """direction 쪽으로 원뿔 모양으로 흩어지는 속도들 (도탄 불꽃용). seed가 같으면 같은 모양.
+
+    spread는 옆으로 퍼지는 정도 (0이면 한 줄, 1이면 거의 반구).
+    direction이 0벡터면 위쪽으로 본다.
+    """
+    rng = random.Random(seed)
+    dx, dy, dz = direction
+    n = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if n < 1e-9:
+        dx, dy, dz, n = 0.0, 1.0, 0.0, 1.0
+    dx, dy, dz = dx / n, dy / n, dz / n
+    out = []
+    for _ in range(count):
+        jx, jy, jz = (rng.uniform(-1, 1) * spread for _ in range(3))
+        vx, vy, vz = dx + jx, dy + jy, dz + jz
+        m = math.sqrt(vx * vx + vy * vy + vz * vz) or 1.0
+        s = speed * rng.uniform(0.55, 1.1)
+        out.append((vx / m * s, vy / m * s, vz / m * s))
+    return out
+
+
+def reflect(direction: Vec3, normal: Vec3) -> Vec3:
+    """direction을 normal인 면에서 튕긴 방향 (거울 반사). normal이 0벡터면 direction을 그대로 뒤집는다."""
+    nx, ny, nz = normal
+    n = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if n < 1e-9:
+        return (-direction[0], -direction[1], -direction[2])
+    nx, ny, nz = nx / n, ny / n, nz / n
+    d = direction[0] * nx + direction[1] * ny + direction[2] * nz
+    return (direction[0] - 2 * d * nx, direction[1] - 2 * d * ny, direction[2] - 2 * d * nz)
+
+
 # ---------------------------------------------------------------------------
 # Ursina 엔티티
 # ---------------------------------------------------------------------------
@@ -436,3 +469,77 @@ def fizzle_puff(pos: Vec3) -> None:
     for k in range(4):
         Puff(pos, size=0.6, grow=2.4, life=1.0, rise=1.0, col=(0.9, 0.92, 0.98, 0.6),
              drift=(math.cos(k * 1.57) * 0.8, 0.0, math.sin(k * 1.57) * 0.8))
+
+
+# ---------------------------------------------------------------------------
+# 도탄, 부위 파손, 치명타 (S-039)
+# ---------------------------------------------------------------------------
+
+RICOCHET_COLOR = (0.62, 0.80, 1.0)     # 도탄: 차가운 하늘색 (장갑의 은빛과 한 묶음)
+CRIT_COLOR = (1.0, 0.36, 0.52)         # 치명타: 진한 분홍 (약점의 살구색과 한 묶음)
+MODULE_COLOR = (1.0, 0.72, 0.2)        # 부위 파손: 주황 (경고)
+
+
+class TextPopup(Entity):
+    """짧은 글자가 떠오르며 사라진다 ("도탄!", "치명타!", "포신 파손"). 처음에 살짝 커졌다가 제 크기로 돌아온다."""
+
+    def __init__(self, pos: Vec3, text: str, rgb=(1.0, 1.0, 1.0), size: float = 40, height: float = 5.6,
+                 life: float = 1.5):
+        super().__init__(position=_u((pos[0], pos[1] + height, pos[2])), billboard=True)
+        self.rgb, self.size, self.life, self.age = rgb, size, life, 0.0
+        # 글자가 배경에 묻히지 않게 어두운 그림자 글자를 뒤에 한 겹
+        self.shadow = Text(text, parent=self, scale=size, origin=(0, 0), position=(0.03, -0.03, 0.01),
+                           color=color.rgba(0.2, 0.17, 0.3, 0.8), always_on_top=True)
+        self.text = Text(text, parent=self, scale=size, origin=(0, 0), color=color.rgba(*rgb, 1.0), always_on_top=True)
+
+    def update(self) -> None:
+        self.age += time.dt
+        k = life_fraction(self.age, self.life)
+        pop = 1.0 + 0.5 * max(0.0, 1 - self.age / 0.18)        # 처음 0.18초 동안 1.5배에서 1배로
+        self.text.scale = self.shadow.scale = self.size * pop
+        self.y += 1.6 * (1 - k) * time.dt
+        alpha = min(1.0, 2.5 * (1 - k))
+        self.text.color = color.rgba(*self.rgb, alpha)
+        self.shadow.color = color.rgba(0.2, 0.17, 0.3, 0.8 * alpha)
+        if k >= 1:
+            destroy(self)
+
+
+def ricochet(pos: Vec3, out_dir: Vec3, label: bool = True) -> None:
+    """도탄: 맞은 자리에서 흰 번쩍임과 함께 하늘색 불꽃이 튕겨 나간 쪽으로 쏟아진다.
+
+    out_dir는 포탄이 튕겨 나간 방향 (reflect로 구한다). 폭발은 없다 (피해가 없거나 작다는 뜻).
+    """
+    Flash(pos, 2.6, life=0.16, col=(1.0, 1.0, 1.0, 1.0))
+    Flash(pos, 1.6, life=0.3, col=(*RICOCHET_COLOR, 0.9))
+    seed = int(pos[0] * 13 + pos[2] * 7) & 0xFFFF
+    for i, v in enumerate(cone_velocities(seed, out_dir, 16, 13.0, spread=0.5)):
+        col = color.rgba(1, 1, 1, 1) if i % 3 == 0 else color.rgba(*RICOCHET_COLOR, 1)
+        Spark(pos, v, col, size=0.22 if i % 2 else 0.32, life=0.7)
+    if label:
+        TextPopup(pos, "도탄!", RICOCHET_COLOR, size=34, height=3.2)
+
+
+def crit_burst(pos: Vec3, label: bool = True) -> None:
+    """치명타: 약점에 맞았을 때. 분홍 번쩍임, 사방으로 튀는 노랑·분홍 별 조각, 퍼지는 고리, 큰 글자."""
+    Flash(pos, 5.0, life=0.22, col=(1.0, 1.0, 0.9, 1.0))
+    Flash(pos, 3.4, life=0.4, col=(*CRIT_COLOR, 0.85))
+    Shockwave(pos, 6.0, life=0.45)
+    seed = int(pos[0] * 11 + pos[2] * 5 + 3) & 0xFFFF
+    for i, v in enumerate(debris_velocities(seed, 16, 13.0)):
+        col = color.rgba(1.0, 0.92, 0.4, 1) if i % 2 else color.rgba(*CRIT_COLOR, 1)
+        Spark(pos, v, col, size=0.3, life=0.9)
+    if label:
+        TextPopup(pos, "치명타!", CRIT_COLOR, size=46, height=6.0, life=1.7)
+
+
+def module_hit(pos: Vec3, part_label: str, label: bool = True) -> None:
+    """부위 파손: 맞은 부위에서 검은 연기가 솟고 주황 조각이 튄다. 글자는 "<부위> 파손"."""
+    for i in range(4):
+        Puff((pos[0], pos[1] + 0.25 * i, pos[2]), size=0.3 + 0.1 * i, grow=2.2, life=0.9 + 0.15 * i, rise=2.0,
+             col=(0.3, 0.28, 0.36, 0.6))
+    seed = int(pos[0] * 17 + pos[2] * 3 + 9) & 0xFFFF
+    for v in debris_velocities(seed, 8, 8.0):
+        Spark(pos, v, color.rgba(*MODULE_COLOR, 1), size=0.22, life=0.8)
+    if label:
+        TextPopup(pos, f"{part_label} 파손", MODULE_COLOR, size=30, height=3.4)
