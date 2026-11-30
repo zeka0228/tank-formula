@@ -91,7 +91,7 @@ def contour_rgba(grid: Sequence[Sequence[float]], px: int = MAP_PX, bands: int =
 # ---------------------------------------------------------------------------
 
 from PIL import Image  # noqa: E402  (ursina가 Pillow를 같이 설치한다)
-from ursina import Entity, Mesh, Text, Texture, camera, color, window  # noqa: E402
+from ursina import Entity, Mesh, Text, Texture, camera, color, destroy, window  # noqa: E402
 from ursina.models.procedural.quad import Quad  # noqa: E402
 
 from client import theme  # noqa: E402
@@ -164,6 +164,25 @@ class Minimap(Entity):
                 self.tanks[tid] = mark
             mark.x, mark.y = self._to_ui(pos[0], pos[2])
             mark.rotation_z = heading_rotation(yaw)
+
+    def set_items(self, dots) -> None:
+        """아이템 점을 갱신한다 (15 아이템 드롭). dots는 (id, (r, g, b), x, z) 목록. 없어진 점은 지운다."""
+        marks = getattr(self, "item_marks", None)
+        if marks is None:
+            marks = self.item_marks = {}
+        keep = set()
+        for iid, rgb, x, z in dots:
+            keep.add(iid)
+            mark = marks.get(iid)
+            if mark is None:
+                # 탱크 삼각형보다 작은 둥근 점, 흰 테두리를 깔아 지형 색 위에서도 보이게
+                mark = Entity(parent=self.map_root, model=Quad(radius=0.5), scale=11 * PX, z=-0.03,
+                              color=color.white)
+                Entity(parent=mark, model=Quad(radius=0.5), scale=0.7, z=-0.001, color=color.rgba(*rgb, 1))
+                marks[iid] = mark
+            mark.x, mark.y = self._to_ui(x, z)
+        for iid in [i for i in marks if i not in keep]:
+            destroy(marks.pop(iid))
 
     def set_view(self, center: Vec3, yaw_deg: float) -> None:
         """카메라 시야 부채꼴을 갱신한다."""
