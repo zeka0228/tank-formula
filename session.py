@@ -130,6 +130,8 @@ from core.protocol import (  # noqa: E402
     MatchOver,
     MatchStart,
     Profile,
+    QueueStatus,
+    Reward,
     ShotFired,
     Stats,
     StatsRequest,
@@ -169,6 +171,8 @@ class RemoteSession(Session):
         self.my_id: int | None = None
         self.profile = None                  # Profile 메시지 (DB 전적)
         self.stats = None                    # 마지막 Stats 메시지
+        self.queue_status = None             # 매칭 대기 안내 (QueueStatus). 판이 시작되면 None
+        self.reward = None                   # 판이 끝난 뒤 받은 경험치 (Reward)
         self.status = "connecting"           # connecting / connected / disconnected / failed
         self.snaps = 0                       # 보정 때 1 m 넘게 튄 횟수 (측정용)
         self.last_error: str | None = None   # 마지막으로 받은 오류 안내 (접속 실패 이유 표시용)
@@ -245,6 +249,17 @@ class RemoteSession(Session):
         if isinstance(msg, Stats):
             self.stats = msg
             return
+        if isinstance(msg, QueueStatus):
+            self.queue_status = msg
+            self._emit([msg])
+            return
+        if isinstance(msg, Reward):
+            self.reward = msg
+            # 경험치가 바뀌었으니 가지고 있던 profile도 새 값으로 맞춘다 (메인 화면 표시용)
+            if self.profile is not None:
+                self.profile = replace(self.profile, level=msg.level, xp=msg.xp)
+            self._emit([msg])
+            return
 
         if isinstance(msg, ErrorMsg):
             self.last_error = msg.message
@@ -258,6 +273,7 @@ class RemoteSession(Session):
                 turn_player=msg.turn_player, turn_no=0, phase="aim", ack_seqs=(0,) * n,
             )
             self._pending.clear()
+            self.queue_status = None
             self._auth_me = msg.tanks[self.my_id] if self.my_id is not None and self.my_id < n else None
             self._interp = {t.id: [(recv_at, t.pos, t.yaw)] for t in msg.tanks}
         elif st is None:

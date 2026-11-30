@@ -4,6 +4,7 @@
     python main.py host --port 7777 --db data/tank.db
     python main.py join <ip> --port 7777 --name A
     python main.py ping <ip> --port 7777            # 왕복 지연 측정
+    python main.py xp <닉네임> 300 --db data/tank.db  # 관리용: 경험치 더하기 (시연 준비)
 
 local은 에이전트 C(통합)와 D, host/join은 에이전트 E가 채운다.
 """
@@ -35,11 +36,13 @@ def build_parser() -> argparse.ArgumentParser:
     host = sub.add_parser("host", help="화면 없는 호스트 서버")
     host.add_argument("--port", type=int, default=DEFAULT_PORT)
     host.add_argument("--db", default=None, help="SQLite 파일 경로 (예: data/tank.db)")
-    host.add_argument("--level", type=int, default=1)
+    host.add_argument("--level", type=int, default=None,
+                      help="모든 판을 이 레벨로 고정 (없으면 참가자 레벨로 매칭, 판 레벨은 낮은 쪽)")
     host.add_argument("--seed", type=int, default=None)
-    host.add_argument("--players", type=int, default=2, help="정원 (기본 2명)")
+    host.add_argument("--players", type=int, default=2, help="판 하나의 인원 (기본 2명)")
     host.add_argument("--bind", default="0.0.0.0", help="받을 주소 (기본 모든 주소)")
-    host.add_argument("--keep", action="store_true", help="판이 끝나도 끄지 않고 새 로비를 연다")
+    host.add_argument("--keep", action="store_true",
+                      help="판이 끝나도 끄지 않고 계속 매칭한다 (방 여러 개 동시 진행)")
 
     join = sub.add_parser("join", help="호스트에 접속")
     join.add_argument("ip", help="호스트 주소")
@@ -51,6 +54,11 @@ def build_parser() -> argparse.ArgumentParser:
     ping.add_argument("ip", help="호스트 주소")
     ping.add_argument("--port", type=int, default=DEFAULT_PORT)
     ping.add_argument("--count", type=int, default=20, help="측정 횟수")
+
+    xp = sub.add_parser("xp", help="관리용: 플레이어 경험치를 더하거나 뺀다 (호스트를 끈 상태에서)")
+    xp.add_argument("nickname", help="닉네임")
+    xp.add_argument("amount", type=int, help="더할 경험치 (음수면 뺌)")
+    xp.add_argument("--db", default="data/tank.db", help="SQLite 파일 경로")
     return parser
 
 
@@ -132,6 +140,24 @@ def run_ping_mode(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_xp_mode(args: argparse.Namespace) -> int:
+    """xp: DB의 경험치를 바꾼다. 시연 전에 레벨을 맞춰 둘 때 쓴다 (호스트가 꺼져 있을 때)."""
+    from core import progression
+    from net.db import Store
+
+    if not Path(args.db).exists():
+        print(f"DB 파일이 없습니다: {args.db}")
+        return 1
+    with Store(args.db) as store:
+        try:
+            xp = store.grant_xp(args.nickname, args.amount)
+        except ValueError as exc:
+            print(f"바꿀 수 없습니다: {exc}")
+            return 1
+    print(f"{args.nickname}: 경험치 {xp}, 레벨 {progression.level_for_xp(xp)}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """인자를 읽어 모드별로 실행한다. 종료 코드를 돌려준다."""
     args = build_parser().parse_args(argv)
@@ -143,6 +169,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_join_mode(args)
     if args.mode == "ping":
         return run_ping_mode(args)
+    if args.mode == "xp":
+        return run_xp_mode(args)
     print(f"'{args.mode}' 모드는 아직 구현 안 됨")
     return 0
 

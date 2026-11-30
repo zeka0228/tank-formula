@@ -23,7 +23,7 @@ from dataclasses import fields
 
 import pytest
 
-from core import rules, trajectory
+from core import progression, rules, trajectory
 from core.protocol import (
     Drive,
     ErrorMsg,
@@ -35,6 +35,7 @@ from core.protocol import (
     Ping,
     Pong,
     ProtocolError,
+    QueueStatus,
     Ready,
     ShotFired,
     TankStateUpdate,
@@ -266,6 +267,9 @@ def test_hello_gets_welcome_and_profile(host_factory):
         assert isinstance(m1, Welcome) and m1.player_id == 0 and len(m1.token) == 32
         assert m2 == ProfileMsg("에이", ())
         assert (seq1, seq2) == (1, 2)
+        # 대기열 안내: 나 혼자 대기 중, 레벨 1 (S-026)
+        _, m3 = await read_message(r)
+        assert m3 == QueueStatus(waiting=1, level=1, gap=progression.MAX_LEVEL_GAP)
         await write_message(w, Ping(12.5), 2)
         _, pong = await read_message(r)
         assert isinstance(pong, Pong) and pong.client_time == 12.5
@@ -672,3 +676,143 @@ def test_main_ping_prints_rtt(host_factory, capsys):
     assert main.main(["ping", "127.0.0.1", "--port", str(h.port), "--count", "3"]) == 0
     assert "왕복 지연 3회" in capsys.readouterr().out
 
+
+
+# ---------------------------------------------------------------------------
+# 레벨 매칭과 경험치 (S-025, S-026)
+# ---------------------------------------------------------------------------
+
+
+def _store_with_xp(tmp_path, **xps):
+    """닉네임별 경험치를 미리 넣어 둔 실제 Store."""
+    from net.db import Store
+    store = Store(str(tmp_path / "tank.db"))
+    for nick, xp in xps.items():
+        store.upsert_player(nick, "setup")
+        if xp:
+            store.grant_xp(nick, xp)
+    return store
+
+
+def test_level_matching_pairs_close_levels(host_factory, sessions, tmp_path):
+    """레벨 1, 4, 2가 차례로 오면 1과 2가 레벨 1 판을 하고, 4는 대기열에 남는다."""
+    store = _store_with_xp(tmp_path, alpha=0, delta=750, bravo=150)
+    try:
+        h = host_factory(level_id=None, keep=True, seed=None, store=store)
+        a = sessions(h.port, "alpha")
+        d = sessions(h.port, "delta")
+        assert a.connect() and d.connect()
+        assert pump([a, d], lambda: d.queue_status is not None and d.queue_status.waiting == 2)
+        assert d.queue_status.level == 4 and d.queue_status.gap == 1
+        assert d.profile.level == 4 and d.profile.xp == 750
+        time.sleep(0.2)
+        assert h.call(lambda: len(h.host.rooms)) == 0       # 차이 3이라 아직 안 묶인다
+        b = sessions(h.port, "bravo")
+        assert b.connect()
+        assert pump([a, b], lambda: a.state is not None and b.state is not None)
+        assert a.state.level_id == 1 and b.state.level_id == 1     # 판 레벨 = 낮은 쪽
+        assert (a.my_id, b.my_id) == (0, 1)
+        assert a.queue_status is None
+        assert pump([d], lambda: d.queue_status.waiting == 1)
+        assert d.state is None
+    finally:
+        store.close()
+
+
+def test_level_gap_widens_with_wait(host_factory, sessions):
+    """시계를 40초 앞으로 돌리면 허용 차이가 3이 되어 레벨 1과 4가 묶인다 (DB 없이 FakeStore로 레벨 지정)."""
+    clock = [1000.0]
+
+    class LevelStore(FakeStore):
+        def player_xp(self, pid):
+            return {101: 0, 102: 750}[pid]
+
+    h = host_factory(level_id=None, keep=True, store=LevelStore(), clock=lambda: clock[0])
+    a = sessions(h.port, "에이")
+    b = sessions(h.port, "비이")
+    assert a.connect() and b.connect()
+    time.sleep(0.2)
+    assert h.call(lambda: len(h.host.rooms)) == 0
+    clock[0] += 40.0
+    assert pump([a, b], lambda: a.state is not None and b.state is not None)
+    assert a.state.level_id == 1
+
+
+def test_keep_host_runs_rooms_at_once(host_factory, sessions):
+    """--keep 호스트는 4명이 오면 방 두 개를 동시에 돌린다. 방마다 탱크 id는 0, 1."""
+    h = host_factory(level_id=None, keep=True)
+    ss = [sessions(h.port, n) for n in ("에이", "비이", "씨이", "디이")]
+    for s in ss:
+        assert s.connect()
+    assert pump(ss, lambda: all(s.state is not None and s.state.turn_no == 1 for s in ss))
+    assert h.call(lambda: len(h.host.rooms)) == 2
+    assert sorted(s.my_id for s in ss) == [0, 0, 1, 1]
+    # 첫 방의 발사는 둘째 방에 가지 않는다
+    a, b, c, d = ss
+    shooter = a if a.my_id == a.state.turn_player else b
+    shooter.send(Fire(shooter.my_id, ShotSpec("10*t", "5*t"), 1))   # DB 없음 → 레벨 1 판이라 1차식
+    assert pump([a, b], lambda: any(isinstance(e, ShotFired) for e in b.events))
+    time.sleep(0.1)
+    pump([c, d], lambda: False, timeout=0.05)
+    assert not any(isinstance(e, ShotFired) for e in c.events + d.events)
+
+
+def test_single_match_host_rejects_third(host_factory, sessions):
+    """keep이 아닌 호스트는 판 하나만: 세 번째 사람은 full."""
+    h, a, b = joined_pair(host_factory, sessions)
+    c = sessions(h.port, "씨이")
+    assert not c.connect()
+    assert "자리가 없습니다" in (c.last_error or "")
+
+
+def test_room_dissolves_if_player_leaves_before_start(host_factory, sessions):
+    """방이 만들어졌지만 시작 전(ready 전)에 한 명이 나가면, 남은 사람은 대기열로 돌아가 다음 사람과 묶인다."""
+    h = host_factory(level_id=None, keep=True)
+    a = sessions(h.port, "에이", auto_ready=False)
+    b = sessions(h.port, "비이", auto_ready=False)
+    assert a.connect() and b.connect()
+    assert pump([], lambda: h.call(lambda: len(h.host.rooms)) == 1)
+    b.send(Ready(1))
+    a.close()
+    assert pump([b], lambda: h.call(lambda: len(h.host.rooms)) == 0 and b.queue_status is not None)
+    assert b.my_id == 0
+    c = sessions(h.port, "씨이")
+    assert c.connect()
+    # b의 ready는 기억되어 있고 c는 auto_ready이므로 바로 시작한다
+    assert pump([b, c], lambda: b.state is not None and c.state is not None and c.state.turn_no == 1)
+
+
+def test_rewards_after_match_with_real_store(host_factory, sessions, tmp_path):
+    """한 판이 끝나면 각자 reward를 받는다: 승자 +100, 패자 +40. profile도 새 값으로 바뀐다."""
+    store = _store_with_xp(tmp_path)
+    try:
+        h, a, b = joined_pair(host_factory, sessions, store=store)
+        assert play_until_over(a, b)
+        assert pump([a, b], lambda: a.reward is not None and b.reward is not None)
+        winner = a.state.winner
+        win, lose = (a, b) if winner == 0 else (b, a)
+        assert (win.reward.xp_gain, win.reward.xp, win.reward.level, win.reward.prev_level) == (100, 100, 1, 1)
+        assert (lose.reward.xp_gain, lose.reward.xp) == (40, 40)
+        assert win.profile.xp == 100
+        # reward는 match_over 뒤에 온다
+        kinds = [e.type for e in win.events if e.type in ("match_over", "reward")]
+        assert kinds == ["match_over", "reward"]
+    finally:
+        store.close()
+
+
+def test_main_xp_command(tmp_path, capsys):
+    import main
+    from net.db import Store
+    db = str(tmp_path / "t.db")
+    with Store(db) as s:
+        s.upsert_player("alpha", "t")
+    assert main.main(["xp", "alpha", "400", "--db", db]) == 0
+    assert "레벨 3" in capsys.readouterr().out
+    assert main.main(["xp", "nobody", "10", "--db", db]) == 1
+    assert main.main(["xp", "alpha", "1", "--db", str(tmp_path / "none.db")]) == 1
+
+
+def test_main_host_level_defaults_to_matching():
+    import main
+    assert main.build_parser().parse_args(["host"]).level is None

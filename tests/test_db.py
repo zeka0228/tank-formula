@@ -80,8 +80,9 @@ def _play_one_match(store: Store, level: int = 3) -> tuple[int, int, int]:
 
 def test_full_flow(store):
     p1, p2, mid = _play_one_match(store, level=3)
-    # 진행도: 이긴 alice는 레벨 3 1승 + 레벨 4 해금, bob은 레벨 3 1패
-    assert store.progress(p1) == [(1, 0, 0), (3, 1, 0), (4, 0, 0)]
+    # 진행도: alice는 레벨 3 1승, bob은 레벨 3 1패. 해금은 경험치로만 (S-025): 100 xp는 아직 레벨 1
+    assert store.progress(p1) == [(1, 0, 0), (3, 1, 0)]
+    assert store.player_xp(p1) == 100 and store.player_xp(p2) == 40
     assert store.progress(p2) == [(1, 0, 0), (3, 0, 1)]
     assert store.profile_progress(p1)[1] == LevelProgress(level=3, wins=1, losses=0)
 
@@ -319,7 +320,8 @@ def test_async_call(store):
 
     pid, (recent, top), prog = asyncio.run(main())
     assert len(recent) == 1 and recent[0].won and top == ()
-    assert prog == [(1, 1, 0), (2, 0, 0)]
+    assert prog == [(1, 1, 0)]   # 1승(100 xp)으로는 아직 레벨 2가 안 열린다 (S-025)
+    assert asyncio.run(store.call("player_xp", pid)) == 100
     with pytest.raises(ValueError):
         asyncio.run(store.call("record_shot"))
 
@@ -420,7 +422,7 @@ def test_migration_twice_is_safe(tmp_path):
         assert s.verify_token("alice", "t") == a
     conn = sqlite3.connect(path)
     assert apply_migrations(conn) == []
-    assert current_version(conn) == 1
+    assert current_version(conn) == 2   # 001_init, 002_xp
     assert conn.execute("SELECT COUNT(*) FROM schema_version").fetchone()[0] == 1
     conn.close()
 
@@ -508,3 +510,78 @@ def test_stats_sql_func_list_matches_levels():
 def test_db_module_does_not_import_client():
     src = Path(dbmod.__file__).read_text(encoding="utf-8")
     assert "ursina" not in src and "from client" not in src
+
+
+# ----------------------------------------------------------------------
+# 경험치와 레벨 (S-025)
+# ----------------------------------------------------------------------
+
+
+def _match(store, a, b, winner, reason="hp", level=1):
+    mid = store.start_match(1, level, [a, b], "v")
+    store.end_match(mid, winner, reason, {a: 0, b: 0})
+    return mid
+
+
+def test_xp_for_win_loss_draw_and_rewards(store):
+    a = store.upsert_player("alice", "t")
+    b = store.upsert_player("bob", "t")
+    assert store.player_xp(a) == 0
+    mid = _match(store, a, b, a)
+    assert store.match_rewards(mid) == [(a, 100, 100, 1), (b, 40, 40, 1)]
+    mid = _match(store, a, b, None)
+    assert store.match_rewards(mid) == [(a, 60, 160, 1), (b, 60, 100, 1)]
+    # 160 xp로 레벨 2가 열린다
+    assert [lv for lv, _, _ in store.progress(a)] == [1, 2]
+    assert [lv for lv, _, _ in store.progress(b)] == [1]
+
+
+def test_disconnect_gives_leaver_nothing(store):
+    a = store.upsert_player("alice", "t")
+    b = store.upsert_player("bob", "t")
+    mid = _match(store, a, b, a, reason="disconnect")
+    assert store.match_rewards(mid) == [(a, 60, 60, 1), (b, 0, 0, 1)]
+
+
+def test_underdog_bonus_uses_level_before_match(store):
+    a = store.upsert_player("alice", "t")
+    b = store.upsert_player("bob", "t")
+    store.grant_xp("bob", 400)          # bob 레벨 3
+    mid = _match(store, a, b, a)
+    assert store.match_rewards(mid) == [(a, 140, 140, 1), (b, 40, 440, 3)]
+
+
+def test_grant_xp_unlocks_and_clamps(store):
+    a = store.upsert_player("alice", "t")
+    assert store.grant_xp("alice", 1200) == 1200
+    assert [lv for lv, _, _ in store.progress(a)] == [1, 2, 3, 4, 5]
+    assert store.grant_xp("alice", -5000) == 0      # 0 아래로 내려가지 않는다 (해금 기록은 남는다)
+    with pytest.raises(ValueError):
+        store.grant_xp("nobody", 10)
+
+
+def test_unfinished_match_has_no_rewards(store):
+    a = store.upsert_player("alice", "t")
+    b = store.upsert_player("bob", "t")
+    mid = store.start_match(1, 1, [a, b], "v")
+    assert store.match_rewards(mid) == []
+
+
+def test_migration_002_keeps_levels_unlocked_by_old_rule(tmp_path):
+    """001만 적용된 옛 DB에서 이기고 레벨 3까지 연 플레이어는 002 적용 뒤 400 xp (레벨 3)로 시작한다."""
+    import shutil
+
+    from net.db import MIGRATIONS_DIR
+    old = tmp_path / "old_mig"
+    old.mkdir()
+    shutil.copy(MIGRATIONS_DIR / "001_init.sql", old / "001_init.sql")
+    path = str(tmp_path / "old.db")
+    with Store(path, migrations_dir=old) as s:
+        a = s.upsert_player("alice", "t")
+        s._call(lambda c: c.executemany(
+            "INSERT INTO level_progress (player_id, level_id, unlocked_at) VALUES (?, ?, 'x')",
+            [(a, 2), (a, 3)]))
+        b = s.upsert_player("bob", "t")
+    with Store(path) as s:
+        assert s.player_xp(a) == 400
+        assert s.player_xp(b) == 0
