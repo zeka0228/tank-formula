@@ -1296,7 +1296,12 @@ def run_host(port: int, db_path: str | None, level_id: int | None = None, seed: 
         except NotImplementedError:
             log.warning("DB 모듈이 아직 준비되지 않아 DB 없이 실행합니다")
 
+    import applog
+    # ERROR 이상 로그는 DB event_log에도 (kind 'error', S-038). DB가 없으면 파일에만
+    err_handler = applog.attach_event_log(store) if store is not None else None
+
     async def _main() -> None:
+        applog.install_asyncio_handler(asyncio.get_running_loop())
         host = Host(port=port, bind=bind, level_id=level_id, seed=seed, players=players,
                     store=store, keep=keep, dev_key=dev_key, debug_port=debug_port, debug_bind=debug_bind)
         await host.start()
@@ -1312,6 +1317,7 @@ def run_host(port: int, db_path: str | None, level_id: int | None = None, seed: 
     except KeyboardInterrupt:
         log.info("호스트를 멈춥니다")
     finally:
+        applog.detach_handler(err_handler)
         close = getattr(store, "close", None)
         if close is not None:
             try:
