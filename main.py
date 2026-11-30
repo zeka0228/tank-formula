@@ -43,7 +43,8 @@ def build_parser() -> argparse.ArgumentParser:
     host.add_argument("--level", type=int, default=None,
                       help="모든 판을 이 레벨로 고정 (없으면 참가자 레벨로 매칭, 판 레벨은 낮은 쪽)")
     host.add_argument("--seed", type=int, default=None)
-    host.add_argument("--players", type=int, default=2, help="판 하나의 인원 (기본 2명)")
+    host.add_argument("--players", type=int, default=2,
+                      help="모드를 고르지 않은 접속의 기본 인원: 2(1대1) 또는 4(4인 개인전)")
     host.add_argument("--bind", default="0.0.0.0", help="받을 주소 (기본 모든 주소)")
     host.add_argument("--keep", action="store_true",
                       help="판이 끝나도 끄지 않고 계속 매칭한다 (방 여러 개 동시 진행)")
@@ -56,6 +57,11 @@ def build_parser() -> argparse.ArgumentParser:
     join.add_argument("--port", type=int, default=DEFAULT_PORT)
     join.add_argument("--name", default="플레이어", help="닉네임 (2~16자)")
     join.add_argument("--token", default=None, help="재접속 토큰 (프로그램을 다시 켜서 같은 자리로 돌아갈 때)")
+    join.add_argument("--mode", dest="match_mode", default="", choices=["", "duel", "ffa", "team"],
+                      help="공개 매칭 모드: duel(1대1), ffa(4인 개인전), team(2대2). 없으면 호스트 기본")
+    join.add_argument("--room", default="",
+                      help="커스텀 방: new면 새 방을 만들고 코드를 받는다, 코드를 적으면 그 방에 들어간다")
+    join.add_argument("--no-friendly-fire", action="store_true", help="새 커스텀 방에서 아군 피해를 끈다")
 
     ping = sub.add_parser("ping", help="호스트까지 왕복 지연 측정 (자리를 차지하지 않음)")
     ping.add_argument("ip", help="호스트 주소")
@@ -112,7 +118,8 @@ def run_join_mode(args: argparse.Namespace) -> int:
     from net.host import code_version
     from session import RemoteSession
 
-    session = RemoteSession(args.ip, args.port, args.name, token=args.token, version=code_version())
+    session = RemoteSession(args.ip, args.port, args.name, token=args.token, version=code_version(),
+                            mode=args.match_mode, room=args.room, friendly_fire=not args.no_friendly_fire)
     print(f"{args.ip}:{args.port}에 접속하는 중…")
     if not session.connect():
         print(f"접속 실패: {session.last_error or '응답이 없습니다'}")

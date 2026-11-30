@@ -131,9 +131,11 @@ from core.protocol import (  # noqa: E402
     ErrorMsg,
     MatchOver,
     MatchStart,
+    PlayerLeft,
     Profile,
     QueueStatus,
     Reward,
+    RoomInfo,
     ShotFired,
     Stats,
     StatsRequest,
@@ -163,18 +165,22 @@ class RemoteSession(Session):
     SNAP_DISTANCE = 1.0     # 보정 전후 차이가 이보다 크면 "튐"으로 센다 (m)
 
     def __init__(self, host: str, port: int, name: str, token: str | None = None,
-                 auto_ready: bool = True, version: str = "dev", session: str | None = None):
+                 auto_ready: bool = True, version: str = "dev", session: str | None = None,
+                 mode: str = "", room: str = "", friendly_fire: bool = True):
         super().__init__()
         self.host = host
         self.port = port
         self.name = name
         self.auto_ready = auto_ready
-        self.net = NetClient(host, port, name, version=version, token=token, session=session)
+        # mode, room: 공개 매칭 모드와 커스텀 방 (S-033). 방 코드는 room_info.code로 알 수 있다
+        self.net = NetClient(host, port, name, version=version, token=token, session=session,
+                             mode=mode, room=room, friendly_fire=friendly_fire)
         self.my_id: int | None = None
         self.profile = None                  # Profile 메시지 (DB 전적)
         self.stats = None                    # 마지막 Stats 메시지
         self.queue_status = None             # 매칭 대기 안내 (QueueStatus). 판이 시작되면 None
         self.reward = None                   # 판이 끝난 뒤 받은 경험치 (Reward)
+        self.room_info = None                # 커스텀 방 안내 (RoomInfo, S-033)
         self.status = "connecting"           # connecting / connected / disconnected / failed
         self.snaps = 0                       # 보정 때 1 m 넘게 튄 횟수 (측정용)
         self.last_error: str | None = None   # 마지막으로 받은 오류 안내 (접속 실패 이유 표시용)
@@ -251,6 +257,10 @@ class RemoteSession(Session):
         if isinstance(msg, Stats):
             self.stats = msg
             return
+        if isinstance(msg, RoomInfo):
+            self.room_info = msg
+            self._emit([msg])
+            return
         if isinstance(msg, QueueStatus):
             self.queue_status = msg
             self._emit([msg])
@@ -260,6 +270,8 @@ class RemoteSession(Session):
             # 경험치가 바뀌었으니 가지고 있던 profile도 새 값으로 맞춘다 (메인 화면 표시용)
             if self.profile is not None:
                 self.profile = replace(self.profile, level=msg.level, xp=msg.xp)
+                if msg.ranked and msg.mmr:
+                    self.profile = replace(self.profile, mmr=msg.mmr)
             self._emit([msg])
             return
 
@@ -297,6 +309,12 @@ class RemoteSession(Session):
             if self._auth_me is not None:
                 hp = tanks[self._auth_me.id].hp
                 self._auth_me = replace(self._auth_me, hp=hp)
+        elif isinstance(msg, PlayerLeft):
+            # 나간 플레이어의 탱크는 격파된 것으로 (S-033)
+            if 0 <= msg.id < len(st.tanks):
+                tanks = list(st.tanks)
+                tanks[msg.id] = replace(tanks[msg.id], hp=0)
+                self._state = replace(st, tanks=tuple(tanks))
         elif isinstance(msg, MatchOver):
             self._state = replace(st, phase="over", winner=msg.winner)
         self._emit([msg])

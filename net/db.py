@@ -36,7 +36,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from core import progression
+from core import progression, rating
 from core.levels import LEVELS, MIN_LEVEL
 from core.protocol import FuncCount, History, LevelProgress, MatchRecord, MatchSummary, ShotFired
 from core.types import FormulaError, Impact, ShotSpec
@@ -296,25 +296,48 @@ class Store:
         """재접속 확인. 닉네임과 토큰이 맞으면 player_id, 아니면 None."""
         return self._call(_verify_token, nickname, token)
 
-    def start_match(self, seed: int, level_id: int, players: list[int], host_version: str) -> int:
-        """판을 만들고 match_id를 돌려준다. players의 순서가 slot(탱크 id)이다."""
-        return self._call(_start_match, seed, level_id, list(players), host_version)
+    def start_match(self, seed: int, level_id: int, players: list[int], host_version: str,
+                    mode: str = "duel", ranked: bool = True, teams: tuple[int, ...] | None = None) -> int:
+        """판을 만들고 match_id를 돌려준다. players의 순서가 slot(탱크 id)이다.
+
+        mode는 'duel', 'ffa', 'team'. ranked가 False(커스텀 방)면 MMR과 경험치를 바꾸지 않는다 (S-033).
+        teams는 slot별 팀 번호 (없으면 개인전: slot = 팀).
+        """
+        return self._call(_start_match, seed, level_id, list(players), host_version, mode, ranked,
+                          tuple(teams) if teams else None)
 
     def record_shot(self, match_id: int, turn_no: int, player_id: int, spec: ShotSpec,
                     result: ShotRecord) -> None:
         """발사 한 번을 기록한다. 큐에 넣고 바로 돌아온다."""
         self._submit(_record_shot, match_id, turn_no, player_id, spec, result, wait=False)
 
-    def end_match(self, match_id: int, winner_id: int | None, reason: str, final_hp: dict[int, int]) -> None:
+    def end_match(self, match_id: int, winner_id: int | None, reason: str, final_hp: dict[int, int],
+                  places: dict[int, int] | None = None, leavers: tuple[int, ...] | None = None) -> None:
         """판을 끝내고 승패와 레벨 진행을 갱신한다. 큐에 넣고 바로 돌아온다.
 
         final_hp의 키는 player_id다. winner_id가 None이면 무승부로 보고 승패를 세지 않는다.
         참가자 모두에게 경험치를 주고(core/progression.match_xp), 오른 레벨을 연다 (S-026).
         얻은 경험치는 바로 뒤에 match_rewards(match_id)로 읽는다 (큐 순서대로 처리되므로 반드시 보인다).
+
+        places: player_id별 순위 (1이 가장 좋음, S-032). 주면 승패를 순위로 정하고(1등이 승, 모두 같으면 무승부)
+        ranked 판이면 MMR을 TrueSkill로 갱신한다 (S-033). 없으면 예전처럼 winner_id로만 정한다.
+        leavers: 연결이 끊겨 나간 player_id. None이면 예전 규칙 (끊김으로 끝난 판의 진 사람 모두를 나간 사람으로).
         """
         if reason not in END_REASONS:
             raise ValueError(f"end_reason은 {sorted(END_REASONS)} 중 하나여야 합니다: {reason!r}")
-        self._submit(_end_match, match_id, winner_id, reason, dict(final_hp), wait=False)
+        self._submit(_end_match, match_id, winner_id, reason, dict(final_hp),
+                     dict(places) if places else None, tuple(leavers) if leavers is not None else None, wait=False)
+
+    def player_rating(self, player_id: int) -> tuple[float, float]:
+        """(mu, sigma). 쉬는 기간만큼 sigma를 키운 값이다 (rating.inflate, DB에는 판이 끝날 때만 쓴다)."""
+        return self._call(_player_rating, player_id)
+
+    def match_ratings(self, match_id: int) -> list[tuple[int, float | None, float | None, float | None, int | None]]:
+        """끝난 판의 참가자별 (player_id, mu_before, mu_after, sigma_after, place). slot 순.
+
+        MMR을 바꾸지 않은 판(커스텀, 예전 판)은 mu 값이 None이다.
+        """
+        return self._call(_match_ratings, match_id)
 
     def progress(self, player_id: int) -> list[tuple[int, int, int]]:
         """(level, wins, losses) 목록, 레벨 순. 해금된 레벨만 나온다."""
@@ -553,17 +576,20 @@ def _verify_token(conn: sqlite3.Connection, nickname: str, token: str) -> int | 
 
 
 def _start_match(conn: sqlite3.Connection, seed: int, level_id: int, players: list[int],
-                 host_version: str) -> int:
+                 host_version: str, mode: str = "duel", ranked: bool = True,
+                 teams: tuple[int, ...] | None = None) -> int:
     if len(players) < 2 or len(set(players)) != len(players):
         raise ValueError("판에는 서로 다른 플레이어가 2명 이상 있어야 합니다")
+    if teams is not None and len(teams) != len(players):
+        raise ValueError("teams는 플레이어마다 하나씩이어야 합니다")
     with _Tx(conn):
         mid = conn.execute(
-            "INSERT INTO matches (seed, level_id, host_version, started_at) VALUES (?, ?, ?, ?)",
-            (seed, level_id, host_version, _now()),
+            "INSERT INTO matches (seed, level_id, host_version, started_at, mode, ranked) VALUES (?, ?, ?, ?, ?, ?)",
+            (seed, level_id, host_version, _now(), mode, int(bool(ranked))),
         ).lastrowid
         conn.executemany(
-            "INSERT INTO match_players (match_id, player_id, slot) VALUES (?, ?, ?)",
-            [(mid, pid, slot) for slot, pid in enumerate(players)],
+            "INSERT INTO match_players (match_id, player_id, slot, team) VALUES (?, ?, ?, ?)",
+            [(mid, pid, slot, teams[slot] if teams else slot) for slot, pid in enumerate(players)],
         )
         return mid
 
@@ -590,13 +616,30 @@ def _record_shot(conn: sqlite3.Connection, match_id: int, turn_no: int, player_i
     )
 
 
+def _outcome(pid: int, winner_id: int | None, places: dict[int, int] | None) -> bool | None:
+    """한 사람의 승패. True 승, False 패, None 무승부.
+
+    순위가 있으면: 모두 같은 순위면 무승부, 아니면 1등이 승 (팀전은 이긴 팀 모두가 1등).
+    없으면 예전처럼 winner_id로 정한다.
+    """
+    if places:
+        if len(set(places.values())) == 1:
+            return None
+        return places.get(pid) == 1
+    if winner_id is None:
+        return None
+    return pid == winner_id
+
+
 def _end_match(conn: sqlite3.Connection, match_id: int, winner_id: int | None, reason: str,
-               final_hp: dict[int, int]) -> None:
+               final_hp: dict[int, int], places: dict[int, int] | None = None,
+               leavers: tuple[int, ...] | None = None) -> None:
     with _Tx(conn):
-        row = conn.execute("SELECT level_id, ended_at FROM matches WHERE id = ?", (match_id,)).fetchone()
+        row = conn.execute("SELECT level_id, ended_at, mode, ranked FROM matches WHERE id = ?",
+                           (match_id,)).fetchone()
         if row is None:
             raise ValueError(f"없는 판입니다: {match_id}")
-        level_id, ended_at = row
+        level_id, ended_at, mode, ranked = row
         if ended_at is not None:
             raise ValueError(f"이미 끝난 판입니다: {match_id}")  # 승패를 두 번 세지 않는다
         pids = [r[0] for r in conn.execute("SELECT player_id FROM match_players WHERE match_id = ?", (match_id,))]
@@ -611,9 +654,14 @@ def _end_match(conn: sqlite3.Connection, match_id: int, winner_id: int | None, r
             conn.execute(
                 "UPDATE match_players SET final_hp = ? WHERE match_id = ? AND player_id = ?", (hp, match_id, pid)
             )
-        if winner_id is not None:   # 무승부는 승패를 세지 않는다 (경험치는 준다)
+        if places:
+            for pid, place in places.items():
+                conn.execute("UPDATE match_players SET place = ? WHERE match_id = ? AND player_id = ?",
+                             (place, match_id, pid))
+        decided = _outcome(pids[0], winner_id, places) is not None if pids else False
+        if decided:   # 무승부는 승패를 세지 않는다 (경험치는 준다)
             for pid in pids:
-                won = pid == winner_id
+                won = bool(_outcome(pid, winner_id, places))
                 # 이 레벨 줄이 없으면(고정 레벨 호스트에서 아직 안 열린 레벨로 들어온 경우) 만들고 승패를 더한다
                 conn.execute(
                     """INSERT INTO level_progress (player_id, level_id, wins, losses, unlocked_at)
@@ -626,10 +674,22 @@ def _end_match(conn: sqlite3.Connection, match_id: int, winner_id: int | None, r
         # 경험치: 판 시작 때 레벨로 보너스를 계산하고, 오른 만큼 레벨을 연다 (S-026)
         xps = {pid: conn.execute("SELECT xp FROM players WHERE id = ?", (pid,)).fetchone()[0] for pid in pids}
         before = {pid: progression.level_for_xp(xp) for pid, xp in xps.items()}
+        if leavers is None:
+            # 예전 규칙: 끊김으로 끝난 판에서는 진 사람이 나간 사람
+            leaver_set = {p for p in pids if reason == "disconnect" and _outcome(p, winner_id, places) is not True}
+        else:
+            leaver_set = set(leavers)
         for pid in pids:
-            won = None if winner_id is None else pid == winner_id
+            won = _outcome(pid, winner_id, places)
             others = [before[o] for o in pids if o != pid]
-            gain = progression.match_xp(won, reason, before[pid], others)
+            if not ranked:
+                gain = 0          # 커스텀 방은 경험치 없음 (S-033)
+            elif pid in leaver_set:
+                gain = progression.match_xp(False, "disconnect", before[pid], others)
+            else:
+                # 남은 사람: 끊김으로 끝난 판의 승자는 끊김 승리 경험치, 나머지는 평소처럼
+                r = "disconnect" if reason == "disconnect" and won else ("hp" if reason == "disconnect" else reason)
+                gain = progression.match_xp(won, r, before[pid], others)
             new_xp = xps[pid] + gain
             conn.execute("UPDATE players SET xp = ? WHERE id = ?", (new_xp, pid))
             conn.execute(
@@ -637,6 +697,57 @@ def _end_match(conn: sqlite3.Connection, match_id: int, winner_id: int | None, r
                 (gain, before[pid], match_id, pid),
             )
             _unlock_up_to(conn, pid, progression.level_for_xp(new_xp), now)
+
+        # MMR (S-033): 순위가 있는 ranked 판만. 팀(개인전은 slot)별로 묶어 TrueSkill로 갱신한다
+        if ranked and places and len(set(places.values())) >= 1 and set(places) == set(pids):
+            _update_ratings(conn, match_id, mode, pids, places, now)
+
+
+def _update_ratings(conn: sqlite3.Connection, match_id: int, mode: str, pids: list[int],
+                    places: dict[int, int], now: str) -> None:
+    """판 참가자의 mu, sigma를 TrueSkill로 갱신하고 match_players에 전후 값을 남긴다."""
+    team_of = dict(conn.execute("SELECT player_id, COALESCE(team, slot) FROM match_players WHERE match_id = ?",
+                                (match_id,)).fetchall())
+    teams: dict[int, list[int]] = {}
+    for pid in pids:
+        teams.setdefault(team_of[pid], []).append(pid)
+    order = sorted(teams)
+    ratings = {pid: rating.Rating(*_player_rating(conn, pid)) for pid in pids}
+    team_ratings = [[ratings[p] for p in teams[t]] for t in order]
+    # 팀 순위 = 팀원 중 가장 좋은 순위 (팀원은 원래 같은 순위)
+    ranks = [min(places[p] for p in teams[t]) for t in order]
+    beta = rating.MODE_BETA.get(mode, rating.BETA)
+    new = rating.rate(team_ratings, ranks, beta=beta)
+    for t, team_new in zip(order, new):
+        for pid, r in zip(teams[t], team_new):
+            conn.execute("UPDATE players SET mu = ?, sigma = ?, rated_at = ? WHERE id = ?", (r.mu, r.sigma, now, pid))
+            conn.execute(
+                "UPDATE match_players SET mu_before = ?, mu_after = ?, sigma_after = ? "
+                "WHERE match_id = ? AND player_id = ?", (ratings[pid].mu, r.mu, r.sigma, match_id, pid))
+
+
+def _player_rating(conn: sqlite3.Connection, player_id: int) -> tuple[float, float]:
+    """(mu, sigma), 마지막 갱신 뒤 지난 날수만큼 sigma를 키운 값."""
+    row = conn.execute("SELECT mu, sigma, rated_at FROM players WHERE id = ?", (player_id,)).fetchone()
+    if row is None:
+        raise ValueError(f"없는 플레이어입니다: {player_id}")
+    mu, sigma, rated_at = row
+    r = rating.Rating(float(mu), float(sigma))
+    if rated_at:
+        try:
+            then = datetime.strptime(rated_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+            days = (datetime.now(timezone.utc) - then).total_seconds() / 86400.0
+            r = rating.inflate(r, days)
+        except ValueError:
+            pass
+    return r.mu, r.sigma
+
+
+def _match_ratings(conn: sqlite3.Connection, match_id: int) -> list[tuple]:
+    rows = conn.execute(
+        "SELECT player_id, mu_before, mu_after, sigma_after, place FROM match_players WHERE match_id = ? ORDER BY slot",
+        (match_id,))
+    return [tuple(r) for r in rows]
 
 
 def _unlock_up_to(conn: sqlite3.Connection, player_id: int, level: int, now: str) -> None:
@@ -667,6 +778,13 @@ def _match_rewards(conn: sqlite3.Connection, match_id: int) -> list[tuple[int, i
 
 HISTORY_MAX = 30   # 한 번에 돌려주는 최대 판 수 (메시지 한 줄 16 KB 안에 들어가게)
 
+# 판 결과 (S-032): 순위(place)가 있으면 순위로, 없으면(예전 판) winner_id로. ?1은 player_id.
+# 모두 같은 순위면 무승부, 1등이면 승 (팀전은 이긴 팀 모두 1등).
+_RESULT_SQL = """CASE WHEN mp.place IS NOT NULL THEN (CASE
+        WHEN (SELECT MIN(x.place) = MAX(x.place) FROM match_players x WHERE x.match_id = m.id) THEN 'draw'
+        WHEN mp.place = 1 THEN 'win' ELSE 'loss' END)
+    WHEN m.winner_id IS NULL THEN 'draw' WHEN m.winner_id = ?1 THEN 'win' ELSE 'loss' END"""
+
 
 def _history(conn: sqlite3.Connection, nickname: str, limit: int) -> History:
     limit = max(1, min(HISTORY_MAX, int(limit)))
@@ -675,13 +793,13 @@ def _history(conn: sqlite3.Connection, nickname: str, limit: int) -> History:
     if row is None:
         return History(nickname, False, 1, 0, 0, 0, 0, 0, 0, "", (), ())
     pid, xp, created, intro, color, has_account = row
+    mu, sigma = _player_rating(conn, pid)
     # 끝난 판의 승, 패, 무승부
     wins, losses, draws = conn.execute(
-        """SELECT COALESCE(SUM(m.winner_id = ?1), 0),
-                  COALESCE(SUM(m.winner_id IS NOT NULL AND m.winner_id != ?1), 0),
-                  COALESCE(SUM(m.winner_id IS NULL), 0)
-           FROM matches m JOIN match_players mp ON mp.match_id = m.id
-           WHERE mp.player_id = ?1 AND m.ended_at IS NOT NULL""",
+        f"""SELECT COALESCE(SUM(r = 'win'), 0), COALESCE(SUM(r = 'loss'), 0), COALESCE(SUM(r = 'draw'), 0)
+           FROM (SELECT {_RESULT_SQL} AS r
+                 FROM matches m JOIN match_players mp ON mp.match_id = m.id
+                 WHERE mp.player_id = ?1 AND m.ended_at IS NOT NULL)""",
         (pid,),
     ).fetchone()
     # 승인된 발사와 그중 다른 탱크에 맞은 발사
@@ -691,7 +809,7 @@ def _history(conn: sqlite3.Connection, nickname: str, limit: int) -> History:
         (pid,),
     ).fetchone()
     rows = conn.execute(
-        """SELECT m.id, m.ended_at, m.level_id, m.winner_id, m.end_reason, COALESCE(mp.xp_gain, 0),
+        f"""SELECT m.id, m.ended_at, m.level_id, {_RESULT_SQL}, m.end_reason, COALESCE(mp.xp_gain, 0),
                   (SELECT GROUP_CONCAT(nickname, char(31)) FROM (
                        SELECT p.nickname FROM match_players o JOIN players p ON p.id = o.player_id
                        WHERE o.match_id = m.id AND o.player_id != ?1 ORDER BY o.slot)),
@@ -699,20 +817,23 @@ def _history(conn: sqlite3.Connection, nickname: str, limit: int) -> History:
                   (SELECT COUNT(*) FROM shots s WHERE s.match_id = m.id AND s.player_id = ?1 AND s.accepted = 1
                        AND s.hit_player_id IS NOT NULL AND s.hit_player_id != ?1),
                   (SELECT COALESCE(SUM(s.damage_total), 0) FROM shots s
-                       WHERE s.match_id = m.id AND s.player_id = ?1 AND s.accepted = 1)
+                       WHERE s.match_id = m.id AND s.player_id = ?1 AND s.accepted = 1),
+                  m.mode, m.ranked, mp.mu_before, mp.mu_after, mp.place
            FROM matches m JOIN match_players mp ON mp.match_id = m.id
            WHERE mp.player_id = ?1 AND m.ended_at IS NOT NULL
            ORDER BY m.ended_at DESC, m.id DESC LIMIT ?2""",
         (pid, limit),
     ).fetchall()
     matches = []
-    for mid, ended, level_id, winner, reason, gain, opps, n_shots, n_hits, dmg in rows:
-        result = "draw" if winner is None else ("win" if winner == pid else "loss")
+    for (mid, ended, level_id, result, reason, gain, opps, n_shots, n_hits, dmg,
+         mode, ranked, mu_b, mu_a, place) in rows:
+        delta = round(mu_a - mu_b) if mu_a is not None and mu_b is not None else 0
         matches.append(MatchRecord(mid, ended, level_id, result, reason or "hp",
-                                   tuple(opps.split(chr(31))) if opps else (), gain, n_shots, n_hits, dmg))
+                                   tuple(opps.split(chr(31))) if opps else (), gain, n_shots, n_hits, dmg,
+                                   mode or "duel", bool(ranked), delta, int(place or 0)))
     return History(nickname, True, progression.level_for_xp(xp), xp, wins, losses, draws, shots, hits,
                    created, _top_funcs(conn, pid, 5), tuple(matches), intro or "", int(color or 0),
-                   bool(has_account))
+                   bool(has_account), round(mu), round(sigma))
 
 
 def _new_session(conn: sqlite3.Connection, pid: int) -> str:

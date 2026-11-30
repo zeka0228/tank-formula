@@ -406,15 +406,17 @@ class FakeStore:
         self.calls.append(("progress", player_id))
         return [(1, 2, 3)]
 
-    def start_match(self, seed, level_id, players, host_version):
+    def start_match(self, seed, level_id, players, host_version, mode="duel", ranked=True, teams=None):
         self.calls.append(("start_match", seed, level_id, tuple(players)))
+        self.mode = (mode, ranked, teams)
         return 7
 
     def record_shot(self, match_id, turn_no, player_id, spec, record):
         self.calls.append(("record_shot", match_id, turn_no, player_id, spec, record))
 
-    def end_match(self, match_id, winner_id, reason, final_hp):
+    def end_match(self, match_id, winner_id, reason, final_hp, places=None, leavers=None):
         self.calls.append(("end_match", match_id, winner_id, reason, dict(final_hp)))
+        self.places, self.leavers = places, leavers
 
     def stats(self, player_id):
         self.calls.append(("stats", player_id))
