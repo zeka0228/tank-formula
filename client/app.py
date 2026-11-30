@@ -29,7 +29,7 @@ from core.terrain import Terrain
 from core.types import LevelSpec, ShotSpec, TankState, Vec3
 from session import Session
 
-from client import effects, scene
+from client import audio, effects, scene
 
 DRIVE_HZ = 20.0            # drive 전송 주기 (06 · 입력 규칙)
 PREVIEW_INTERVAL = 0.1     # 탱크가 움직일 때 미리보기를 다시 계산하는 최소 간격 (초)
@@ -183,6 +183,9 @@ class GameClient(Entity):
         self.preview_line = scene.PathLine(scene.PREVIEW_COLOR)
         self.ghost_line = scene.PathLine(scene.GHOST_COLOR, spacing=1.0, thickness=3)
         self.banner = Banner(y=0.12)
+        # 소리: BGM은 창이 뜨면 바로 깔고, 효과음은 Event와 조작에 맞춰 낸다
+        self.audio = audio.AudioPlayer()
+        self.audio.start_bgm()
         self.fps_text = Text("", parent=camera.ui, position=(window.aspect_ratio / 2 - 0.3, -0.22), scale=0.6,
                              enabled=show_fps)
 
@@ -245,14 +248,20 @@ class GameClient(Entity):
                 self._ensure_world(state)
             self.shown_hp = {t.id: t.hp for t in ev.tanks}
             self.message = None
+            self.audio.play("start")
         elif isinstance(ev, Turn):
             self._turn_end = _time.monotonic() + ev.deadline
+            # 첫 턴은 시작 팡파르와 겹치므로 차례가 실제로 바뀔 때만 알림음을 낸다
+            if self._last_turn_player is not None and self._last_turn_player != ev.player:
+                self.audio.play("turn")
             self._switch_turn(ev.player)
         elif isinstance(ev, ShotRejected):
             first = ev.errors[0] if ev.errors else None
             self.panel.flash(f"발사 거부: {first.message}" if first else "발사가 거부되었습니다")
+            self.audio.play("error")
         elif isinstance(ev, ErrorMsg):
             self.panel.flash(ev.message)
+            self.audio.play("error")
         elif isinstance(ev, ShotFired):
             self._start_flight(ev, state)
         elif isinstance(ev, MatchOver):
@@ -285,6 +294,8 @@ class GameClient(Entity):
         if view is not None:
             view.recoil()
         self.cam.shake(0.25, 0.25)
+        self.audio.play("fire")
+        self.audio.set_loop("shell_fly", True)
         self.preview_line.clear()
         self.panel.blur()
 
@@ -293,6 +304,8 @@ class GameClient(Entity):
         ev = self.flight_event
         assert ev is not None and self.flight is not None
         exploding = ev.impact.kind in ("tank", "terrain", "timeout", "broken")
+        self.audio.set_loop("shell_fly", False)
+        self.audio.play_impact(ev.impact.kind)
         if exploding:
             big = ev.impact.kind == "tank"
             effects.Explosion(ev.impact.pos, big=big)
@@ -323,6 +336,7 @@ class GameClient(Entity):
 
     def _finish_match(self, ev: MatchOver, state: GameState | None) -> None:
         """판 종료 안내."""
+        self.audio.play("win")
         if ev.winner is None:
             self.message = "무승부"
         elif state is not None:
@@ -343,6 +357,7 @@ class GameClient(Entity):
     def toggle_preview(self) -> None:
         """P: 미리보기 켜고 끄기."""
         self.preview_on = not self.preview_on
+        self.audio.play("click")
         self._preview_dirty = True
 
     def _formula_changed(self) -> None:
@@ -359,6 +374,8 @@ class GameClient(Entity):
                 self.session.send(Ready(pid))
         elif key == "p" and not typing:
             self.toggle_preview()
+        elif key == "m" and not typing:
+            self.panel.flash("소리를 껐습니다" if self.audio.toggle_mute() else "소리를 켰습니다")
         elif key == "enter" and not typing:
             self.panel._submit()
         elif key == "tab" and not typing:
@@ -451,6 +468,10 @@ class GameClient(Entity):
         me = state.tank(self.control_id(state))
         if state.phase == "aim":
             self._drive(state)
+        # 엔진 소리: 내 차례에 연료가 남아 있고 이동 키를 누르고 있는 동안만
+        driving = (self.is_my_turn(state) and self.flight is None and not self.panel.any_active()
+                   and me.fuel > 0 and any(held_keys[k] for k in "wasd"))
+        self.audio.set_loop("engine", driving)
 
         # 미리보기와 포신 방향 (식이 바뀌었거나 탱크가 움직였을 때만, 최대 10 Hz)
         self._preview_clock += time.dt

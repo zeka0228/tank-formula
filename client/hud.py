@@ -21,6 +21,7 @@ CONTROLS_HINT = [
     ("휠", "카메라 거리"),
     ("Tab", "입력칸 이동"),
     ("P", "미리보기"),
+    ("M", "소리 켜기·끄기"),
 ]
 
 
@@ -200,7 +201,7 @@ class FuelPanel(Entity):
         PX = theme.PX
         x0 = ui_left() + 16 * PX
         y0 = 0.5 - 90 * PX
-        w, h = 250 * PX, 250 * PX
+        w, h = 250 * PX, 273 * PX
         theme.panel(self, (x0, y0), (w, h))
         Text("연료", parent=self, position=(x0 + 16 * PX, y0 - 16 * PX, -0.01), origin=(-0.5, 0.5), scale=0.7,
              color=theme.TEXT)
