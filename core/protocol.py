@@ -24,6 +24,7 @@ import typing
 from dataclasses import MISSING, dataclass, fields, is_dataclass
 from typing import Any, ClassVar, Literal, Union
 
+from core.armor import ArmorHit
 from core.types import FormulaError, Impact, ShotSpec, TankState, Vec3
 
 # 프로토콜 버전. 봉투의 v가 이것과 다르면 호스트가 error {code: "version"}을 보내고 끊는다.
@@ -305,6 +306,8 @@ class Turn:
     player: int                  # 차례인 탱크 id
     turn_no: int
     deadline: float              # 남은 초 (호스트 시각 기준)
+    # 이번 턴 차례인 탱크에 붙은 부위 파손 효과 (14 도탄과 부위 파손). "tracks", "barrel", "turret"
+    effects: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -327,6 +330,8 @@ class ShotFired:
     cost: int
     impact: Impact
     damages: tuple[Damage, ...]
+    # 장갑 판정 결과 (14). 레벨 3 미만이거나 탱크가 아닌 착탄이면 None. 예전 호스트와 맞게 기본값 None
+    armor: ArmorHit | None = None
 
 
 @dataclass(frozen=True)

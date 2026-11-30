@@ -500,13 +500,15 @@ class Host:
             if isinstance(ev, Turn):
                 who = room.slots[ev.player] if 0 <= ev.player < len(room.slots) else None
                 self._log("turn", slot=who, room=room, turn_no=ev.turn_no, tank=ev.player,
-                          seconds=round(ev.deadline, 1))
+                          seconds=round(ev.deadline, 1), effects=list(ev.effects))
             elif isinstance(ev, ShotFired):
                 shooter = room.slots[ev.shooter] if 0 <= ev.shooter < len(room.slots) else None
                 self._log("shot_fired", slot=shooter, room=room, turn_no=st.turn_no if st else None,
                           shot=ev.shot, cost=ev.cost, yaw=ev.yaw, impact=ev.impact,
                           damages=[{"tank": d.id, "nickname": room.slots[d.id].name if d.id < len(room.slots) else None,
-                                    "amount": d.amount, "hp": d.hp} for d in ev.damages])
+                                    "amount": d.amount, "hp": d.hp} for d in ev.damages],
+                          armor=ev.armor)
+                self._log_armor(room, shooter, ev, st.turn_no if st else None)
             elif isinstance(ev, ShotRejected):
                 self._log("shot_rejected", slot=sender, room=room, level="warn",
                           errors=[{"component": e.component, "code": e.code, "message": e.message}
@@ -521,6 +523,24 @@ class Host:
                           detail=ev, final_hp={s.name: st.tanks[s.id].hp for s in room.slots} if st else None)
             elif isinstance(ev, ErrorMsg):
                 self._log("game_error", slot=sender, room=room, level="warn", code=ev.code, message=ev.message)
+
+    def _log_armor(self, room: "Room", shooter: "Slot | None", ev: ShotFired, turn_no: int | None) -> None:
+        """장갑 판정 기록 (14 도탄과 부위 파손): ricochet, critical_hit, module_damage를 따로 남겨 걸러 보기 쉽게."""
+        hit = ev.armor
+        if hit is None or ev.impact.tank_id is None:
+            return
+        tid = ev.impact.tank_id
+        target = room.slots[tid].name if 0 <= tid < len(room.slots) else None
+        common = dict(slot=shooter, room=room, turn_no=turn_no, target=tid, target_nickname=target,
+                      part=hit.part, face=hit.face, angle=hit.angle)
+        amount = next((d.amount for d in ev.damages if d.id == tid), 0)
+        if hit.ricochet:
+            self._log("ricochet", **common)
+            return
+        if hit.crit:
+            self._log("critical_hit", multiplier=hit.multiplier, amount=amount, **common)
+        if hit.module and amount > 0:
+            self._log("module_damage", module=hit.module, amount=amount, **common)
 
     # 접속 처리 -----------------------------------------------------------------
     async def _on_connect(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
