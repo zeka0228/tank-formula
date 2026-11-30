@@ -19,7 +19,7 @@ import math
 import time as _time
 from typing import Sequence
 
-from core import armor, formula, items, levels, trajectory
+from core import armor, curve, formula, items, levels, trajectory
 from core.protocol import (
     Drive, ErrorMsg, Fire, FlightDone, ItemsUpdate, MatchOver, MatchStart, ModuleState, PlayerLeft, QueueStatus,
     Ready, Repair, Reward, ShotFired, ShotRejected, TankStateUpdate, Turn, Turret,
@@ -37,6 +37,7 @@ DRIVE_HZ = 20.0            # drive 전송 주기 (06 · 입력 규칙)
 PREVIEW_INTERVAL = 0.1     # 탱크가 움직일 때 미리보기를 다시 계산하는 최소 간격 (초)
 TURRET_SPEED = 60.0        # 방향키 좌우: 포탑 회전 속도 (도/초, S-041)
 ELEV_SPEED = 25.0          # 방향키 위아래: 포신 높낮이 속도 (도/초)
+CURVE_COLOR = (0.66, 0.52, 1.0)    # 곡선 보너스 글자: 연보라 (도탄 하늘색, 치명타 분홍, 파손 주황과 구별, 16)
 
 
 # ---------------------------------------------------------------------------
@@ -662,7 +663,12 @@ class GameClient(Entity):
             hit_name = state.tanks[ev.impact.tank_id].name
         if ev.armor is not None:
             self._show_armor(ev, state)
-            self.panel.flash(armor.hit_message(ev.armor, hit_name))
+            text = armor.hit_message(ev.armor, hit_name)
+            # 곡선 보너스 (16): 안내 줄은 좁아서 합계 한 마디만 붙이고 ("곡선 +30%"), 착탄점 위에도 크게 띄운다
+            pop = curve.popup_text(ev.curve)
+            self.panel.flash(f"{text} · {pop}" if pop else text)
+            if pop:
+                effects.TextPopup(ev.impact.pos, pop, CURVE_COLOR, size=30, height=2.2, life=2.0)
         else:
             self.panel.flash(impact_message(ev.impact.kind, hit_name))
         self.cam.hold(ev.impact.pos)

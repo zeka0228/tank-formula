@@ -559,6 +559,10 @@ class Host:
             self._log("critical_hit", multiplier=hit.multiplier, amount=amount, **common)
         if hit.module and amount > 0:
             self._log("module_damage", module=hit.module, amount=amount, **common)
+        if ev.curve is not None and ev.curve.total > 0:
+            # 곡선 보너스 (16): 꺾임, 옆 폭, 엄폐 여부를 남겨 수치 조정에 쓴다
+            self._log("curve_bonus", bend=ev.curve.bend, width=ev.curve.width, hidden=ev.curve.hidden,
+                      bonus=ev.curve.total, amount=amount, **common)
 
     # 접속 처리 -----------------------------------------------------------------
     async def _on_connect(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:

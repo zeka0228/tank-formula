@@ -25,6 +25,7 @@ from dataclasses import MISSING, dataclass, fields, is_dataclass
 from typing import Any, ClassVar, Literal, Union
 
 from core.armor import ArmorHit
+from core.curve import CurveBonus
 from core.items import ItemDrop, ItemPickup
 from core.types import FormulaError, Impact, ShotSpec, TankState, Vec3
 
@@ -354,6 +355,8 @@ class ShotFired:
     # 장갑 판정 결과 (14). 레벨 3 미만이거나 탱크가 아닌 착탄이면 None. 예전 호스트와 맞게 기본값 None
     armor: ArmorHit | None = None
     elev: float = 0.0            # 포신 높낮이 (도, S-041)
+    # 곡선 보너스 (16). 장갑을 관통한 직격에만 붙고, 아니면 None. 예전 호스트와 맞게 기본값 None
+    curve: CurveBonus | None = None
 
 
 @dataclass(frozen=True)
