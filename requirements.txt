@@ -1,4 +1,4 @@
-# 클라이언트 + 개발용
+# Client + development (ASCII only: pip reads this file with the system encoding, cp949 on Korean Windows)
 ursina
 sympy
 pytest

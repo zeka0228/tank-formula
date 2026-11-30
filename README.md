@@ -13,6 +13,8 @@ pip install -r requirements.txt
 
 호스트 서버(EC2)는 화면이 없으므로 `pip install -r requirements-host.txt`만 하면 된다.
 
+pip은 requirements 파일을 시스템 기본 인코딩(한국어 Windows는 cp949)으로 읽기 때문에 이 파일들은 ASCII만 쓴다 (B-006). 다른 파일 때문에 설치 중 `UnicodeDecodeError`가 나면 `$env:PYTHONUTF8=1`을 먼저 실행한 뒤 다시 설치한다.
+
 ## 실행
 
 ```powershell
