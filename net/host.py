@@ -216,7 +216,7 @@ class Slot:
     queued_at: float = 0.0                # 대기열에 들어온 시각 (monotonic)
     room: "Room | None" = None            # 들어간 방. 대기 중이면 None
     last_queue_info: tuple | None = None  # 마지막으로 보낸 queue 안내 (같은 내용을 반복해 보내지 않게)
-    mode: str = "duel"                    # 기다리는 모드 'duel', 'ffa', 'team' (S-033)
+    mode: str = "duel"                    # 기다리는 모드 'duel', 'ffa', 'team' (S-034)
     mu: float = rating.MU0                # MMR (TrueSkill mu, DB 없으면 기본값)
     sigma: float = rating.SIGMA0          # MMR 불확실도
     lobby: "Lobby | None" = None          # 들어간 커스텀 방 (판이 시작되기 전)
@@ -245,7 +245,7 @@ class Room:
 
 
 class Lobby:
-    """커스텀 방의 대기실 (S-033). 코드를 아는 사람만 들어오고, 정원이 차면 판(Room)이 된다.
+    """커스텀 방의 대기실 (S-034). 코드를 아는 사람만 들어오고, 정원이 차면 판(Room)이 된다.
 
     slots의 순서가 들어온 순서이자 판의 자리 순서다. 팀전이면 1, 3번째가 A팀, 2, 4번째가 B팀.
     """
@@ -290,7 +290,7 @@ class Host:
                  keep: bool = False, clock: Callable[[], float] = time.monotonic, dev_key: str | None = None):
         if players < 2:
             raise ValueError("플레이어는 2명 이상이어야 합니다")
-        # 예전 --players 값을 기본 모드로 바꾼다: 2명은 1대1, 4명은 4인 개인전 (S-033)
+        # 예전 --players 값을 기본 모드로 바꾼다: 2명은 1대1, 4명은 4인 개인전 (S-034)
         default_mode = {2: "duel", 4: "ffa"}.get(players)
         if default_mode is None:
             raise ValueError("판 인원은 2명(1대1) 또는 4명(4인 개인전)만 됩니다")
@@ -563,7 +563,7 @@ class Host:
         if self._db("session_status", name, hello.session) == "bad":
             conn.send(ErrorMsg("login_required", "가입한 닉네임입니다. 로그인한 뒤 접속해 주세요"))
             return False
-        # 커스텀 방: 만들거나 코드로 들어간다 (S-033)
+        # 커스텀 방: 만들거나 코드로 들어간다 (S-034)
         lobby: Lobby | None = None
         if room_code == "NEW":
             if len(self.lobbies) >= MAX_LOBBIES:
@@ -757,7 +757,7 @@ class Host:
         return matchmaking.Ticket(key, s.mu, s.sigma, s.level, now - s.queued_at)
 
     def _try_match(self, force: bool = False) -> None:
-        """모드별 대기열을 매칭 알고리즘(core/matchmaking.plan)으로 묶어 방을 만든다 (S-033).
+        """모드별 대기열을 매칭 알고리즘(core/matchmaking.plan)으로 묶어 방을 만든다 (S-034).
 
         대기열이 바뀌었을 때(_match_dirty)나 MATCH_INTERVAL초마다만 돌린다 (기다리는 동안 허용 폭이 넓어짐).
         고정 레벨 호스트(--level)는 시험용이라 예전처럼 먼저 온 순서로 묶는다 (팀은 품질로 나눔).
@@ -1030,7 +1030,7 @@ class Host:
                        places: tuple[int, ...] = ()) -> None:
         """판 종료: DB에 남기고 경험치와 MMR을 알린 뒤, 잠깐 뒤 연결을 닫는다.
 
-        places(탱크별 순위)는 DB에서 승패와 MMR 갱신에 쓴다 (S-033). 나간 사람은 leavers로 따로 넘긴다.
+        places(탱크별 순위)는 DB에서 승패와 MMR 갱신에 쓴다 (S-034). 나간 사람은 leavers로 따로 넘긴다.
         """
         st = room.state
         assert st is not None
@@ -1135,7 +1135,7 @@ class Host:
             self._send_queue_info()
 
     def _check_forfeit(self, room: Room, now: float) -> None:
-        """60초 넘게 돌아오지 않은 플레이어의 탱크를 격파 처리한다 (07 · 연결 끊김, S-033).
+        """60초 넘게 돌아오지 않은 플레이어의 탱크를 격파 처리한다 (07 · 연결 끊김, S-034).
 
         rules.forfeit가 그 탱크를 꼴찌 순위로 격파하고 player_left를 낸다. 살아 있는 팀이 하나 이하가 되면
         판이 끝나고(종료 이유 'disconnect'), 아니면 남은 사람끼리 계속한다 (4인, 2대2).

@@ -492,7 +492,7 @@ def _on_flight_done(state: GameState, cmd: FlightDone, now: float) -> tuple[Game
 
 
 def forfeit(state: GameState, ids: list[int] | set[int], now: float) -> tuple[GameState, list[Event]]:
-    """재접속 시간이 지나도 돌아오지 않은 탱크를 격파된 것으로 처리한다 (S-033).
+    """재접속 시간이 지나도 돌아오지 않은 탱크를 격파된 것으로 처리한다 (S-034).
 
     격파 턴은 -1로 남겨 같은 판에서 정상적으로 격파된 누구보다 낮은 순위가 되게 한다
     (TrueSkill 2처럼 나간 사람은 꼴찌). 살아 있는 팀이 하나 이하가 되면 판이 끝나고,

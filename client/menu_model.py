@@ -46,6 +46,10 @@ class ClientConfig:
     local_level: int = 1           # 로컬 대전에서 마지막으로 고른 레벨
     session: str = ""              # 로그인 세션 (S-030). 비밀번호가 아니라 호스트가 준 무작위 값. 빈 값이면 로그아웃 상태
     color: int = 0                 # 프로필 색 번호 사본 (theme.PROFILE_COLORS)
+    match_mode: str = "duel"       # 매칭 화면에서 마지막으로 고른 모드 'duel', 'ffa', 'team' (S-034)
+    mmr: int = 1500                # 마지막으로 호스트에게 받은 MMR (표시용 사본)
+    room_code: str = ""            # 마지막으로 입력한 커스텀 방 코드
+    friendly_fire: bool = True     # 커스텀 방을 만들 때 아군 피해
 
     @property
     def level(self) -> int:
@@ -89,6 +93,8 @@ class ClientConfig:
         self.sfx_volume = round(min(1.0, max(0.0, self.sfx_volume)), 2)
         self.local_level = min(MAX_LEVEL, max(MIN_LEVEL, self.local_level))
         self.color = self.color if 0 <= self.color < 6 else 0   # theme.PROFILE_COLORS 개수
+        self.match_mode = self.match_mode if self.match_mode in MODE_NAMES else "duel"
+        self.room_code = "".join(c for c in self.room_code.upper() if c.isalnum())[:8]
 
     def save(self, path: Path = CONFIG_PATH) -> bool:
         """파일에 쓴다. 실패하면 False (읽기 전용 폴더 등)."""
@@ -183,9 +189,17 @@ def unlocked_text(level: int) -> str:
     return " ".join(parts)
 
 
-def reward_lines(xp_gain: int, xp: int, level: int, prev_level: int, outcome: str) -> list[str]:
-    """판이 끝난 뒤 결과 창 문구. outcome은 '승리', '패배', '무승부' 등."""
+def reward_lines(xp_gain: int, xp: int, level: int, prev_level: int, outcome: str,
+                 mmr: int = 0, mmr_delta: int = 0, ranked: bool = True) -> list[str]:
+    """판이 끝난 뒤 결과 창 문구. outcome은 '승리', '패배', '무승부', '2등' 등.
+
+    mmr이 있으면 MMR 변화 줄을 더한다 (S-034). 커스텀 방(ranked False)은 바뀌지 않았다고 알린다.
+    """
+    if not ranked:
+        return [f"{outcome} · 커스텀 방", "커스텀 방은 MMR과 경험치가 바뀌지 않습니다"]
     lines = [f"+{xp_gain} XP ({outcome})"]
+    if mmr:
+        lines.append(f"MMR {mmr} ({mmr_delta:+d})")
     if level > prev_level:
         new = ", ".join(ENCYCLOPEDIA[lv - 1].short for lv in range(prev_level + 1, level + 1))
         lines.append(f"레벨 업! {level_title(prev_level)} → {level_title(level)}")
@@ -195,13 +209,59 @@ def reward_lines(xp_gain: int, xp: int, level: int, prev_level: int, outcome: st
     return lines
 
 
-def outcome_for(winner: int | None, my_id: int | None) -> str:
-    """내 입장에서 판 결과 이름."""
+def outcome_for(winner: int | None, my_id: int | None, places: tuple[int, ...] = (),
+                teams: tuple[int, ...] = ()) -> str:
+    """내 입장에서 판 결과 이름.
+
+    팀전은 내 팀의 승패, 3명 이상 개인전은 순위('1등 승리', '3등'), 1대1은 승리/패배 (S-032).
+    """
     if winner is None:
         return "무승부"
     if my_id is None:
         return "판 종료"
+    if teams:
+        return "승리" if teams[winner] == teams[my_id] else "패배"
+    if len(places) > 2 and my_id < len(places):
+        return "1등 승리" if places[my_id] == 1 else f"{places[my_id]}등"
     return "승리" if winner == my_id else "패배"
+
+
+# 모드 표시 이름 (core/matchmaking.MODES와 같은 키)
+MODE_NAMES = {"duel": "1대1", "ffa": "4인 개인전", "team": "2대2 팀전"}
+TEAM_NAMES = ("A팀", "B팀", "C팀", "D팀")
+
+
+def winner_title(winner: int | None, names: list[str], teams: tuple[int, ...] = ()) -> str:
+    """판 종료 제목. 팀전이면 'A팀 승리! (cat, dog)', 개인전이면 'cat 승리!'."""
+    if winner is None:
+        return "무승부"
+    if teams:
+        team = teams[winner]
+        mates = ", ".join(n for i, n in enumerate(names) if teams[i] == team)
+        return f"{TEAM_NAMES[team]} 승리! ({mates})"
+    return f"{names[winner]} 승리!"
+
+
+def mmr_text(mmr: int, sigma: int | None = None) -> str:
+    """MMR 표시. 불확실도가 크면(배치 중) 표시를 붙인다 (core/rating.PROVISIONAL_SIGMA)."""
+    from core import rating
+    tail = " (배치 중)" if sigma is not None and sigma > rating.PROVISIONAL_SIGMA else ""
+    return f"MMR {mmr}{tail}"
+
+
+def queue_line(q) -> str:
+    """매칭 대기 안내 한 줄. q는 protocol.QueueStatus."""
+    gap = "제한 없음" if q.mmr_gap < 0 else f"±{q.mmr_gap}"
+    return (f"{MODE_NAMES.get(q.mode, q.mode)} 대기 {q.waiting}명 · 내 MMR {q.mmr} · 허용 MMR 차 {gap}"
+            f" · 레벨 {q.level} (±{q.gap})")
+
+
+def room_line(info) -> str:
+    """커스텀 방 안내 한 줄. info는 protocol.RoomInfo."""
+    ff = "" if info.mode != "team" else (" · 아군 피해 켬" if info.friendly_fire else " · 아군 피해 끔")
+    who = ", ".join(info.members)
+    return (f"방 코드 {info.code} · {MODE_NAMES.get(info.mode, info.mode)}{ff} · "
+            f"{len(info.members)}/{info.capacity}명 (방장 {info.owner}): {who}")
 
 
 # ---------------------------------------------------------------------------
@@ -295,10 +355,19 @@ def match_row(m) -> MatchRow:
     opp = ", ".join(m.opponents) if m.opponents else "알 수 없음"
     level_name = get_level(m.level_id).name if MIN_LEVEL <= m.level_id <= MAX_LEVEL else "?"
     detail = f"Lv{m.level_id} {level_name} · 명중 {m.hits}/{m.shots} · 피해 {m.damage}"
+    mode = getattr(m, "mode", "duel")
+    if mode != "duel" or not getattr(m, "ranked", True):
+        # 1대1 공개 매칭이 아니면 모드, 순위, 커스텀 여부를 앞에 붙인다 (S-034)
+        place = f" {m.place}등" if getattr(m, "place", 0) and mode == "ffa" else ""
+        custom = " 커스텀" if not getattr(m, "ranked", True) else ""
+        detail = f"{MODE_NAMES.get(mode, mode)}{place}{custom} · " + detail
     reason = REASON_NAMES.get(m.reason, m.reason)
     when = local_time(m.ended_at) + (f" · {reason}" if reason else "")
     tone = m.result if m.result in RESULT_NAMES else "draw"
-    return MatchRow(RESULT_NAMES.get(m.result, m.result), tone, f"vs {opp}", detail, f"+{m.xp_gain} XP", when)
+    xp = f"+{m.xp_gain} XP"
+    if getattr(m, "mmr_delta", 0):
+        xp += f" · MMR {m.mmr_delta:+d}"
+    return MatchRow(RESULT_NAMES.get(m.result, m.result), tone, f"vs {opp}", detail, xp, when)
 
 
 def profile_stats(h) -> list[tuple[str, str]]:
@@ -309,7 +378,7 @@ def profile_stats(h) -> list[tuple[str, str]]:
         ("승률", win_rate(h.wins, h.losses, h.draws)),
         ("명중률", f"{percent(h.hits, h.shots)}"),
         ("발사", f"{h.shots}발 · 명중 {h.hits}"),
-        ("판 수", f"{total}판"),
+        ("MMR", mmr_text(getattr(h, "mmr", 1500), getattr(h, "mmr_sigma", None))[4:] + f" · {total}판"),
         ("누적 경험치", f"{h.xp} XP"),
     ]
 

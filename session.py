@@ -172,7 +172,7 @@ class RemoteSession(Session):
         self.port = port
         self.name = name
         self.auto_ready = auto_ready
-        # mode, room: 공개 매칭 모드와 커스텀 방 (S-033). 방 코드는 room_info.code로 알 수 있다
+        # mode, room: 공개 매칭 모드와 커스텀 방 (S-034). 방 코드는 room_info.code로 알 수 있다
         self.net = NetClient(host, port, name, version=version, token=token, session=session,
                              mode=mode, room=room, friendly_fire=friendly_fire)
         self.my_id: int | None = None
@@ -180,7 +180,7 @@ class RemoteSession(Session):
         self.stats = None                    # 마지막 Stats 메시지
         self.queue_status = None             # 매칭 대기 안내 (QueueStatus). 판이 시작되면 None
         self.reward = None                   # 판이 끝난 뒤 받은 경험치 (Reward)
-        self.room_info = None                # 커스텀 방 안내 (RoomInfo, S-033)
+        self.room_info = None                # 커스텀 방 안내 (RoomInfo, S-034)
         self.status = "connecting"           # connecting / connected / disconnected / failed
         self.snaps = 0                       # 보정 때 1 m 넘게 튄 횟수 (측정용)
         self.last_error: str | None = None   # 마지막으로 받은 오류 안내 (접속 실패 이유 표시용)
@@ -310,7 +310,7 @@ class RemoteSession(Session):
                 hp = tanks[self._auth_me.id].hp
                 self._auth_me = replace(self._auth_me, hp=hp)
         elif isinstance(msg, PlayerLeft):
-            # 나간 플레이어의 탱크는 격파된 것으로 (S-033)
+            # 나간 플레이어의 탱크는 격파된 것으로 (S-034)
             if 0 <= msg.id < len(st.tanks):
                 tanks = list(st.tanks)
                 tanks[msg.id] = replace(tanks[msg.id], hp=0)

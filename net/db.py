@@ -300,7 +300,7 @@ class Store:
                     mode: str = "duel", ranked: bool = True, teams: tuple[int, ...] | None = None) -> int:
         """판을 만들고 match_id를 돌려준다. players의 순서가 slot(탱크 id)이다.
 
-        mode는 'duel', 'ffa', 'team'. ranked가 False(커스텀 방)면 MMR과 경험치를 바꾸지 않는다 (S-033).
+        mode는 'duel', 'ffa', 'team'. ranked가 False(커스텀 방)면 MMR과 경험치를 바꾸지 않는다 (S-034).
         teams는 slot별 팀 번호 (없으면 개인전: slot = 팀).
         """
         return self._call(_start_match, seed, level_id, list(players), host_version, mode, ranked,
@@ -320,7 +320,7 @@ class Store:
         얻은 경험치는 바로 뒤에 match_rewards(match_id)로 읽는다 (큐 순서대로 처리되므로 반드시 보인다).
 
         places: player_id별 순위 (1이 가장 좋음, S-032). 주면 승패를 순위로 정하고(1등이 승, 모두 같으면 무승부)
-        ranked 판이면 MMR을 TrueSkill로 갱신한다 (S-033). 없으면 예전처럼 winner_id로만 정한다.
+        ranked 판이면 MMR을 TrueSkill로 갱신한다 (S-034). 없으면 예전처럼 winner_id로만 정한다.
         leavers: 연결이 끊겨 나간 player_id. None이면 예전 규칙 (끊김으로 끝난 판의 진 사람 모두를 나간 사람으로).
         """
         if reason not in END_REASONS:
@@ -686,7 +686,7 @@ def _end_match(conn: sqlite3.Connection, match_id: int, winner_id: int | None, r
             won = _outcome(pid, winner_id, places)
             others = [before[o] for o in pids if o != pid]
             if not ranked:
-                gain = 0          # 커스텀 방은 경험치 없음 (S-033)
+                gain = 0          # 커스텀 방은 경험치 없음 (S-034)
             elif pid in leaver_set:
                 gain = progression.match_xp(False, "disconnect", before[pid], others)
             else:
@@ -701,7 +701,7 @@ def _end_match(conn: sqlite3.Connection, match_id: int, winner_id: int | None, r
             )
             _unlock_up_to(conn, pid, progression.level_for_xp(new_xp), now)
 
-        # MMR (S-033): 순위가 있는 ranked 판만. 팀(개인전은 slot)별로 묶어 TrueSkill로 갱신한다
+        # MMR (S-034): 순위가 있는 ranked 판만. 팀(개인전은 slot)별로 묶어 TrueSkill로 갱신한다
         if ranked and places and len(set(places.values())) >= 1 and set(places) == set(pids):
             _update_ratings(conn, match_id, mode, pids, places, now)
 
