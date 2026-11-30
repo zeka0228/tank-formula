@@ -20,7 +20,7 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Literal
 
-from core import formula, levels, trajectory
+from core import armor, formula, levels, trajectory
 from core.protocol import (
     Aim,
     Command,
@@ -40,6 +40,7 @@ from core.protocol import (
     Turn,
 )
 from core.terrain import Terrain
+from core.armor import ArmorHit
 from core.types import TankState, Vec3
 
 # 수치 (05 · 수치, 모두 추측 값이라 C가 조정할 수 있다)
@@ -91,6 +92,9 @@ class GameState:
     friendly_fire: bool = True                 # False면 같은 팀(자기 포함)에는 피해가 없다
     out_turn: tuple[int, ...] = ()             # 탱크별 격파된 턴 번호, 살아 있으면 0 (순위 계산용)
     team_last: tuple[int, ...] = ()            # 팀별 마지막으로 쏜 탱크 id, 아직 없으면 -1 (팀전 턴 순서)
+    # 아래는 14 도탄과 부위 파손에서 추가
+    modules: tuple[tuple[str, ...], ...] = ()  # 탱크별 다음 자기 턴에 붙을 부위 파손 효과
+    effects: tuple[str, ...] = ()              # 지금 차례인 탱크에 붙은 효과 ("tracks", "barrel", "turret")
 
     def tank(self, tank_id: int) -> TankState:
         """id로 탱크를 찾는다. 탱크 id는 tanks 안의 위치와 같다."""
@@ -242,7 +246,7 @@ def new_match(seed: int, level_id: int, names: list[str], teams: tuple[int, ...]
     state = GameState(
         seed=seed, level_id=level_id, tanks=tanks, turn_player=0, turn_no=1, phase="lobby",
         ack_seqs=(0,) * len(tanks), teams=team_t, friendly_fire=bool(friendly_fire),
-        out_turn=(0,) * len(tanks), team_last=(-1,) * n_teams,
+        out_turn=(0,) * len(tanks), team_last=(-1,) * n_teams, modules=((),) * len(tanks),
     )
     return state, []
 
@@ -406,6 +410,9 @@ def _on_fire(state: GameState, cmd: Fire, now: float) -> tuple[GameState, list[E
         return state, rejected
 
     level = levels.get_level(state.level_id)
+    if "barrel" in state.effects:
+        # 포신 파손: 이번 턴 비용 한도가 줄어든다 (14 · 6절). 호스트가 검사하므로 우회할 수 없다
+        level = replace(level, cost_cap=armor.damaged_cost_cap(level.cost_cap))
     compiled = formula.compile_shot(cmd.shot, level)
     if isinstance(compiled, list):
         return state, [ShotRejected(tuple(compiled))]
@@ -417,8 +424,18 @@ def _on_fire(state: GameState, cmd: Fire, now: float) -> tuple[GameState, list[E
     )
     impact = result.impact
 
+    # 장갑 판정 (14): 레벨 3부터, 탱크에 맞았을 때만. 방향은 착탄 순간 수식의 접선
+    armor_hit: ArmorHit | None = None
+    if impact.kind == "tank" and impact.tank_id is not None and armor.enabled(state.level_id):
+        direction = trajectory.tangent_at(compiled, shooter.yaw, impact.t)
+        if direction is None and len(result.samples) >= 2:
+            # 접선을 못 구하면 마지막 재생 구간 방향으로 대신한다
+            (_, a), (_, b) = result.samples[-2], result.samples[-1]
+            direction = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+        armor_hit = armor.resolve(state.tank(impact.tank_id), impact.pos, direction or (0.0, -1.0, 0.0))
+
     spared = _spared(state, shooter.id)
-    damages = _compute_damages(state.tanks, impact.kind, impact.pos, impact.tank_id, spared)
+    damages = _compute_damages(state.tanks, impact.kind, impact.pos, impact.tank_id, spared, armor_hit)
     tanks = list(state.tanks)
     out = list(state.out_turn) if state.out_turn else [0] * len(tanks)
     for d in damages:
@@ -426,17 +443,25 @@ def _on_fire(state: GameState, cmd: Fire, now: float) -> tuple[GameState, list[E
         if d.hp <= 0 and out[d.id] == 0:
             out[d.id] = state.turn_no          # 이 턴에 격파 (순위 계산용)
 
+    # 부위 파손: 맞은 탱크가 살아 있고 피해를 받았으면 다음 자기 턴에 효과가 붙는다
+    modules = list(state.modules) if state.modules else [()] * len(tanks)
+    if armor_hit is not None and armor_hit.module:
+        hit_id = impact.tank_id
+        if any(d.id == hit_id and d.amount > 0 for d in damages) and tanks[hit_id].hp > 0:
+            modules[hit_id] = armor.sorted_modules(modules[hit_id] + (armor_hit.module,))
+
     state = replace(
         state,
         tanks=tuple(tanks),
         out_turn=tuple(out),
+        modules=tuple(modules),
         phase="flying",
         deadline=now + max(0.0, impact.t) + FLIGHT_GRACE,
         flight_acks=frozenset(),
     )
     fired = ShotFired(
         shooter=shooter.id, shot=cmd.shot, yaw=shooter.yaw, muzzle=muzzle,
-        cost=compiled.cost, impact=impact, damages=tuple(damages),
+        cost=compiled.cost, impact=impact, damages=tuple(damages), armor=armor_hit,
     )
     return state, [fired]
 
@@ -450,7 +475,8 @@ def _spared(state: GameState, shooter_id: int) -> frozenset[int]:
 
 
 def _compute_damages(tanks: tuple[TankState, ...], kind: str, pos: Vec3,
-                     hit_id: int | None, spared: frozenset[int] = frozenset()) -> list[Damage]:
+                     hit_id: int | None, spared: frozenset[int] = frozenset(),
+                     armor_hit: ArmorHit | None = None) -> list[Damage]:
     """착탄 한 번의 피해 목록 (05 · 수치).
 
     - 직격(kind == "tank")이면 맞은 탱크에 40.
@@ -458,14 +484,25 @@ def _compute_damages(tanks: tuple[TankState, ...], kind: str, pos: Vec3,
       d는 착탄 지점과 탱크 충돌 구 중심(바닥 + TANK_CENTER_Y) 사이의 3차원 거리.
     - 이미 HP 0인 탱크는 더 맞지 않는다. 피해 0인 탱크는 목록에 넣지 않는다.
     - spared에 든 탱크(아군 피해가 꺼진 팀전의 같은 팀)는 맞지 않는다 (S-032).
+    - armor_hit가 있으면 (레벨 3부터, 14 도탄과 부위 파손):
+        도탄이면 폭발하지 않으므로 아무도 맞지 않는다.
+        아니면 직접 맞은 탱크는 round(50 × 배율)만 받고 범위 피해는 따로 받지 않는다.
+        다른 탱크는 예전처럼 범위 피해를 받는다.
     """
     if kind not in EXPLODING_KINDS:
+        return []
+    if armor_hit is not None and armor_hit.ricochet:
         return []
     result: list[Damage] = []
     for t in tanks:
         if t.hp <= 0 or t.id in spared:
             continue
         amount = 0
+        if armor_hit is not None and kind == "tank" and hit_id == t.id:
+            amount = armor.hit_damage(armor_hit)
+            if amount > 0:
+                result.append(Damage(t.id, amount, max(0, t.hp - amount)))
+            continue
         if kind == "tank" and hit_id == t.id:
             amount += DIRECT_DAMAGE
         center = (t.pos[0], t.pos[1] + trajectory.TANK_CENTER_Y, t.pos[2])
@@ -585,7 +622,12 @@ def _end_turn(state: GameState, now: float) -> tuple[GameState, list[Event]]:
         return state, [MatchOver(winner, winner_team, placements(state))]
 
     nxt = _next_player(state)
-    state = _replace_tank(state, replace(state.tank(nxt), fuel=FUEL_PER_TURN))
+    # 부위 파손 (14 · 6절): 쌓여 있던 효과를 이번 턴에 꺼내 쓰고 비운다. 궤도 파손이면 연료 0
+    modules = list(state.modules) if state.modules else [()] * len(state.tanks)
+    effects = armor.sorted_modules(modules[nxt])
+    modules[nxt] = ()
+    fuel = 0.0 if "tracks" in effects else FUEL_PER_TURN
+    state = _replace_tank(state, replace(state.tank(nxt), fuel=fuel))
     state = replace(
         state,
         phase="aim",
@@ -593,5 +635,7 @@ def _end_turn(state: GameState, now: float) -> tuple[GameState, list[Event]]:
         turn_no=state.turn_no + 1,
         deadline=now + TURN_TIME_LIMIT,
         flight_acks=frozenset(),
+        modules=tuple(modules),
+        effects=effects,
     )
-    return state, [_tank_update(state, nxt), Turn(nxt, state.turn_no, TURN_TIME_LIMIT)]
+    return state, [_tank_update(state, nxt), Turn(nxt, state.turn_no, TURN_TIME_LIMIT, effects)]

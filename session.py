@@ -298,7 +298,7 @@ class RemoteSession(Session):
             if msg.player != self.my_id:
                 self._pending.clear()
             self._state = replace(st, phase="aim", turn_player=msg.player, turn_no=msg.turn_no,
-                                  deadline=None, flight_acks=frozenset())
+                                  deadline=None, flight_acks=frozenset(), effects=tuple(msg.effects))
         elif isinstance(msg, TankStateUpdate):
             self._on_tank_state(recv_at, msg)
         elif isinstance(msg, ShotFired):

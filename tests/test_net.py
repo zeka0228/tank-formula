@@ -167,7 +167,8 @@ def aim_shot(state, shooter_id: int, target_id: int) -> ShotSpec:
     dist = (b.pos[0] - m[0]) * fx + (b.pos[2] - m[2]) * fz
     dh = b.pos[1] + trajectory.TANK_CENTER_Y - m[1]
     t_end = 2.0
-    return ShotSpec(f"{dist / t_end:.2f}*t", f"{(dh + 5 * t_end * t_end) / t_end:.2f}*t - 5*t**2")
+    # 소수 한 자리에 묶은 꼴 t*(a-5*t)은 비용이 15라, 포신 파손(레벨 3 한도 16)이 붙어도 쏠 수 있다 (14 도탄과 부위 파손)
+    return ShotSpec(f"{dist / t_end:.1f}*t", f"t*({(dh + 5 * t_end * t_end) / t_end:.1f}-5*t)")
 
 
 async def raw_connect(port: int):

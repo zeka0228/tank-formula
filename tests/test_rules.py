@@ -740,7 +740,7 @@ def test_fire_records_out_turn():
     target = s.tanks[1].pos
     real = rules._compute_damages
     try:
-        rules._compute_damages = lambda tanks, kind, pos, hit, spared=frozenset(): [Damage(1, 1, 0)]
+        rules._compute_damages = lambda tanks, kind, pos, hit, spared=frozenset(), armor_hit=None: [Damage(1, 1, 0)]
         s, ev = rules.apply(s, Fire(0, ShotSpec("t", "0"), s.turn_no), 0.0)
     finally:
         rules._compute_damages = real
