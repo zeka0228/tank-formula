@@ -466,8 +466,11 @@ class TankView(Entity):
         if self.axes is not None:
             self.axes.enabled = visible
 
-    def set_label(self, text: str | None, hp_ratio: float = 1.0) -> None:
-        """머리 위 이름표 (상대 탱크용: 이름 · 거리, 아래에 HP 막대). None이면 숨긴다."""
+    def set_label(self, text: str | None, hp_ratio: float = 1.0, bar_color=None) -> None:
+        """머리 위 이름표 (상대 탱크용: 이름 · 거리, 아래에 HP 막대). None이면 숨긴다.
+
+        bar_color를 주면 HP 막대 색을 바꾼다 (2대2에서 아군은 민트, S-038).
+        """
         if text is None:
             if self.label:
                 self.label.enabled = False
@@ -486,6 +489,7 @@ class TankView(Entity):
         self.label.enabled = True
         self._label_text.text = text
         self._label_hp_bar.scale_x = max(0.001, 3.6 * max(0.0, min(1.0, hp_ratio)))
+        self._label_hp_bar.color = bar_color if bar_color is not None else theme.DANGER
 
 
 class PathLine(Entity):

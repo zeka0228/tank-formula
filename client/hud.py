@@ -1,6 +1,7 @@
 """상단 HUD, 연료와 위치 패널 (06 렌더링과 UI, UI 목업 v2의 1번과 3번). 담당: 에이전트 D.
 
-- 상단: 왼쪽 탱크 HP, 가운데 `턴 7 · A의 차례` + 남은 초, 레벨 이름과 비용 한도, 오른쪽 탱크 HP
+- 상단: 왼쪽 탱크 HP, 가운데 `턴 7 · A의 차례` + 남은 초, 레벨 이름과 비용 한도, 오른쪽 탱크 HP.
+  4인 개인전과 2대2 팀전은 양쪽에 HP 카드가 두 장씩 (2대2는 왼쪽 A팀, 오른쪽 B팀, S-038)
 - 왼쪽 위: 남은 연료 막대, 위치 (x, y, z), 차체 방향, 조작 안내
 문구 만드는 함수는 ursina 없이 테스트한다.
 """
@@ -82,6 +83,36 @@ def timer_color_key(remaining: float | None) -> str:
     return "orange"
 
 
+def color_index(tank_id: int, teams=()) -> int:
+    """탱크 색 번호 (theme.TANK_MAIN, HP_COLORS의 칸). 팀전은 팀 번호라 같은 팀은 같은 색 (S-038)."""
+    if teams and tank_id < len(teams):
+        return teams[tank_id]
+    return tank_id
+
+
+def card_sides(ids, teams=()) -> tuple[list[int], list[int]]:
+    """상단 HP 카드를 (왼쪽, 오른쪽)으로 나눈다.
+
+    팀전이면 0번 팀(A팀)이 왼쪽, 나머지 팀이 오른쪽. 개인전은 앞의 절반이 왼쪽 (1대1은 예전처럼 한 장씩).
+    """
+    ids = list(ids)
+    if teams:
+        left = [i for i in ids if i < len(teams) and teams[i] == 0]
+        return left, [i for i in ids if i not in left]
+    half = (len(ids) + 1) // 2
+    return ids[:half], ids[half:]
+
+
+def card_name(name: str, mine: bool, alive: bool, team_tag: str = "") -> str:
+    """HP 카드 이름 줄: `A · cat (나)`, 격파되면 `(격파)`를 붙인다."""
+    text = f"{team_tag} · {name}" if team_tag else name
+    if mine:
+        text += " (나)"
+    if not alive:
+        text += " (격파)"
+    return text
+
+
 # ---------------------------------------------------------------------------
 # Ursina 화면 요소
 # ---------------------------------------------------------------------------
@@ -124,37 +155,23 @@ class Bar(Entity):
 
 
 class TopHud(Entity):
-    """상단 HUD (목업 1번). 흰 둥근 패널 세 개: 왼쪽 HP, 가운데 차례, 오른쪽 HP."""
+    """상단 HUD (목업 1번). 흰 둥근 패널: 양쪽에 탱크 HP 카드, 가운데 차례.
+
+    1대1은 양쪽에 한 장씩 (폭 340 px), 3~4명이면 양쪽에 두 장씩 (폭 250 px)이라 가운데 패널과 겹치지 않는다.
+    카드는 탱크 구성이 바뀔 때(판 시작)만 다시 만든다. 지금 차례인 탱크 카드는 크림색 바탕.
+    """
+
+    GAP = 8          # 카드 사이 px
 
     def __init__(self, **kwargs):
         super().__init__(parent=camera.ui, **kwargs)
-        half_w = window.aspect_ratio / 2
         PX = theme.PX
         top = 0.5 - 12 * PX
-        side_w, h = 340 * PX, 64 * PX
-        left_x = -half_w + 16 * PX
-        right_x = half_w - 16 * PX
-        theme.panel(self, (left_x, top), (side_w, h))
-        theme.panel(self, (right_x, top), (side_w, h), origin=(0.5, 0.5))
+        self.top = top
+        h = 64 * PX
         theme.panel(self, (0, top), (520 * PX, h), origin=(0, 0.5), accent=False)
-        bar_w = 300 * PX
-        lx = left_x + 20 * PX
-        rx = right_x - 20 * PX
-        self.names = [
-            Text("", parent=self, position=(lx, top - 14 * PX, -0.01), origin=(-0.5, 0.5), scale=0.8, color=theme.TEXT),
-            Text("", parent=self, position=(rx - bar_w, top - 14 * PX, -0.01), origin=(-0.5, 0.5), scale=0.8,
-                 color=theme.TEXT),
-        ]
-        self.hp_texts = [
-            Text("", parent=self, position=(lx + bar_w, top - 14 * PX, -0.01), origin=(0.5, 0.5), scale=0.8,
-                 color=theme.ACCENT_DARK),
-            Text("", parent=self, position=(rx, top - 14 * PX, -0.01), origin=(0.5, 0.5), scale=0.8,
-                 color=theme.PINK),
-        ]
-        self.hp_bars = [
-            Bar(bar_w, 12 * PX, theme.HP_COLORS[0], parent=self, position=(lx, top - 46 * PX, -0.01)),
-            Bar(bar_w, 12 * PX, theme.HP_COLORS[1], parent=self, position=(rx - bar_w, top - 46 * PX, -0.01)),
-        ]
+        self.cards: dict[int, dict] = {}       # 탱크 id → 카드 요소
+        self._roster = None                    # 지금 카드를 만든 (ids, teams)
         self.turn_text = Text("", parent=self, position=(-20 * PX, top - 22 * PX, -0.01), origin=(0, 0), scale=1.1,
                               color=theme.TEXT)
         self.badge = Entity(parent=self, model=Quad(radius=0.5, aspect=64 / 28), position=(0, top - 22 * PX, -0.01),
@@ -164,23 +181,61 @@ class TopHud(Entity):
         self.level_text = Text("", parent=self, position=(0, top - 48 * PX, -0.01), origin=(0, 0), scale=0.62,
                                color=theme.TEXT_SUB)
 
-    def set_values(self, tanks, max_hp: int, center_text: str, remaining: float | None,
-                   level_text: str, my_id: int | None = None) -> None:
-        """표시할 값을 한꺼번에 반영한다. tanks는 (id, name, hp) 목록 (앞의 두 대만 표시).
+    def _build_cards(self, ids, teams) -> None:
+        """탱크 HP 카드를 다시 만든다."""
+        from ursina import destroy
+        for card in self.cards.values():
+            destroy(card["root"])
+        self.cards = {}
+        PX = theme.PX
+        top = self.top
+        half_w = window.aspect_ratio / 2
+        left, right = card_sides(ids, teams)
+        wide = max(len(left), len(right)) <= 1
+        w = (340 if wide else 250) * PX
+        h = 64 * PX
+        bar_w = w - 40 * PX
+        step = w + self.GAP * PX
+        slots = [(i, -half_w + 16 * PX + j * step) for j, i in enumerate(left)]
+        # 오른쪽은 화면 오른쪽 끝에 맞춰 왼쪽에서 오른쪽 순서로 놓는다
+        slots += [(i, half_w - 16 * PX - (len(right) - j) * step + self.GAP * PX) for j, i in enumerate(right)]
+        for tid, x in slots:
+            ci = color_index(tid, teams) % len(theme.HP_COLORS)
+            col = theme.HP_COLORS[ci]
+            root = theme.panel(self, (x, top), (w, h), accent=False)
+            # 위쪽 강조선을 탱크(팀) 색으로 그어 누구 카드인지 한눈에 보이게 한다
+            Entity(parent=root, model=Quad(radius=0.5, aspect=12), origin=(-0.5, 0.5),
+                   position=(14 * PX, -5 * PX, -0.002), scale=(36 * PX, 3 * PX), color=col)
+            lx = 20 * PX
+            name = Text("", parent=root, position=(lx, -14 * PX, -0.01), origin=(-0.5, 0.5),
+                        scale=0.8 if wide else 0.7, color=theme.TEXT)
+            hp = Text("", parent=root, position=(lx + bar_w, -14 * PX, -0.01), origin=(0.5, 0.5),
+                      scale=0.8 if wide else 0.7, color=col)
+            bar = Bar(bar_w, 12 * PX, col, parent=root, position=(lx, -46 * PX, -0.01))
+            self.cards[tid] = {"root": root, "name": name, "hp": hp, "bar": bar}
+        self._roster = (tuple(ids), tuple(teams))
 
-        center_text는 center_line()으로 만든 가운데 줄이다.
+    def set_values(self, tanks, max_hp: int, center_text: str, remaining: float | None,
+                   level_text: str, my_id: int | None = None, teams=(), turn_id: int | None = None) -> None:
+        """표시할 값을 한꺼번에 반영한다. tanks는 (id, name, hp) 목록.
+
+        center_text는 center_line()으로 만든 가운데 줄이다. teams가 있으면 팀전 배치 (S-038).
+        turn_id는 지금 차례인 탱크 (카드 바탕을 크림색으로).
         """
         PX = theme.PX
-        for k in range(2):
-            if k < len(tanks):
-                tid, name, hp = tanks[k]
-                mine = " (나)" if my_id is not None and tid == my_id else ""
-                self.names[k].text = f"{name}{mine}"
-                self.hp_texts[k].text = str(hp)
-                self.hp_bars[k].set_ratio(hp_ratio(hp, max_hp))
-            else:
-                self.names[k].text = ""
-                self.hp_texts[k].text = ""
+        ids = [t[0] for t in tanks]
+        teams = tuple(teams or ())
+        if self._roster != (tuple(ids), teams):
+            self._build_cards(ids, teams)
+        for tid, name, hp in tanks:
+            card = self.cards[tid]
+            tag = "AB"[teams[tid]] if teams and teams[tid] < 2 else ""
+            mine = my_id is not None and tid == my_id
+            card["name"].text = card_name(name, mine, hp > 0, tag)
+            card["name"].color = theme.TEXT if hp > 0 else theme.TEXT_SUB
+            card["hp"].text = str(hp)
+            card["bar"].set_ratio(hp_ratio(hp, max_hp))
+            card["root"].body.color = theme.TURN_CARD if tid == turn_id else theme.PANEL
         self.turn_text.text = center_text
         # 배지는 가운데 글 오른쪽 끝에 붙인다
         self.turn_text.x = -36 * PX
