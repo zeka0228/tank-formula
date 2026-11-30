@@ -161,13 +161,13 @@ class RemoteSession(Session):
     SNAP_DISTANCE = 1.0     # 보정 전후 차이가 이보다 크면 "튐"으로 센다 (m)
 
     def __init__(self, host: str, port: int, name: str, token: str | None = None,
-                 auto_ready: bool = True, version: str = "dev"):
+                 auto_ready: bool = True, version: str = "dev", session: str | None = None):
         super().__init__()
         self.host = host
         self.port = port
         self.name = name
         self.auto_ready = auto_ready
-        self.net = NetClient(host, port, name, version=version, token=token)
+        self.net = NetClient(host, port, name, version=version, token=token, session=session)
         self.my_id: int | None = None
         self.profile = None                  # Profile 메시지 (DB 전적)
         self.stats = None                    # 마지막 Stats 메시지

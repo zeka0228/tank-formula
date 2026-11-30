@@ -1,8 +1,10 @@
-"""메인 화면 흐름 스크립트 (S-028, S-029). test_menu.py의 test_gui_menu_flow가 별도 프로세스로 실행한다.
+"""메인 화면 흐름 스크립트 (S-028, S-029, S-030). test_menu.py의 test_gui_menu_flow가 별도 프로세스로 실행한다.
 
-닉네임 없이 시작 → 매칭 화면(닉네임 요청) → 프로필 편집(잘못된 닉네임, 올바른 닉네임과 호스트 저장)
-→ 호스트에서 프로필·대전 기록 받기 → 프로필, 대전 기록, 도감, 설정, 로컬 화면 → 로컬 대전 레벨 2 한 판
-→ 결과 창 → 홈 → 다시 로컬 → Esc 나가기 → 홈 → 매칭 시작 → 온라인 한 판 → 홈에서 새 기록 확인.
+로그인 없이 시작 → 계정 화면 → 홈(로그인 안 함) → 매칭 화면(로그인 요청) → 회원가입(확인 불일치 오류,
+그다음 성공: 비밀번호 없이 쓰던 alpha의 기록을 이어받음) → 프로필 → 프로필 편집(소개, 색 저장)
+→ 개발자 모드로 bravo 레벨 2 → 대전 기록, 도감, 설정, 로컬 화면 → 로컬 대전 레벨 2 한 판
+→ 결과 창 → 홈 → 다시 로컬 → Esc 나가기 → 홈 → 매칭 시작 → 온라인 한 판 → 홈에서 새 기록 확인
+→ 로그아웃 → 로그인.
 호스트(DB 포함)는 같은 프로세스의 스레드에서 돌고, 상대는 RemoteSession으로 직접 접속한다.
 
     python -X utf8 -I tests/gui_menu_flow.py [스크린숏 폴더]
@@ -69,7 +71,7 @@ def main() -> int:
     for other, winner in (("charlie", "alpha"), ("delta", "delta"), ("charlie", None)):
         mid = store.start_match(7, 1, [ids["alpha"], ids[other]], "v")
         store.end_match(mid, ids[winner] if winner else None, "hp", {ids["alpha"]: 0, ids[other]: 0})
-    store.grant_xp("bravo", 200)      # bravo도 레벨 2 → 온라인 판은 레벨 2 (t**2 사용 가능)
+    # bravo는 아래에서 개발자 모드로 레벨 2로 올린다 → 온라인 판은 레벨 2 (t**2 사용 가능)
     store.flush()
     loop = asyncio.new_event_loop()
     holder = {}
@@ -79,7 +81,7 @@ def main() -> int:
         asyncio.set_event_loop(loop)
 
         async def go():
-            h = Host(port=0, bind="127.0.0.1", store=store, keep=True)
+            h = Host(port=0, bind="127.0.0.1", store=store, keep=True, dev_key="devkey")
             await h.start()
             holder["host"] = h
             ready.set()
@@ -115,48 +117,92 @@ def main() -> int:
             time.sleep(0.01)
         step(3)
 
-    # 1. 닉네임 없이 시작한 홈
+    def wait_until(cond, limit: float = 10.0) -> None:
+        end = time.monotonic() + limit
+        while time.monotonic() < end and not cond():
+            step(1)
+            time.sleep(0.01)
+        step(3)
+
+    shell.dev = True           # 개발자 모드 입구를 보이게 (TANK_DEV=1과 같음)
+
+    # 1. 로그인 없이 시작: 계정 화면 → 나중에 → 홈 → 매칭 화면은 로그인 요청
     step(10)
     m = shell.view
     assert isinstance(m, menu.MainMenu), type(m)
-    assert m.page == "home"
-    shot("01_home_new")
+    assert m.page == "account", m.page
+    shot("01_account_login")
+    m.open("home")
+    step(3)
+    shot("02_home_logged_out")
     m.open("match")
     step(3)
-    assert not m.match_btn.enabled, "닉네임 없이 매칭 버튼이 켜져 있다"
-    shot("02_match_no_nick")
+    assert not m.match_btn.enabled, "로그인 없이 매칭 버튼이 켜져 있다"
 
-    # 2. 프로필 편집: 잘못된 닉네임 → 오류, 올바른 값 → 저장 후 프로필로
-    m.open("edit")
-    step(3)
-    m.nick_field.text = "a"
+    # 2. 회원가입: 확인 불일치 → 오류, 맞으면 가입 후 프로필 (예전 alpha 기록을 이어받음)
+    m.open("account")
+    step(2)
+    m._set_mode("signup")
+    step(2)
     m.host_field.text = f"127.0.0.1:{port}"
-    m.save_profile()
-    step(2)
-    assert m.page == "edit" and m.edit_status.text, "잘못된 닉네임이 저장됐다"
     m.nick_field.text = "alpha"
+    m.pw_field.text = "pw1234"
+    m.pw2_field.text = "pw12"
+    m.submit_account()
     step(2)
-    shot("03_edit")
+    assert m.page == "account" and "확인" in m.edit_status.text, m.edit_status.text
+    m.pw2_field.text = "pw1234"
+    step(2)
+    shot("03_signup")
     v0 = shell.history_version
-    m.save_profile()
-    step(2)
-    assert m.page == "profile", m.page
+    m.submit_account()
+    wait_until(lambda: m.page == "profile")
+    assert m.page == "profile", (m.page, m.edit_status.text)
     saved = orig_load(cfg_path)
     assert (saved.nickname, saved.host, saved.port) == ("alpha", "127.0.0.1", port), saved
-    wait_fetch(v0 + 2)
+    assert len(saved.session) == 32 and "pw1234" not in cfg_path.read_text(encoding="utf-8")
+    wait_until(lambda: not shell._fetching and shell.history_version >= v0 + 2 and shell.history is not None)
     h = shell.history
-    assert h is not None and h.found, shell.history_status
+    assert h is not None and h.found and h.has_account, shell.history_status
     assert (h.wins, h.losses, h.draws) == (1, 1, 1) and cfg.xp == 200, (h, cfg.xp)
-    assert shell.view.page == "profile"
-    shot("04_profile")
+
+    # 3. 프로필 편집: 소개와 색 저장 → 프로필에 보인다
+    m.open("edit")
+    step(2)
+    m.intro_field.text = "formula sniper"
+    m._pick_color(2)
+    step(3)
+    shot("04_edit")
+    m.save_profile()
+    wait_until(lambda: m.page == "profile" and shell.history is not None and shell.history.intro == "formula sniper")
+    assert shell.history.intro == "formula sniper" and shell.history.color == 2 and cfg.color == 2
+    shot("05_profile")
+
+    # 4. 개발자 모드: bravo를 레벨 2로
+    m.open("dev")
+    step(2)
+    m.nick_field.text = "bravo"
+    m._dev_fill(150)
+    m.key_field.text = "wrong"
+    m.dev_apply()
+    wait_until(lambda: not m.busy)
+    assert "열쇠" in m.edit_status.text, m.edit_status.text
+    m.key_field.text = "devkey"
+    m.dev_apply()
+    wait_until(lambda: not m.busy)
+    assert "bravo" in m.edit_status.text and "Lv 2" in m.edit_status.text, m.edit_status.text
+    shot("06_dev")
+    assert store.history("bravo").xp == 150
+
     m.back()
     step(3)
     assert m.page == "home"
-    shot("05_home")
+    shot("07_home")
+    shell.dev = False          # 개발자 모드는 로컬 레벨도 모두 열므로 아래 잠김 확인 전에 끈다
     for page in ("history", "dex", "settings", "local"):
         m.open(page)
         step(3)
-        shot(f"06_{page}")
+        shot(f"08_{page}")
     # 설정: 음량 한 칸 내리기 → 파일에 저장
     m.open("settings")
     step(2)
@@ -195,7 +241,7 @@ def main() -> int:
     step(60)
     assert session.state.phase == "over", session.state.phase
     assert client.result is not None, "결과 창이 안 떴다"
-    shot("07_local_result")
+    shot("09_local_result")
     client.input("enter")          # 메인 화면으로
     step(5)
     assert isinstance(shell.view, menu.MainMenu), type(shell.view)
@@ -223,7 +269,7 @@ def main() -> int:
     while time.monotonic() < end and (m.online_session is None or m.online_session.queue_status is None):
         step(1)
     step(5)
-    shot("08_match_waiting")
+    shot("10_match_waiting")
     assert "대기 1명" in m.online_queue.text, m.online_queue.text
     other = RemoteSession("127.0.0.1", port, "bravo")
     assert other.connect()
@@ -261,7 +307,7 @@ def main() -> int:
         step(1)
     assert s.state.phase == "over", s.state.phase
     assert client.result is not None, "온라인 결과 창이 안 떴다"
-    shot("09_online_result")
+    shot("11_online_result")
     other.close()
     v1 = shell.history_version
     client.input("enter")
@@ -273,13 +319,22 @@ def main() -> int:
     assert len(h.matches) == 4 and h.matches[0].opponents == ("bravo",), h.matches
     assert h.matches[0].result == "win" and h.matches[0].shots >= 1, h.matches[0]
     assert cfg.xp == h.xp and h.xp > 200, (cfg.xp, h.xp)
-    shot("10_home_after")
+    shot("12_home_after")
     m.open("profile")
     step(3)
-    shot("11_profile_after")
+    shot("13_profile_after")
     m.open("history")
     step(3)
-    shot("12_history_after")
+    shot("14_history_after")
+
+    # 5. 로그아웃 → 계정 화면 → 로그인
+    m.logout()
+    step(3)
+    assert m.page == "account" and not orig_load(cfg_path).session
+    m.pw_field.text = "pw1234"
+    m.submit_account()
+    wait_until(lambda: m.page == "profile")
+    assert m.page == "profile" and len(cfg.session) == 32
 
     loop.call_soon_threadsafe(holder["host"].done.set)
     host_thread.join(5)

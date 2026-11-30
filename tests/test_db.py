@@ -422,7 +422,7 @@ def test_migration_twice_is_safe(tmp_path):
         assert s.verify_token("alice", "t") == a
     conn = sqlite3.connect(path)
     assert apply_migrations(conn) == []
-    assert current_version(conn) == 2   # 001_init, 002_xp
+    assert current_version(conn) == 3   # 001_init, 002_xp, 003_accounts
     assert conn.execute("SELECT COUNT(*) FROM schema_version").fetchone()[0] == 1
     conn.close()
 
@@ -602,3 +602,85 @@ def test_history_counts_and_records(store):
     assert [m.xp_gain for m in h.matches] == [60, 40, 100]
     assert len(store.history("alice", limit=2).matches) == 2
     assert not store.history("nobody").found
+
+
+# --- 계정 (S-030) -------------------------------------------------------------
+
+
+def test_password_hash_is_salted_and_checked():
+    from net.db import check_password, hash_password
+    a, b = hash_password("pw1234"), hash_password("pw1234")
+    assert a != b and a.startswith("scrypt$") and "pw1234" not in a     # 소금이 달라 같은 비밀번호도 다른 해시
+    assert check_password("pw1234", a) and check_password("pw1234", b)
+    assert not check_password("pw1235", a)
+    assert not check_password("pw1234", None) and not check_password("pw1234", "깨진$값")
+
+
+def test_signup_login_and_session(store):
+    from net.db import AccountError
+    s1 = store.signup("alpha", "pw1234")
+    assert store.session_status("alpha", s1) == "ok"
+    assert store.session_status("alpha", None) == "bad" and store.session_status("alpha", "x") == "bad"
+    assert store.session_status("nobody", None) == "guest"
+    # 비밀번호는 원문으로 저장하지 않는다
+    store.flush()
+    with pytest.raises(AccountError) as e:
+        store.signup("alpha", "other1")
+    assert e.value.code == "name_taken"
+    for nick, pw, code in (("a", "pw1234", "bad_name"), ("한글이름", "pw1234", "bad_name"), ("beta", "pw", "bad_password")):
+        with pytest.raises(AccountError) as e:
+            store.signup(nick, pw)
+        assert e.value.code == code
+    with pytest.raises(AccountError) as e:
+        store.login("alpha", "wrong!")
+    assert e.value.code == "wrong_password"
+    with pytest.raises(AccountError) as e:
+        store.login("nobody", "pw1234")
+    assert e.value.code == "no_account"
+    s2 = store.login("alpha", "pw1234")
+    assert store.session_status("alpha", s2) == "ok" and store.session_status("alpha", s1) == "bad"   # 새 로그인이 옛 세션을 끊는다
+
+
+def test_signup_claims_guest_nickname_with_its_record(store):
+    """비밀번호 없이 쓰던 닉네임으로 가입하면 경험치와 기록을 이어받는다."""
+    a = store.upsert_player("alpha", "t")
+    b = store.upsert_player("bravo", "t")
+    _match(store, a, b, a)
+    store.signup("alpha", "pw1234")
+    h = store.history("alpha")
+    assert h.has_account and h.xp == 100 and h.wins == 1
+    assert not store.history("bravo").has_account
+
+
+def test_update_profile_and_rename(store):
+    from net.db import AccountError
+    s = store.signup("alpha", "pw1234")
+    store.upsert_player("bravo", "t")
+    assert store.update_profile("alpha", s, "alpha", "포물선 장인", 3) == "alpha"
+    h = store.history("alpha")
+    assert (h.intro, h.color) == ("포물선 장인", 3)
+    for args, code in (((s, "bravo", "", 0), "name_taken"), ((s, "alpha", "x" * 41, 0), "bad_intro"),
+                       ((s, "alpha", "", 6), "bad_color"), (("nope", "alpha", "", 0), "bad_session"),
+                       ((s, "alpha", "", 0, "pw"), "bad_password")):
+        with pytest.raises(AccountError) as e:
+            store.update_profile("alpha", *args)
+        assert e.value.code == code, args
+    # 닉네임과 비밀번호 바꾸기: 기록은 그대로 따라간다, 세션도 유지
+    assert store.update_profile("alpha", s, "alpha2", "", 1, "newpw99") == "alpha2"
+    assert not store.history("alpha").found and store.history("alpha2").found
+    assert store.session_status("alpha2", s) == "ok"
+    store.login("alpha2", "newpw99")
+    with pytest.raises(AccountError):
+        store.login("alpha2", "pw1234")
+
+
+def test_set_xp_unlocks_levels(store):
+    from net.db import AccountError
+    a = store.upsert_player("alpha", "t")
+    assert store.set_xp("alpha", 750) == 750
+    assert [lv for lv, _, _ in store.progress(a)] == [1, 2, 3, 4]
+    assert store.set_xp("alpha", 0) == 0 and store.player_xp(a) == 0
+    for nick, xp, code in (("alpha", -1, "bad_xp"), ("alpha", 10 ** 6, "bad_xp"), ("nobody", 10, "no_account")):
+        with pytest.raises(AccountError) as e:
+            store.set_xp(nick, xp)
+        assert e.value.code == code

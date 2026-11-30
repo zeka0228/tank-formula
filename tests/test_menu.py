@@ -156,3 +156,24 @@ def test_profile_stats_and_percent():
 def test_local_time_format():
     assert len(mm.local_time("2026-11-30T09:05:00Z")) == len("11/30 18:05")
     assert mm.local_time("garbage") == "garbage"
+
+
+def test_account_input_checks():
+    """회원가입·프로필 편집 입력 검사 (S-030)."""
+    assert mm.password_error("pw1234") is None
+    assert mm.password_error("pw") and mm.password_error("a b c d")
+    assert mm.password_error("pw1234", "pw1235") == "비밀번호 확인이 다릅니다"
+    assert mm.password_error("pw1234", "pw1234") is None
+    assert mm.intro_error("formula sniper") is None
+    assert mm.intro_error("x" * 41) and mm.intro_error("한글")
+    assert mm.parse_xp("400") == 400 and mm.parse_xp("") is None and mm.parse_xp("-1") is None
+    assert mm.parse_xp("123456") is None
+    assert mm.initial("alpha") == "A" and mm.initial("") == "?"
+
+
+def test_config_keeps_session_and_color(tmp_path):
+    p = tmp_path / "client.json"
+    cfg = mm.ClientConfig(nickname="alpha", session="s" * 32, color=3)
+    cfg.save(p)
+    back = mm.ClientConfig.load(p)
+    assert (back.session, back.color) == ("s" * 32, 3)

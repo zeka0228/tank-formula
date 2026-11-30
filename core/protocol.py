@@ -126,6 +126,7 @@ class Hello:
     name: str
     version: str                 # 클라이언트 코드 버전 (git 커밋 앞 7자리 등)
     token: str | None = None     # 재접속 때만
+    session: str | None = None   # 로그인 세션 (S-030). 비밀번호가 있는 닉네임은 이것이 맞아야 들어온다
 
 
 @dataclass(frozen=True)
@@ -201,6 +202,51 @@ class HistoryRequest:
     type: ClassVar[str] = "history_request"
     nickname: str
     limit: int = 20
+
+
+@dataclass(frozen=True)
+class Signup:
+    """회원가입 (S-030). hello 없이 보낸다. 성공하면 account {ok, session}.
+
+    비밀번호는 호스트가 소금(salt)을 친 scrypt 해시로만 저장한다. 연결이 암호화되지 않으므로
+    다른 곳에서 쓰는 비밀번호는 쓰지 말라고 화면에 안내한다.
+    """
+
+    type: ClassVar[str] = "signup"
+    nickname: str
+    password: str
+
+
+@dataclass(frozen=True)
+class Login:
+    """로그인 (S-030). hello 없이 보낸다. 성공하면 account {ok, session}. 새 로그인은 이전 세션을 끊는다."""
+
+    type: ClassVar[str] = "login"
+    nickname: str
+    password: str
+
+
+@dataclass(frozen=True)
+class ProfileUpdate:
+    """프로필 편집 (S-030). session이 맞아야 한다. 빈 new_password는 비밀번호를 바꾸지 않는다."""
+
+    type: ClassVar[str] = "profile_update"
+    nickname: str
+    session: str
+    new_nickname: str
+    intro: str
+    color: int
+    new_password: str = ""
+
+
+@dataclass(frozen=True)
+class DevSetXp:
+    """개발자 모드: 아무 플레이어의 경험치를 정한다 (S-030). 호스트를 --dev-key로 띄웠을 때만 받는다."""
+
+    type: ClassVar[str] = "dev_set_xp"
+    target: str
+    xp: int
+    dev_key: str
 
 
 # ---------------------------------------------------------------------------
@@ -340,6 +386,27 @@ class History:
     created_at: str              # 처음 접속한 시각, 없으면 ""
     top_funcs: tuple[FuncCount, ...]
     matches: tuple[MatchRecord, ...]
+    intro: str = ""              # 한 줄 소개 (S-030)
+    color: int = 0               # 프로필 색 번호 (S-030, client/theme.PROFILE_COLORS)
+    has_account: bool = False    # 비밀번호가 있는 계정인지 (S-030)
+
+
+@dataclass(frozen=True)
+class Account:
+    """signup, login, profile_update, dev_set_xp의 응답 (S-030).
+
+    action은 요청 type. ok가 False면 code와 message에 이유. session은 signup, login에서만 (그 밖에는 "").
+    nickname은 바뀐 뒤의 닉네임, xp는 dev_set_xp에서 정한 값 (그 밖에는 -1).
+    """
+
+    type: ClassVar[str] = "account"
+    action: str
+    ok: bool
+    nickname: str = ""
+    session: str = ""
+    code: str = ""
+    message: str = ""
+    xp: int = -1
 
 
 @dataclass(frozen=True)
@@ -376,10 +443,11 @@ Command = Union[Ready, Drive, Aim, Fire, FlightDone]
 # rules.apply가 돌려주는 출력
 Event = Union[MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired, MatchOver, ErrorMsg]
 
-ClientMessage = Union[Hello, Ready, Drive, Aim, Fire, FlightDone, Ping, StatsRequest, HistoryRequest]
+ClientMessage = Union[Hello, Ready, Drive, Aim, Fire, FlightDone, Ping, StatsRequest, HistoryRequest,
+                      Signup, Login, ProfileUpdate, DevSetXp]
 HostMessage = Union[
     Welcome, MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired,
-    MatchOver, Pong, ErrorMsg, Profile, Stats, QueueStatus, Reward, History,
+    MatchOver, Pong, ErrorMsg, Profile, Stats, QueueStatus, Reward, History, Account,
 ]
 Message = Union[ClientMessage, HostMessage]
 
