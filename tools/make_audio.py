@@ -10,9 +10,9 @@
 필요한 것 (게임 실행에는 필요 없고, 소리를 다시 만들 때만): numpy, scipy, ffmpeg(libvorbis).
 난수는 고정 seed라 같은 환경에서 다시 돌리면 같은 파형이 나온다.
 
-BGM "맑은 날 운동회" (가제): D장조, 164 BPM, 32마디(약 47초) 반복. 신스 중심 편곡
+BGM "맑은 날 운동회" (가제): D장조, 164 BPM, 40마디(약 59초) 반복. 신스 중심 편곡
 (유니즌 톱니파 리드와 화음, 8분음표로 끊는 화음, 펌핑, 칩튠 아르페지오, 반짝이는 고음).
-  전주 4마디 → 후렴 8마디 → 절 8마디 → 고조 4마디 → 후렴 8마디 → (처음으로)
+  전주 4 → 절 8 → 드럼 빌드업 4 (끝 한 박 정적) → 드롭 8 → 쉬어 가기 4 → 빌드업 4 → 드롭 8 → (처음으로)
 """
 
 from __future__ import annotations
@@ -413,6 +413,25 @@ def pitch_riser(length: float) -> np.ndarray:
     return lowpass(square(f, n, 0.3) * 0.5 + sine(f, n), 8000) * k ** 1.5
 
 
+def roll_snare(k: float) -> np.ndarray:
+    """빌드업 연타용 스네어. k(0~1)가 커질수록 통 소리가 높아지고 잡음이 밝아져 조여 오는 느낌을 낸다."""
+    n = int(0.16 * SR)
+    f0 = 170 + 230 * k
+    tone = sine(np.linspace(f0 * 1.3, f0, n), n) * decay(n, 0.045)
+    snap = bandpass(noise(n), 1200 + 1500 * k, 7000 + 3000 * k) * decay(n, 0.05)
+    return fade_edges(tone * 0.7 + snap * 0.8, 1)
+
+
+def drop_impact() -> np.ndarray:
+    """드롭 첫 박의 '팡!': 뚝 떨어지는 저음 + 터지는 잡음. 정적 뒤에 와서 크게 들린다."""
+    n = int(1.6 * SR)
+    t = np.arange(n) / SR
+    boom = sine(34 + 120 * np.exp(-t / 0.07), n) * decay(n, 0.42)
+    burst = bandpass(noise(n), 800, 12000) * decay(n, 0.09) * 0.9
+    wash = highpass(noise(n), 5000) * decay(n, 0.5) * 0.35
+    return fade_edges(np.tanh((boom * 1.2 + burst) * 1.3) + wash, 2)
+
+
 def downlifter(length: float = 1.4) -> np.ndarray:
     """후렴 첫 박의 '쉬이이' 내려가는 잡음: 밝은 잡음에서 어두운 잡음으로 넘어가며 사라진다."""
     n = int(length * SR)
@@ -441,10 +460,13 @@ CH = {
 }
 
 # 구성: (구간 이름, 마디별 화음)
+# pre = 드럼 빌드업 (끝 한 박은 정적), chorus = 드롭. 빌드업 → 드롭이 두 번 나온다
 SECTIONS = [
     ("intro", ["G", "A", "F#m", "Bm"]),
-    ("chorus", ["G", "A", "F#m", "Bm", "G", "A", "D", "D"]),
     ("verse", ["D", "A", "Bm", "F#m", "G", "D", "Em", "A"]),
+    ("pre", ["G", "A", "Bm", "A"]),
+    ("chorus", ["G", "A", "F#m", "Bm", "G", "A", "D", "D"]),
+    ("break", ["G", "A", "F#m", "Bm"]),
     ("pre", ["G", "A", "Bm", "A"]),
     ("chorus2", ["G", "A", "F#m", "Bm", "G", "A", "D", "D"]),
 ]
@@ -469,6 +491,12 @@ VERSE_MELODY = [
     [(0, 4, 78), (4, 2, 74), (6, 2, 78), (8, 6, 81)],
     [(0, 2, 79), (2, 2, 76), (4, 2, 79), (6, 4, 83), (10, 2, 81), (12, 4, 79)],
     [(0, 2, 81), (2, 2, 76), (4, 2, 81), (6, 4, 85), (10, 2, 83), (12, 4, 85)],
+]
+BREAK_MELODY = [
+    [(0, 4, 83), (4, 4, 81), (8, 8, 78)],
+    [(0, 4, 81), (4, 4, 76), (8, 8, 73)],
+    [(0, 4, 78), (4, 4, 76), (8, 8, 73)],
+    [(0, 4, 74), (4, 4, 78), (8, 8, 83)],
 ]
 STAB_STEPS = [0, 3, 6, 8, 11, 14]      # 화음을 찍는 16분 위치 (3-3-2 엇박)
 ARP_ORDER = [0, 1, 2, 3, 2, 1, 0, 2]   # 아르페지오가 화음 구성음을 도는 순서
@@ -503,49 +531,71 @@ def render_bgm() -> np.ndarray:
         t0 = b * BAR
         root, tones = CH[chord]
         chorus = sec.startswith("chorus")
-        last_pre = sec == "pre" and idx >= 2
+        pre = sec == "pre"
+        last_pre = pre and idx >= 2
+        brk = sec == "break"
+        # 빌드업 마지막 마디의 넷째 박은 모든 악기가 멈춘다 (드롭 직전의 정적)
+        steps16 = 12 if (pre and idx == 3) else 16
 
         # 드럼 ---------------------------------------------------------------
         for beat in range(4):
             tb = t0 + beat * BEAT
-            if not (sec == "intro" and idx < 2) and not (sec == "pre" and idx == 3 and beat >= 2):
-                drums.add(tb, k_snd, 1.0 if chorus or sec == "pre" else 0.8)
-            if beat in (1, 3) and sec != "intro" and not last_pre:
+            # 킥: 전주 앞 두 마디와 쉬어 가는 구간, 빌드업 뒤 두 마디에는 없다 (드롭에서 다시 들어와야 터진다)
+            if not (sec == "intro" and idx < 2) and not brk and not last_pre:
+                drums.add(tb, k_snd, 1.0 if chorus or pre else 0.8)
+            if beat in (1, 3) and sec not in ("intro", "pre", "break"):
                 drums.add(tb, c_snd, 0.75 if chorus else 0.5)
                 wet.add(tb, c_snd, 0.25)
             # 엇박 열린 하이햇 ('쿵-치-쿵-치')
-            if not (sec == "intro" and idx < 1):
-                drums.add(tb + BEAT / 2, oh_snd, 0.34 if chorus else 0.24, pan=0.2)
+            if not (sec == "intro" and idx < 1) and not last_pre:
+                drums.add(tb + BEAT / 2, oh_snd, 0.34 if chorus else (0.14 if brk else 0.24), pan=0.2)
         # 후렴은 짝수 마디 끝에 킥을 한 번 더 넣어 앞으로 쏠리는 느낌을 준다
         if chorus and idx % 2 == 1:
             drums.add(t0 + 14 * S16, k_snd, 0.75)
         for s in range(16):
-            if chorus or sec == "pre" or (sec == "verse" and s % 2 == 0) or (sec == "intro" and idx >= 2):
+            if chorus or (pre and idx < 2) or (sec == "verse" and s % 2 == 0) or (sec == "intro" and idx >= 2):
                 accent = 0.2 if s % 4 == 0 else (0.13 if s % 2 == 0 else 0.08)
                 drums.add(t0 + s * S16, h_snd, accent, pan=-0.25)
         # 후렴 넷째 마디마다 끝 박에 32분음표 하이햇 연타
         if chorus and idx % 4 == 3:
             for j in range(8):
                 drums.add(t0 + 12 * S16 + j * S16 / 2, h_snd, 0.1 + 0.02 * j, pan=0.3)
-        # 고조부 끝 두 마디: 스네어 연타가 8분 → 16분으로 빨라지며 커진다
-        if last_pre:
-            steps = range(0, 16, 2) if idx == 2 else range(16)
-            for s in steps:
-                k = ((idx - 2) * 16 + s) / 32
-                drums.add(t0 + s * S16, c_snd, 0.25 + 0.6 * k)
+        # 빌드업 스네어 연타: 4분 → 8분 → 16분 → 32분으로 점점 빨라지고, 커지고, 음이 높아진다
+        if pre:
+            if idx == 0:
+                hits = [j * 4.0 for j in range(4)]
+            elif idx == 1:
+                hits = [j * 2.0 for j in range(8)]
+            elif idx == 2:
+                hits = [float(j) for j in range(16)]
+            else:
+                hits = [float(j) for j in range(8)] + [8 + j * 0.5 for j in range(8)]
+            for h16 in hits:
+                k = (idx * 16 + h16) / 60                 # 빌드업 전체에서의 진행도 (0~1)
+                sn = roll_snare(k)
+                drums.add(t0 + h16 * S16, sn, 0.3 + 0.65 * k, pan=0.15 * np.sin(h16))
+                wet.add(t0 + h16 * S16, sn, 0.1 + 0.15 * k)
         # 후렴 직전 한 박: 짧은 필인 (마디 끝 16분 3개)
         if (sec == "intro" and idx == 3) or (sec == "verse" and idx == 7):
             for j, s in enumerate((13, 14, 15)):
                 drums.add(t0 + s * S16, c_snd, 0.4 + 0.15 * j)
-        if idx == 0 and sec in ("chorus", "chorus2", "verse"):
-            drums.add(t0, crash(), 0.3)
+        if idx == 0 and sec == "verse":
+            drums.add(t0, crash(), 0.25)
         if idx == 0 and chorus:
-            music.add(t0, downlifter(), 0.35)
+            # 드롭: 크래시 + 충격음 + 내려가는 잡음이 한꺼번에 터진다
+            drums.add(t0, crash(2.8), 0.5)
+            drums.add(t0, drop_impact(), 0.95)
+            music.add(t0, downlifter(), 0.4)
 
         # 베이스 -------------------------------------------------------------
         if sec == "intro" and idx < 2:
             pass
-        elif chorus or sec == "pre":
+        elif brk:
+            # 쉬어 가는 구간: 마디 첫 박에 긴 음 하나
+            bassbus.add(t0, synth_bass(root + 12, BAR * 0.9), 0.5)
+        elif last_pre:
+            pass             # 빌드업 뒤 두 마디는 저음을 비워 드롭의 무게를 살린다
+        elif chorus or pre:
             # 8분음표로 낮은 음과 옥타브 위를 번갈아 치는 통통 튀는 베이스
             for e in range(8):
                 m = root + (12 if e % 2 else 0)
@@ -569,9 +619,11 @@ def render_bgm() -> np.ndarray:
             # 그 위에 3-3-2 엇박으로 한 옥타브 위 화음을 짧게 찍는다
             for s in STAB_STEPS:
                 music.add_stereo(t0 + s * S16, synth_chord([m + 12 for m in tones[:3]], S16 * 1.8), 0.2)
-        elif sec == "pre":
+        elif brk:
+            music.add_stereo(t0, pad_chord(tones, BAR * 1.02), 0.4)
+        elif pre:
             # 8분음표로 계속 찍으며 점점 밝아지고 커진다
-            for e in range(8):
+            for e in range(steps16 // 2):
                 k = (idx * 8 + e) / 32
                 music.add_stereo(t0 + e * BEAT / 2, synth_chord(tones, BEAT / 2 * 0.8, bright=0.3 + 0.7 * k),
                                  0.3 + 0.35 * k)
@@ -585,8 +637,8 @@ def render_bgm() -> np.ndarray:
                              0.4)
 
         # 아르페지오 (16분음표 플럭, 좌우로 번갈아) ---------------------------
-        arp_gain = {"intro": 0.36, "chorus": 0.12, "verse": 0.26, "pre": 0.26, "chorus2": 0.12}[sec]
-        for s in range(16):
+        arp_gain = {"intro": 0.36, "chorus": 0.12, "verse": 0.26, "pre": 0.26, "chorus2": 0.12, "break": 0.2}[sec]
+        for s in range(steps16):
             if sec == "verse" and s % 4 == 3:
                 continue     # 절에서는 군데군데 쉬어 리듬에 숨을 준다
             m = tones[ARP_ORDER[s % 8]] + (12 if (s // 8) % 2 else 0)
@@ -598,7 +650,7 @@ def render_bgm() -> np.ndarray:
 
         # 반짝이 (아주 높은 16분음표, 후렴과 고조부) ---------------------------
         if chorus or last_pre:
-            for s in range(16):
+            for s in range(steps16):
                 m = tones[SPARKLE_ORDER[(s + 5 * idx) % 16]] + 24
                 sp = sparkle(m)
                 pan = 0.8 * np.sin(s * 1.9 + idx)
@@ -631,24 +683,39 @@ def render_bgm() -> np.ndarray:
                 bl = bell(m + 12, max(0.3, ln * S16 * 1.4))
                 lead.add(t0 + s * S16, bl, 0.1, 0.2)
                 wet.add(t0 + s * S16, bl, 0.1)
-        elif sec == "pre":
+        elif brk:
+            # 쉬어 가는 구간: 벨이 긴 음으로 천천히 노래한다
+            for s, ln, m in BREAK_MELODY[idx]:
+                bl = bell(m, ln * S16 * 1.5)
+                lead.add(t0 + s * S16, bl, 0.3)
+                wet.add(t0 + s * S16, bl, 0.3)
+        elif pre:
             # 화음 구성음을 8분음표로 타고 올라가는 리드
             prev = None
-            for e in range(8):
+            for e in range(steps16 // 2):
                 m = tones[e % 4] + 12 + (12 if e >= 4 else 0)
                 add_lead(t0 + e * BEAT / 2, synth_lead(m, BEAT / 2 * 0.85, prev), 0.2 + 0.1 * idx / 3, echo=False)
                 prev = m
 
-    # 올라가는 효과음: 고조부 끝 두 마디와 전주 끝 한 마디
-    pre_start = sum(len(c) for n_, c in SECTIONS[:3]) * BAR
-    music.add(pre_start + 2 * BAR, riser(2 * BAR), 0.5)
-    lead.add(pre_start + 2 * BAR, pitch_riser(2 * BAR), 0.16)
-    music.add(3 * BAR, riser(BAR), 0.3)
-    lead.add(3 * BAR, pitch_riser(BAR), 0.12)
+    # 올라가는 효과음: 빌드업 네 마디에 걸쳐 커지다가 마지막 박(정적) 직전에 끊긴다
+    for b, (sec, idx, _) in enumerate(bars):
+        if sec == "pre" and idx == 0:
+            t_build = b * BAR
+            music.add(t_build, fade_edges(riser(4 * BAR - BEAT), 8), 0.6)
+            lead.add(t_build + 2 * BAR, fade_edges(pitch_riser(2 * BAR - BEAT), 8), 0.2)
+            # 정적 속에 드롭 반 박 전 '쓱' 하고 빨려 들어가는 짧은 잡음
+            n_suck = int(BEAT / 2 * SR)
+            suck = highpass(noise(n_suck), 3000) * np.linspace(0, 1, n_suck) ** 3
+            music.add(t_build + 4 * BAR - BEAT / 2, fade_edges(suck, 2), 0.35)
+    music.add(3 * BAR, riser(BAR), 0.2)
 
     # 킥에 맞춰 베이스와 화음을 눌러 주는 펌핑 (전자음악 특유의 출렁임). 리드는 조금만
     n = drums.n
-    duck = sidechain(n)[:, None]
+    duck = sidechain(n)
+    for b, (sec, idx, _) in enumerate(bars):
+        if sec == "break" or (sec == "pre" and idx >= 2) or (sec == "intro" and idx < 2):
+            duck[int(b * BAR * SR):int((b + 1) * BAR * SR)] = 1.0
+    duck = duck[:, None]
     body = (bassbus.looped() * 0.55 * (duck ** 1.2) + music.looped() * 1.3 * (0.25 + 0.75 * duck)
             + lead.looped() * 1.3 * (0.7 + 0.3 * duck))
     # 잔향은 반복 길이에 맞춰 접어 넣는다
