@@ -424,8 +424,11 @@ class Store:
         try:
             # 시각은 지금 찍고, JSON 만들기는 DB 스레드에서 한다 (호출하는 쪽 시간을 줄이기 위함).
             # 그래서 data에는 나중에 바뀌지 않는 값(새로 만든 dict, frozen dataclass)을 넘긴다
-            row = (_now_ms(), str(kind), level if level in LOG_LEVELS else "info",
-                   player_id, nickname, match_id, peer)
+            if level not in LOG_LEVELS:
+                # 로그 수준이 아닌 값(예: 플레이어 레벨 정수)이 level로 오면 버리지 않고 data에 남긴다 (B-012)
+                data = {"level": level, **data}
+                level = "info"
+            row = (_now_ms(), str(kind), level, player_id, nickname, match_id, peer)
             self._submit(_insert_event, row, data, wait=False)
         except Exception:
             # 로그 때문에 게임이 멈추면 안 된다 (닫힌 Store 등). 버린 수만 센다
