@@ -67,6 +67,28 @@ python -X utf8 -I tools/event_log.py data/tank.db --format csv --out out/log.csv
 - 다른 주소로 열려면(`--debug-bind 0.0.0.0`) `--dev-key`가 꼭 있어야 하고, 주소 끝에 `?key=열쇠`를 붙여 연다.
 - 왕복 지연(TCP)은 Linux 호스트에서만 나온다. Windows 호스트에서는 `-`로 보인다.
 
+## 로그 파일 (오류 분석용)
+
+`main.py`로 실행하면 프로세스마다 UTF-8 텍스트 로그가 `logs/` 폴더에 남는다 (커밋하지 않음).
+처리 안 된 예외(메인 스레드, 다른 스레드, asyncio 태스크, 경고)는 모두 traceback까지 적힌다.
+
+| 파일 | 내용 |
+| --- | --- |
+| `logs/host.txt`, `logs/client.txt`, `logs/debug.txt` | 모든 로그 (2 MB마다 `.1.txt` ~ `.5.txt`로 넘김) |
+| `logs/host-errors.txt`, `logs/client-errors.txt` | 경고와 오류만, traceback 포함 (분석은 여기부터) |
+| `logs/host-console.txt`, `logs/client-console.txt` | 화면(print, stderr)에 찍힌 그대로 |
+| `logs/panda3d.txt` | Panda3D 엔진 메시지 (클라이언트) |
+
+- 호스트의 오류는 DB `event_log`에도 `error` 종류로 남는다 (디버그 창 로그 탭에서 보임).
+- DB 이벤트 로그를 텍스트로 꺼내기:
+
+```powershell
+python -X utf8 -I tools/event_log.py data/tank.db --format txt --limit 0 --out logs/event_log.txt
+python -X utf8 -I tools/event_log.py data/tank.db --errors --format txt --limit 0 --out logs/errors_db.txt
+```
+
+- 로그 폴더를 바꾸려면 환경 변수 `TANK_LOG_DIR`. 분석을 맡길 때는 `logs/` 폴더를 통째로 넘긴다.
+
 ## 테스트
 
 ```powershell

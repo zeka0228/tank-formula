@@ -224,5 +224,24 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+# 모드별 로그 파일 이름 (applog.py, logs/<이름>.txt). ping, xp 같은 짧은 관리 명령은 화면 출력만
+LOG_PROCESS = {None: "client", "menu": "client", "local": "client", "join": "client",
+               "host": "host", "debug": "debug"}
+
+
+def cli(argv: list[str] | None = None) -> int:
+    """명령줄 진입점: 로그 파일과 예외 훅을 건 뒤 main을 실행한다 (S-038).
+
+    테스트는 main()을 바로 불러 로그 파일을 만들지 않는다.
+    """
+    import applog
+    args = build_parser().parse_args(argv)
+    process = LOG_PROCESS.get(args.mode)
+    if process is None:
+        return main(argv)
+    applog.setup_logging(process, panda=(process == "client"))
+    return applog.run_guarded(process, lambda: main(argv))
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(cli())

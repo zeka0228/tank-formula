@@ -7,6 +7,7 @@ dist/
 *.db-wal
 *.db-shm
 save.json
+logs/
 
 # 비밀값 (.env.example만 커밋)
 .env

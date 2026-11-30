@@ -9,7 +9,11 @@
     python -X utf8 -I tools/event_log.py data/tank.db --since 2026-12-01 --format jsonl --out out/log.jsonl
     python -X utf8 -I tools/event_log.py data/tank.db --summary            # 종류별 개수
 
---format: table(기본, 사람이 읽기), jsonl(한 줄에 한 이벤트), csv(엑셀용, UTF-8 BOM)
+    python -X utf8 -I tools/event_log.py data/tank.db --format txt --limit 0 --out logs/event_log.txt  # 분석용 TXT
+    python -X utf8 -I tools/event_log.py data/tank.db --errors --format txt     # 경고와 오류만 (traceback 포함)
+
+--format: table(기본, 사람이 읽기), txt(자르지 않은 전체 텍스트, traceback 포함), jsonl(한 줄에 한 이벤트),
+          csv(엑셀용, UTF-8 BOM)
 --limit 0이면 조건에 맞는 것을 모두 (기본 50). 결과는 항상 오래된 순.
 """
 
@@ -77,6 +81,30 @@ def write_table(events: Iterable[dict[str, Any]], out: TextIO) -> None:
         out.write(f"{e['at']}  {e['level']:<5}  {e['kind']:<16} {match:<6} {e['nickname'] or '-':<16} {data}\n")
 
 
+def write_txt(events: Iterable[dict[str, Any]], out: TextIO) -> None:
+    """분석용 텍스트: 한 이벤트를 머리줄 + 들여 쓴 세부 내용으로, 자르지 않는다.
+
+    data 안의 traceback은 줄바꿈을 살려 그대로 붙인다 (오류 원인 찾기용).
+    """
+    for e in events:
+        head = (f"[{e['at']}] #{e['id']} {e['level'].upper()} {e['kind']}"
+                + (f" match={e['match_id']}" if e["match_id"] is not None else "")
+                + (f" player={e['nickname']}" if e["nickname"] else "")
+                + (f"(id {e['player_id']})" if e["player_id"] is not None else "")
+                + (f" peer={e['peer']}" if e["peer"] else ""))
+        out.write(head + "\n")
+        data = dict(e["data"])
+        tb = data.pop("traceback", None)
+        for k, v in data.items():
+            text = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+            out.write(f"    {k}: {text}\n")
+        if tb:
+            out.write("    traceback:\n")
+            for line in str(tb).rstrip().splitlines():
+                out.write(f"      {line}\n")
+        out.write("\n")
+
+
 def write_jsonl(events: Iterable[dict[str, Any]], out: TextIO) -> None:
     for e in events:
         out.write(json.dumps(e, ensure_ascii=False) + "\n")
@@ -89,7 +117,7 @@ def write_csv(events: Iterable[dict[str, Any]], out: TextIO) -> None:
         w.writerow([json.dumps(e[c], ensure_ascii=False) if c == "data" else e[c] for c in EVENT_COLUMNS])
 
 
-WRITERS = {"table": write_table, "jsonl": write_jsonl, "csv": write_csv}
+WRITERS = {"table": write_table, "txt": write_txt, "jsonl": write_jsonl, "csv": write_csv}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -106,6 +134,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--format", choices=sorted(WRITERS), default="table")
     p.add_argument("--out", help="파일로 저장 (없으면 화면에 출력)")
     p.add_argument("--summary", action="store_true", help="종류별 개수만")
+    p.add_argument("--errors", action="store_true", help="경고(warn)와 오류(error)만")
     args = p.parse_args(argv)
 
     filters = dict(kind=args.kind, nickname=args.nick, match_id=args.match, player_id=args.player,
@@ -121,7 +150,13 @@ def main(argv: list[str] | None = None) -> int:
             for kind, n, first, last in rows:
                 print(f"{kind:<18} {n:>7}  {first} ~ {last}")
             return 0
-        events = fetch(conn, filters, args.limit)
+        if args.errors and not args.level:
+            # 수준 두 개를 고르는 조건이 없으므로 전부 읽은 뒤 거른다 (limit은 거른 뒤에 적용)
+            events = [e for e in fetch(conn, filters, 0) if e["level"] in ("warn", "error")]
+            if args.limit > 0:
+                events = events[-args.limit:]
+        else:
+            events = fetch(conn, filters, args.limit)
     except sqlite3.OperationalError as exc:
         print(f"이벤트 로그를 읽을 수 없습니다 (마이그레이션 004 전의 DB?): {exc}", file=sys.stderr)
         return 2
