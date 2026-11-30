@@ -478,6 +478,7 @@ def fizzle_puff(pos: Vec3) -> None:
 RICOCHET_COLOR = (0.62, 0.80, 1.0)     # 도탄: 차가운 하늘색 (장갑의 은빛과 한 묶음)
 CRIT_COLOR = (1.0, 0.36, 0.52)         # 치명타: 진한 분홍 (약점의 살구색과 한 묶음)
 MODULE_COLOR = (1.0, 0.72, 0.2)        # 부위 파손: 주황 (경고)
+REPAIR_COLOR = (0.47, 0.84, 0.70)      # 수리: 민트 (파손의 주황과 반대되는 안심 색)
 
 
 class TextPopup(Entity):
@@ -543,3 +544,18 @@ def module_hit(pos: Vec3, part_label: str, label: bool = True) -> None:
         Spark(pos, v, color.rgba(*MODULE_COLOR, 1), size=0.22, life=0.8)
     if label:
         TextPopup(pos, f"{part_label} 파손", MODULE_COLOR, size=30, height=3.4)
+
+
+def repair_fx(pos: Vec3, part_label: str, label: bool = True) -> None:
+    """부위 수리: 민트색 번쩍임과 위로 솟는 민트·흰색 반짝이. 글자는 "<부위> 수리".
+
+    파손(module_hit)의 검은 연기·주황 조각과 반대로, 밝은 색이 위로 올라가게 해서 한눈에 "고쳐졌다"로 읽힌다.
+    """
+    Flash(pos, 2.6, life=0.35, col=(*REPAIR_COLOR, 0.8))
+    Puff(pos, size=0.4, grow=2.0, life=0.6, rise=1.2, col=(1.0, 1.0, 1.0, 0.55))
+    seed = int(pos[0] * 13 + pos[2] * 7 + 5) & 0xFFFF
+    for i, v in enumerate(cone_velocities(seed, (0.0, 1.0, 0.0), 12, 7.0, spread=0.55)):
+        col = color.rgba(1.0, 1.0, 1.0, 1) if i % 3 == 0 else color.rgba(*REPAIR_COLOR, 1)
+        Spark(pos, v, col, size=0.2, life=0.9)
+    if label:
+        TextPopup(pos, f"{part_label} 수리", REPAIR_COLOR, size=30, height=3.4)
