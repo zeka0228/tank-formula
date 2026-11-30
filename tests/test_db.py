@@ -422,7 +422,8 @@ def test_migration_twice_is_safe(tmp_path):
         assert s.verify_token("alice", "t") == a
     conn = sqlite3.connect(path)
     assert apply_migrations(conn) == []
-    assert current_version(conn) == 3   # 001_init, 002_xp, 003_accounts
+    # 가장 큰 마이그레이션 파일 번호까지 적용됨 (새 파일이 생겨도 고칠 필요 없게)
+    assert current_version(conn) == max(int(p.name[:3]) for p in dbmod.MIGRATIONS_DIR.glob("[0-9][0-9][0-9]_*.sql"))
     assert conn.execute("SELECT COUNT(*) FROM schema_version").fetchone()[0] == 1
     conn.close()
 
