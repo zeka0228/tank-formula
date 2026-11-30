@@ -32,7 +32,7 @@ import threading
 import time as _time
 from typing import Callable
 
-from ursina import (Button, Entity, InputField, Text, Ursina, application, camera, color, destroy,
+from ursina import (Button, Entity, InputField, Mesh, Text, Ursina, application, camera, color, destroy,
                     scene as u_scene, time, window)
 from ursina.models.procedural.quad import Quad
 
@@ -144,6 +144,60 @@ def avatar(parent, x_px: float, y_px: float, size_px: float, nick: str, color_id
     t = label(parent, mm.initial(nick), x_px, y_px, scale=size_px / 40, col=theme.TEXT_ON_ACCENT, origin=(0, 0))
     t.z = -0.03
     return e
+
+
+class Switch(Entity):
+    """ON/OFF 스위치 (설정 화면). 켜지면 하늘색 바탕에 손잡이가 오른쪽, 꺼지면 회색 바탕에 왼쪽.
+
+    x_px, y_px는 가운데. 누르면 on_click을 부르고, 실제 상태는 set()으로 바꾼다 (설정 값이 원본).
+    """
+
+    W, H = 112, 48
+
+    def __init__(self, parent, x_px: float, y_px: float, on_click: Callable[[], None]):
+        super().__init__(parent=parent)
+        w, h = self.W, self.H
+        self.cx, self.cy = x_px, y_px
+        self.track = Button(parent=self, model=Quad(radius=0.5, aspect=w / h), position=(ux(x_px), uy(y_px), -0.02),
+                            scale=(w * PX, h * PX), color=theme.BAR_BG)
+        self.track.on_click = on_click
+        self.knob = Entity(parent=self, model=Quad(radius=0.5), scale=((h - 10) * PX, (h - 10) * PX),
+                           color=theme.TEXT_ON_ACCENT, position=(ux(x_px), uy(y_px), -0.03))
+        self.word = label(self, "", x_px, y_px, scale=0.7, origin=(0, 0))
+        self.word.z = -0.03
+        self.on = None
+
+    def set(self, on: bool) -> None:
+        if on == self.on:
+            return
+        first = self.on is None
+        self.on = on
+        w, h = self.W, self.H
+        off = (w - h) / 2                     # 가운데에서 손잡이까지
+        knob_x = ux(self.cx + (off if on else -off))
+        if first:
+            self.knob.x = knob_x
+        else:
+            self.knob.animate_x(knob_x, duration=0.12)
+        self.track.color = theme.ACCENT if on else theme.rgb(205, 200, 228)
+        self.track.highlight_color = theme.ACCENT_DARK if on else theme.LAVENDER
+        self.word.text = "ON" if on else "OFF"
+        self.word.x = ux(self.cx + (-off / 1.6 if on else off / 1.6))
+        self.word.color = theme.TEXT_ON_ACCENT if on else theme.PURPLE_TEXT
+
+
+def arrow_button(parent, x_px: float, y_px: float, direction: int, on_click: Callable[[], None]) -> Button:
+    """좌(-1)/우(+1) 화살표 버튼: 옅은 하늘색 동그라미 안에 남색 삼각형 (글꼴에 ◀▶가 없어도 보이게 직접 그린다)."""
+    size = 52
+    b = Button(parent=parent, model=Quad(radius=0.5), position=(ux(x_px), uy(y_px), -0.02),
+               scale=(size * PX, size * PX), color=theme.BUTTON_SOFT, highlight_color=theme.LAVENDER_SOFT)
+    b.on_click = on_click
+    d = 1 if direction > 0 else -1
+    tri = Mesh(vertices=[(d * 0.5, 0, 0), (-d * 0.35, 0.55, 0), (-d * 0.35, -0.55, 0)],
+               triangles=[(0, 1, 2) if d < 0 else (0, 2, 1)])
+    Entity(parent=parent, model=tri, double_sided=True, color=theme.ACCENT_DARK,
+           position=(ux(x_px + d * 2), uy(y_px), -0.03), scale=(18 * PX, 18 * PX))
+    return b
 
 
 # ---------------------------------------------------------------------------
@@ -1045,41 +1099,63 @@ class MainMenu(Entity):
 
     # 설정 -------------------------------------------------------------------------
     def _page_settings(self, root) -> None:
+        """설정: 켜고 끄는 것은 ON/OFF 스위치, 곡과 음량은 좌우 화살표로 고른다."""
         x = 48 + 40
         label(root, "이 PC에만 저장됩니다 (data/client.json).", x, TOP + 110, scale=0.72, col=theme.TEXT_SUB)
         self.settings_values = {}
+        self.switches = {}
         rows = [("sound", "소리"), ("track", "배경 음악"), ("bgm", "배경 음악 음량"), ("sfx", "효과음 음량"),
                 ("fps", "FPS 표시")]
+        w = 860
         for i, (key, title) in enumerate(rows):
-            y = TOP + 180 + i * 84
-            box(root, x, y - 36, 760, 72, col=theme.PANEL_SOFT)
-            label(root, title, x + 24, y, scale=0.9)
-            if key in ("sound", "track", "fps"):
-                make_button(root, "바꾸기", x + 650, y, 150, 50, on_click=(lambda k=key: self._toggle(k)),
-                            primary=False, text_scale=0.85)
+            y = TOP + 180 + i * 88
+            box(root, x, y - 38, w, 76, col=theme.PANEL_SOFT)
+            label(root, title, x + 28, y, scale=0.9)
+            if key in ("sound", "fps"):
+                self.switches[key] = Switch(root, x + w - 90, y, on_click=(lambda k=key: self._toggle(k)))
+                continue
+            # 화살표 두 개 사이에 값 (곡 이름 또는 음량)
+            left, right = x + 440, x + w - 60
+            if key == "track":
+                arrow_button(root, left, y, -1, lambda: self._track(-1))
+                arrow_button(root, right, y, 1, lambda: self._track(1))
             else:
-                make_button(root, "-", x + 560, y, 60, 50, on_click=(lambda k=key: self._step(k, -1)), primary=False)
-                make_button(root, "+", x + 690, y, 60, 50, on_click=(lambda k=key: self._step(k, 1)), primary=False)
-            self.settings_values[key] = label(root, "", x + 400, y, scale=0.9, col=theme.ACCENT_DARK, origin=(0.5, 0))
+                arrow_button(root, left, y, -1, (lambda k=key: self._step(k, -1)))
+                arrow_button(root, right, y, 1, (lambda k=key: self._step(k, 1)))
+                bar = XpBarView(root, (left + right) / 2 - 90, y + 22, 180, 8)
+                self.settings_values[key + "_bar"] = bar
+            self.settings_values[key] = label(root, "", (left + right) / 2, y - (8 if key != "track" else 0),
+                                              scale=0.9 if key == "track" else 0.85, col=theme.ACCENT_DARK,
+                                              origin=(0, 0))
         self._refresh_settings()
 
     def _refresh_settings(self) -> None:
         cfg = self.cfg
         v = self.settings_values
-        v["sound"].text = "꺼짐" if cfg.muted else "켜짐"
-        v["track"].text = audio.bgm_title(cfg.bgm_track)
+        self.switches["sound"].set(not cfg.muted)
+        self.switches["fps"].set(cfg.show_fps)
+        names = audio.bgm_names()
+        cur = cfg.bgm_track if cfg.bgm_track in names else names[0]
+        v["track"].text = f"{audio.bgm_title(cur)}   {names.index(cur) + 1} / {len(names)}"
         v["bgm"].text = f"{round(cfg.bgm_volume * 100)}%"
         v["sfx"].text = f"{round(cfg.sfx_volume * 100)}%"
-        v["fps"].text = "켜짐" if cfg.show_fps else "꺼짐"
+        v["bgm_bar"].set_ratio(cfg.bgm_volume)
+        v["sfx_bar"].set_ratio(cfg.sfx_volume)
 
     def _toggle(self, key: str) -> None:
+        """ON/OFF 스위치 (소리, FPS 표시)."""
         if key == "sound":
             self.cfg.muted = self.shell.audio.toggle_mute()
-        elif key == "track":
-            # 다음 곡으로 넘긴다. 고른 곡은 설정 파일에 남아 다음에 켤 때도 그 곡이 나온다
-            self.cfg.bgm_track = self.shell.audio.next_bgm()
         else:
             self.cfg.show_fps = not self.cfg.show_fps
+        self.cfg.save()
+        self._refresh_settings()
+        self.shell.audio.play("click")
+
+    def _track(self, d: int) -> None:
+        """배경 음악 화살표: 이전(-1)/다음(+1) 곡으로 바꾸고 바로 튼다. 고른 곡은 다음에 켤 때도 나온다."""
+        name = mm.step_track(audio.bgm_names(), self.shell.audio.bgm, d)
+        self.cfg.bgm_track = self.shell.audio.set_bgm(name)
         self.cfg.save()
         self._refresh_settings()
         self.shell.audio.play("click")

@@ -421,3 +421,15 @@ def parse_xp(text: str) -> int | None:
 def initial(nick: str) -> str:
     """프로필 동그라미에 쓰는 첫 글자 (없으면 '?')."""
     return nick[:1].upper() if nick else "?"
+
+
+def step_track(names: list[str], current: str, d: int) -> str:
+    """설정 화면 배경 음악 화살표: names에서 current의 d칸 옆 곡 (양 끝은 반대쪽으로 돈다).
+
+    곡 목록은 client/audio.BGM_TRACKS에서 받아 오므로 곡이 늘어나도 그대로 쓴다. 모르는 곡이면 첫 곡.
+    """
+    if not names:
+        return current
+    if current not in names:
+        return names[0]
+    return names[(names.index(current) + d) % len(names)]

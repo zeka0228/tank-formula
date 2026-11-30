@@ -208,17 +208,27 @@ def main() -> int:
     step(2)
     m._step("bgm", -1)
     assert orig_load(cfg_path).bgm_volume == 0.9
-    # 설정: 배경 음악 바꾸기 → 화면의 곡 이름과 파일의 곡이 바뀌고, 한 번 더 누르면 처음 곡으로 돌아온다
+    # 설정: 배경 음악 화살표 → 화면의 곡 이름과 파일의 곡이 바뀌고, 왼쪽 화살표로 처음 곡으로 돌아온다
     from client import audio as audio_mod
-    first, second = audio_mod.bgm_names()[:2]
-    assert m.settings_values["track"].text == audio_mod.bgm_title(first)
-    m._toggle("track")
+    names = audio_mod.bgm_names()
+    first, second = names[0], names[1]
+    assert m.settings_values["track"].text.startswith(audio_mod.bgm_title(first))
+    m._track(1)
     step(2)
     assert shell.audio.bgm == second and orig_load(cfg_path).bgm_track == second
-    assert m.settings_values["track"].text == audio_mod.bgm_title(second)
-    shot("08_settings_track")
-    m._toggle("track")
+    assert m.settings_values["track"].text.startswith(audio_mod.bgm_title(second))
+    m._track(-1)
+    m._track(-1)                    # 첫 곡에서 왼쪽 → 마지막 곡
+    assert shell.audio.bgm == names[-1]
+    m._track(1)
     assert shell.audio.bgm == first and orig_load(cfg_path).bgm_track == first
+    # ON/OFF 스위치: FPS 켜기 → 파일에 저장, 스위치가 ON
+    assert m.switches["fps"].on is False and m.switches["sound"].on is True
+    m._toggle("fps")
+    step(10)
+    assert orig_load(cfg_path).show_fps and m.switches["fps"].on
+    shot("08_settings_switch")
+    m._toggle("fps")
     m.input("escape")
     step(2)
     assert m.page == "home"

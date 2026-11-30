@@ -242,3 +242,13 @@ def test_config_bgm_track_roundtrip_and_fallback(tmp_path):
     p.write_text(json.dumps({"bgm_track": "없는 곡"}), encoding="utf-8")
     assert mm.ClientConfig.load(p).bgm_track == audio.BGM
     assert mm.ClientConfig().bgm_track == audio.BGM
+
+
+def test_step_track_wraps_and_follows_list():
+    """설정 화면 배경 음악 화살표: 곡 목록이 늘어나도 그대로 돈다."""
+    names = ["a", "b", "c"]
+    assert mm.step_track(names, "a", 1) == "b"
+    assert mm.step_track(names, "c", 1) == "a"
+    assert mm.step_track(names, "a", -1) == "c"
+    assert mm.step_track(names, "zzz", 1) == "a"
+    assert mm.step_track([], "a", 1) == "a"
