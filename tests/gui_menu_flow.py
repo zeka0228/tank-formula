@@ -208,6 +208,17 @@ def main() -> int:
     step(2)
     m._step("bgm", -1)
     assert orig_load(cfg_path).bgm_volume == 0.9
+    # 설정: 배경 음악 바꾸기 → 화면의 곡 이름과 파일의 곡이 바뀌고, 한 번 더 누르면 처음 곡으로 돌아온다
+    from client import audio as audio_mod
+    first, second = audio_mod.bgm_names()[:2]
+    assert m.settings_values["track"].text == audio_mod.bgm_title(first)
+    m._toggle("track")
+    step(2)
+    assert shell.audio.bgm == second and orig_load(cfg_path).bgm_track == second
+    assert m.settings_values["track"].text == audio_mod.bgm_title(second)
+    shot("08_settings_track")
+    m._toggle("track")
+    assert shell.audio.bgm == first and orig_load(cfg_path).bgm_track == first
     m.input("escape")
     step(2)
     assert m.page == "home"

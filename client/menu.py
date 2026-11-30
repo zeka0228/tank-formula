@@ -13,7 +13,7 @@
         ├─ 대전 기록                  ─ 최근 판 (상대, 결과, 경험치, 명중)
         ├─ 함수 도감 · 연습
         ├─ 프로필 편집                ─ 닉네임, 한 줄 소개, 프로필 색, 비밀번호 (호스트 DB에 저장)
-        ├─ 설정                       ─ 소리, 음량, FPS
+        ├─ 설정                       ─ 소리, 배경 음악 고르기, 음량, FPS
         ├─ 계정                       ─ 로그인 / 회원가입 (호스트 주소 포함), 로그아웃 (S-030)
         └─ 개발자 모드 (TANK_DEV=1)   ─ 아무 플레이어의 경험치·레벨 정하기 (호스트 --dev-key 필요)
 
@@ -358,7 +358,7 @@ class MainMenu(Entity):
                  ("history", "대전 기록", "최근 판과 얻은 경험치", theme.CREAM, theme.CREAM_SOFT),
                  ("dex", "함수 도감 · 연습", "레벨별 함수와 예시 식", theme.LAVENDER, theme.LAVENDER_SOFT),
                  ("edit", "프로필 편집", "닉네임, 소개, 프로필 색, 비밀번호", theme.PINK, theme.PINK_SOFT),
-                 ("settings", "설정", "소리, 음량, FPS 표시", theme.PURPLE_TEXT, theme.PANEL_SOFT)]
+                 ("settings", "설정", "소리, 배경 음악, 음량, FPS 표시", theme.PURPLE_TEXT, theme.PANEL_SOFT)]
         for i, (key, title, sub, col, tint) in enumerate(items):
             r, c = divmod(i, 2)
             tile(root, gx + c * (gw + 20), cy + r * 120, gw, 104, title, sub,
@@ -1048,12 +1048,13 @@ class MainMenu(Entity):
         x = 48 + 40
         label(root, "이 PC에만 저장됩니다 (data/client.json).", x, TOP + 110, scale=0.72, col=theme.TEXT_SUB)
         self.settings_values = {}
-        rows = [("sound", "소리"), ("bgm", "배경 음악 음량"), ("sfx", "효과음 음량"), ("fps", "FPS 표시")]
+        rows = [("sound", "소리"), ("track", "배경 음악"), ("bgm", "배경 음악 음량"), ("sfx", "효과음 음량"),
+                ("fps", "FPS 표시")]
         for i, (key, title) in enumerate(rows):
-            y = TOP + 190 + i * 90
-            box(root, x, y - 38, 760, 76, col=theme.PANEL_SOFT)
+            y = TOP + 180 + i * 84
+            box(root, x, y - 36, 760, 72, col=theme.PANEL_SOFT)
             label(root, title, x + 24, y, scale=0.9)
-            if key in ("sound", "fps"):
+            if key in ("sound", "track", "fps"):
                 make_button(root, "바꾸기", x + 650, y, 150, 50, on_click=(lambda k=key: self._toggle(k)),
                             primary=False, text_scale=0.85)
             else:
@@ -1066,6 +1067,7 @@ class MainMenu(Entity):
         cfg = self.cfg
         v = self.settings_values
         v["sound"].text = "꺼짐" if cfg.muted else "켜짐"
+        v["track"].text = audio.bgm_title(cfg.bgm_track)
         v["bgm"].text = f"{round(cfg.bgm_volume * 100)}%"
         v["sfx"].text = f"{round(cfg.sfx_volume * 100)}%"
         v["fps"].text = "켜짐" if cfg.show_fps else "꺼짐"
@@ -1073,6 +1075,9 @@ class MainMenu(Entity):
     def _toggle(self, key: str) -> None:
         if key == "sound":
             self.cfg.muted = self.shell.audio.toggle_mute()
+        elif key == "track":
+            # 다음 곡으로 넘긴다. 고른 곡은 설정 파일에 남아 다음에 켤 때도 그 곡이 나온다
+            self.cfg.bgm_track = self.shell.audio.next_bgm()
         else:
             self.cfg.show_fps = not self.cfg.show_fps
         self.cfg.save()
@@ -1119,6 +1124,7 @@ class Shell(Entity):
         if self.cfg.muted and not self.audio.muted:
             self.audio.toggle_mute()
         self.audio.set_volumes(self.cfg.bgm_volume, self.cfg.sfx_volume)
+        self.audio.set_bgm(self.cfg.bgm_track)
         self.audio.start_bgm()
         self.session = None
         self.local_seed: int | None = None    # 로컬 대전 지형 시드 고정 (테스트용, None이면 무작위)
