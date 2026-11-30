@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import math
+import random
 from dataclasses import dataclass
 
 from core.types import Vec3
@@ -77,17 +78,21 @@ def follow_pose(target: Vec3, body_yaw: float, orbit: Orbit) -> tuple[Vec3, Vec3
 
 
 def chase_pose(shell: Vec3, prev: Vec3) -> tuple[Vec3, Vec3]:
-    """날아가는 포탄을 뒤에서 따라가는 카메라 (위치, 바라볼 점).
+    """날아가는 포탄을 비스듬히 뒤에서 따라가는 카메라 (위치, 바라볼 점).
 
-    진행 방향의 수평 성분 뒤 10 m, 위 4 m에 선다. 수직으로만 움직이면 방향을 못 정하므로
-    이전 프레임 방향이 없을 때는 포탄 위쪽에서 내려다본다.
+    진행 방향의 수평 성분 뒤 11 m, 오른쪽 7 m, 위 4 m에 서서 포탄보다 조금 앞을 본다.
+    바로 뒤에서 보면 궤적 꼬리가 한 점으로 겹쳐 보이므로 옆으로 비켜 서서 곡선이 드러나게 한다.
+    수직으로만 움직이면 방향을 못 정하므로 그때는 옆 위쪽에서 본다.
     """
     dx, dz = shell[0] - prev[0], shell[2] - prev[2]
     n = math.hypot(dx, dz)
     if n < 1e-6:
-        return (shell[0], shell[1] + 12.0, shell[2] - 8.0), shell
+        return (shell[0] + 9.0, shell[1] + 5.0, shell[2] - 9.0), shell
     ux, uz = dx / n, dz / n
-    return (shell[0] - ux * 10.0, shell[1] + 4.0, shell[2] - uz * 10.0), shell
+    rx, rz = uz, -ux     # 진행 방향의 오른쪽 (scene.right_vec과 같은 약속)
+    pos = (shell[0] - ux * 11.0 + rx * 7.0, shell[1] + 4.0, shell[2] - uz * 11.0 + rz * 7.0)
+    look = (shell[0] + ux * 3.0, shell[1], shell[2] + uz * 3.0)
+    return pos, look
 
 
 def look_rotation(pos: Vec3, target: Vec3) -> tuple[float, float]:
@@ -101,6 +106,14 @@ def look_rotation(pos: Vec3, target: Vec3) -> tuple[float, float]:
     yaw = math.degrees(math.atan2(dx, dz)) if horiz > 1e-9 else 0.0
     pitch = math.degrees(math.atan2(-dy, horiz)) if (horiz > 1e-9 or abs(dy) > 1e-9) else 0.0
     return pitch, yaw
+
+
+def shake_offset_amplitude(amplitude: float, left: float, total: float) -> float:
+    """흔들림 세기: 남은 시간 비율의 제곱으로 줄어든다 (처음 세고 빠르게 잦아듦)."""
+    if total <= 0 or left <= 0:
+        return 0.0
+    k = min(1.0, left / total)
+    return amplitude * k * k
 
 
 def smooth_factor(dt: float, rate: float = 6.0) -> float:
@@ -129,6 +142,9 @@ class CameraRig(Entity):
         self._hold_until = 0.0
         self._clock = 0.0
         self._look = UVec3(0, 0, 0)
+        self._shake_amp = 0.0       # 흔들림 세기 (m)
+        self._shake_left = 0.0      # 남은 흔들림 시간 (초)
+        self._shake_total = 1.0
         # 카메라를 이 엔티티에 붙이지 않고 매 프레임 world_position을 직접 정한다
         camera.fov = 70
 
@@ -152,6 +168,11 @@ class CameraRig(Entity):
         self.mode = "hold"
         self._shell_pos = impact
         self._hold_until = self._clock + HOLD_AFTER_IMPACT
+
+    def shake(self, amplitude: float, duration: float) -> None:
+        """카메라를 잠깐 흔든다 (발사, 폭발). 더 센 흔들림이 오면 그것으로 바꾼다."""
+        if amplitude >= self._shake_amp * (self._shake_left / self._shake_total if self._shake_total else 0):
+            self._shake_amp, self._shake_left, self._shake_total = amplitude, duration, max(1e-6, duration)
 
     @property
     def view_yaw_world(self) -> float:
@@ -190,6 +211,11 @@ class CameraRig(Entity):
         camera.world_position = camera.world_position + (UVec3(*pos) - camera.world_position) * k
         self._look = self._look + (UVec3(*look) - self._look) * k
         self._aim_camera()
+        if self._shake_left > 0:
+            self._shake_left = max(0.0, self._shake_left - time.dt)
+            amp = shake_offset_amplitude(self._shake_amp, self._shake_left, self._shake_total)
+            camera.world_position += UVec3(random.uniform(-amp, amp), random.uniform(-amp, amp),
+                                           random.uniform(-amp, amp))
 
     def _aim_camera(self) -> None:
         """카메라가 self._look을 기울기 없이 바라보게 한다."""

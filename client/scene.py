@@ -374,6 +374,11 @@ class TankView(Entity):
         self.position = to_u(pos)
         self.rotation_y = yaw_to_rotation_y(yaw_deg)
 
+    def recoil(self) -> None:
+        """발사 반동: 포신이 뒤로 0.35 m 밀렸다가 돌아온다."""
+        self.barrel.z = -0.35
+        self.barrel.animate_z(0, duration=0.35)
+
     def set_marker(self, visible: bool) -> None:
         """차례 표시 마름모를 켜고 끈다."""
         self.marker.enabled = visible
@@ -458,52 +463,6 @@ class PathLine(Entity):
         self.bright.enabled = False
         self.faint.enabled = False
         self.end_marker.enabled = False
-
-
-class ShellView(Entity):
-    """날아가는 포탄과 꼬리 궤적."""
-
-    TRAIL_MAX = 120
-
-    def __init__(self, **kwargs):
-        super().__init__(model="sphere", color=color.rgb32(255, 220, 120), scale=0.45, unlit=True, **kwargs)
-        self.trail_points: list[Vec3] = []
-        self.trail = Entity(unlit=True, color=color.rgba32(255, 200, 120, 170))
-
-    def move_to(self, pos: Vec3) -> None:
-        """포탄을 옮기고 꼬리에 점을 더한다."""
-        self.position = to_u(pos)
-        if not self.trail_points or math.dist(self.trail_points[-1], pos) > 0.3:
-            self.trail_points.append(pos)
-            self.trail_points = self.trail_points[-self.TRAIL_MAX:]
-        if len(self.trail_points) >= 2:
-            self.trail.model = Mesh(vertices=self.trail_points, mode="line", thickness=3, static=False)
-
-    def remove(self) -> None:
-        """포탄과 꼬리를 지운다."""
-        destroy(self.trail)
-        destroy(self)
-
-
-class Explosion(Entity):
-    """착탄 폭발: 커지면서 투명해지는 구. 0.8초 뒤 스스로 사라진다."""
-
-    DURATION = 0.8
-
-    def __init__(self, pos: Vec3, big: bool = False, **kwargs):
-        super().__init__(model="sphere", position=to_u(pos), color=color.rgba32(255, 170, 60, 230),
-                         scale=0.5, unlit=True, **kwargs)
-        self.age = 0.0
-        self.max_scale = 7.0 if big else 4.5
-
-    def update(self) -> None:
-        """매 프레임 크기와 투명도를 바꾼다."""
-        self.age += time.dt
-        k = min(1.0, self.age / self.DURATION)
-        self.scale = 0.5 + (self.max_scale - 0.5) * (1 - (1 - k) ** 3)
-        self.color = color.rgba(1.0, 0.65 - 0.4 * k, 0.25, 0.9 * (1 - k))
-        if k >= 1.0:
-            destroy(self)
 
 
 def make_points(samples: Iterable[tuple[float, Vec3]]) -> list[Vec3]:

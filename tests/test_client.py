@@ -249,7 +249,8 @@ def test_look_rotation_faces_target(target):
 def test_chase_pose_and_smooth():
     """포탄 추적: 진행 방향 뒤쪽 위에서 포탄을 본다. 보간 계수는 0~1."""
     pos, look = camera.chase_pose((10.0, 5.0, 0.0), (9.0, 5.0, 0.0))
-    assert pos[0] < 10 and pos[1] > 5 and look == (10.0, 5.0, 0.0)
+    assert pos[0] < 10 and pos[1] > 5 and look[0] > 10 and look[1] == 5.0
+    assert pos[2] != 0.0   # 옆으로 비켜 서야 궤적 곡선이 보인다
     pos, _ = camera.chase_pose((0.0, 5.0, 0.0), (0.0, 4.0, 0.0))   # 수직 이동
     assert pos[1] > 5
     assert 0 < camera.smooth_factor(1 / 60) < 1
@@ -452,3 +453,78 @@ def test_sky_gradient_and_clouds():
     assert sum(rows[0]) < sum(rows[40])
     assert scene.cloud_layout(3) == scene.cloud_layout(3)
     assert all(100 < math.hypot(x, z) < 200 and y > 30 for x, y, z, _ in scene.cloud_layout(3))
+
+
+# ---------------------------------------------------------------------------
+# effects (시각 효과 계산)
+# ---------------------------------------------------------------------------
+
+from client import effects  # noqa: E402
+
+
+def test_ballistic_step_falls_and_drags():
+    """입자는 중력으로 떨어지고, 저항이 있으면 느려진다."""
+    p, v = effects.ballistic_step((0, 0, 0), (2.0, 0.0, 0.0), 0.5, gravity=10.0)
+    assert p == pytest.approx((1.0, -2.5, 0.0)) and v == pytest.approx((2.0, -5.0, 0.0))
+    _, v2 = effects.ballistic_step((0, 0, 0), (2.0, 0.0, 0.0), 0.5, gravity=0.0, drag=1.0)
+    assert v2[0] == pytest.approx(1.0)
+
+
+def test_trail_colors_fade_to_tail():
+    """꼬리 색: 포탄 쪽은 밝고 불투명, 지나온 길은 옅게 남고, 출발점은 투명."""
+    cols = effects.trail_colors(60)
+    assert len(cols) == 60
+    assert cols[-1][3] == 1.0 and cols[0][3] == 0.0
+    assert 0.2 < cols[20][3] < 0.5          # 오래된 구간도 보일 만큼 남는다
+    assert cols[-1][3] > cols[-15][3] > cols[20][3]
+    assert effects.trail_colors(0) == [] and len(effects.trail_colors(1)) == 1
+
+
+def test_ribbon_mesh_faces_camera():
+    """궤적 띠: 점마다 정점 2개, 폭은 꼬리에서 머리로 넓어지고, 카메라 방향과 수직으로 벌어진다."""
+    pts = [(float(i), 0.0, 0.0) for i in range(5)]
+    verts, tris = effects.ribbon_mesh_data(pts, (2.0, 0.0, -10.0), 0.4, 0.1)
+    assert len(verts) == 10 and len(tris) == 8
+    width = lambda i: math.dist(verts[2 * i], verts[2 * i + 1])
+    assert width(0) == pytest.approx(0.1) and width(4) == pytest.approx(0.4)
+    # 카메라가 -z 쪽에 있으므로 띠는 위아래(y)로 벌어진다
+    assert abs(verts[0][1] - verts[1][1]) == pytest.approx(0.1) and verts[0][2] == pytest.approx(0.0)
+    assert effects.ribbon_mesh_data(pts[:1], (0, 0, 0), 1, 1) == ([], [])
+    # 카메라가 진행 방향 위에 있어도 (옆 방향을 못 정해도) 오류 없이 만든다
+    v2, _ = effects.ribbon_mesh_data(pts, (-5.0, 0.0, 0.0), 0.4, 0.1)
+    assert len(v2) == 10 and all(math.isfinite(c) for v in v2 for c in v)
+
+
+def test_ring_mesh_and_life():
+    """충격파 고리 메시: 정점 2n개, 삼각형 2n개, 반지름 범위 안. 수명 비율은 0~1."""
+    v, t = effects.ring_mesh_data(0.8, 1.0, segments=12)
+    assert len(v) == 24 and len(t) == 24
+    assert all(0.8 - 1e-9 <= math.hypot(x, z) <= 1.0 + 1e-9 for x, _, z in v)
+    assert max(max(tri) for tri in t) < len(v)
+    assert effects.life_fraction(0.5, 1.0) == 0.5 and effects.life_fraction(3, 1) == 1.0
+    assert effects.life_fraction(1, 0) == 1.0
+    assert effects.ease_out(0) == 0 and effects.ease_out(1) == 1
+
+
+@pytest.mark.parametrize("d", [(0, 0, 1), (1, 0, 0), (0, 1, 0), (1, -1, 2)])
+def test_direction_rotation_points_model_forward(d):
+    """direction_rotation으로 돌린 모형의 정면(+z)이 d 방향을 본다."""
+    rx, ry = effects.direction_rotation(d)
+    p, y = math.radians(rx), math.radians(ry)
+    fwd = (math.sin(y) * math.cos(p), -math.sin(p), math.cos(y) * math.cos(p))
+    n = math.sqrt(sum(c * c for c in d))
+    assert close(fwd, tuple(c / n for c in d), 1e-9)
+
+
+def test_debris_upward_and_repeatable():
+    """파편은 위쪽으로 튀고, 같은 seed면 같은 모양."""
+    vs = effects.debris_velocities(5, 12, 10.0)
+    assert len(vs) == 12 and all(v[1] > 0 for v in vs)
+    assert vs == effects.debris_velocities(5, 12, 10.0)
+
+
+def test_shake_amplitude_decays():
+    """카메라 흔들림은 시간이 지날수록 줄어 0이 된다."""
+    assert camera.shake_offset_amplitude(1.0, 0.5, 0.5) == 1.0
+    assert camera.shake_offset_amplitude(1.0, 0.25, 0.5) == pytest.approx(0.25)
+    assert camera.shake_offset_amplitude(1.0, 0.0, 0.5) == 0.0
