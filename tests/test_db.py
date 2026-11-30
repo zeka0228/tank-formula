@@ -80,7 +80,7 @@ def _play_one_match(store: Store, level: int = 3) -> tuple[int, int, int]:
 
 def test_full_flow(store):
     p1, p2, mid = _play_one_match(store, level=3)
-    # 진행도: alice는 레벨 3 1승, bob은 레벨 3 1패. 해금은 경험치로만 (S-025): 100 xp는 아직 레벨 1
+    # 진행도: alice는 레벨 3 1승, bob은 레벨 3 1패. 해금은 경험치로만 (S-026): 100 xp는 아직 레벨 1
     assert store.progress(p1) == [(1, 0, 0), (3, 1, 0)]
     assert store.player_xp(p1) == 100 and store.player_xp(p2) == 40
     assert store.progress(p2) == [(1, 0, 0), (3, 0, 1)]
@@ -320,7 +320,7 @@ def test_async_call(store):
 
     pid, (recent, top), prog = asyncio.run(main())
     assert len(recent) == 1 and recent[0].won and top == ()
-    assert prog == [(1, 1, 0)]   # 1승(100 xp)으로는 아직 레벨 2가 안 열린다 (S-025)
+    assert prog == [(1, 1, 0)]   # 1승(100 xp)으로는 아직 레벨 2가 안 열린다 (S-026)
     assert asyncio.run(store.call("player_xp", pid)) == 100
     with pytest.raises(ValueError):
         asyncio.run(store.call("record_shot"))
@@ -513,7 +513,7 @@ def test_db_module_does_not_import_client():
 
 
 # ----------------------------------------------------------------------
-# 경험치와 레벨 (S-025)
+# 경험치와 레벨 (S-026)
 # ----------------------------------------------------------------------
 
 

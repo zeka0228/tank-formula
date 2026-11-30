@@ -96,6 +96,8 @@ class AudioPlayer:
         self._looping: set[str] = set()     # 지금 울리고 있어야 하는 반복 소리
         self._bgm_on = False
         self.background = False             # 창이 백그라운드면 True: 효과음을 내지 않고 반복 소리 음량을 0으로
+        self.music_scale = 1.0              # 설정 화면의 BGM 음량 (기본 음량에 곱함)
+        self.sfx_scale = 1.0                # 설정 화면의 효과음 음량 (반복 효과음 포함)
 
     # 읽기 ---------------------------------------------------------------------
     def _get(self, name: str, music: bool = False):
@@ -130,7 +132,7 @@ class AudioPlayer:
         sound = self._get(name)
         if sound is None:
             return
-        self._safe(lambda: (sound.setVolume(SFX_VOLUME[name] * volume), sound.play()))
+        self._safe(lambda: (sound.setVolume(SFX_VOLUME[name] * volume * self.sfx_scale), sound.play()))
 
     def play_impact(self, kind: str) -> None:
         """착탄 종류에 맞는 효과음들을 낸다."""
@@ -145,7 +147,7 @@ class AudioPlayer:
         if on:
             self._looping.add(name)
             if not self.muted:
-                self._start_loop(name, LOOP_VOLUME[name])
+                self._start_loop(name, self._loop_volume(name))
         else:
             self._looping.discard(name)
             sound = self._get(name)
@@ -159,6 +161,29 @@ class AudioPlayer:
             vol = 0.0 if self.background else volume
             self._safe(lambda: (sound.setLoop(True), sound.setVolume(vol), sound.play()))
 
+    def _loop_volume(self, name: str) -> float:
+        """반복 소리의 실제 음량 (기본 음량 × 설정 음량)."""
+        if name == BGM:
+            return BGM_VOLUME * self.music_scale
+        return LOOP_VOLUME[name] * self.sfx_scale
+
+    def set_volumes(self, music: float, sfx: float) -> None:
+        """설정 화면의 음량(0~1)을 바꾸고, 울리고 있는 반복 소리에 바로 반영한다."""
+        self.music_scale = min(1.0, max(0.0, music))
+        self.sfx_scale = min(1.0, max(0.0, sfx))
+        if self.muted or self.background:
+            return
+        playing = ([BGM] if self._bgm_on else []) + list(self._looping)
+        for name in playing:
+            sound = self._sounds.get(name)
+            if sound is not None:
+                self._safe(lambda snd=sound, v=self._loop_volume(name): snd.setVolume(v))
+
+    def stop_loops(self) -> None:
+        """BGM을 뺀 반복 소리(엔진, 포탄 비행음)를 모두 끈다. 화면을 바꿀 때 쓴다."""
+        for name in list(self._looping):
+            self.set_loop(name, False)
+
     # BGM ----------------------------------------------------------------------
     def start_bgm(self) -> None:
         """BGM을 반복 재생한다. 이미 틀었으면 아무 일도 하지 않는다."""
@@ -166,7 +191,7 @@ class AudioPlayer:
             return
         self._bgm_on = True
         if not self.muted:
-            self._start_loop(BGM, BGM_VOLUME, music=True)
+            self._start_loop(BGM, self._loop_volume(BGM), music=True)
 
     # 음소거 --------------------------------------------------------------------
     def toggle_mute(self) -> bool:
@@ -179,9 +204,9 @@ class AudioPlayer:
                     self._safe(sound.stop)
         else:
             if self._bgm_on:
-                self._start_loop(BGM, BGM_VOLUME, music=True)
+                self._start_loop(BGM, self._loop_volume(BGM), music=True)
             for name in self._looping:
-                self._start_loop(name, LOOP_VOLUME[name])
+                self._start_loop(name, self._loop_volume(name))
         return self.muted
 
     # 백그라운드 -----------------------------------------------------------------
@@ -196,8 +221,8 @@ class AudioPlayer:
         self.background = background
         if self.muted:
             return
-        playing = [(BGM, BGM_VOLUME)] if self._bgm_on else []
-        playing += [(n, LOOP_VOLUME[n]) for n in self._looping]
+        playing = [(BGM, self._loop_volume(BGM))] if self._bgm_on else []
+        playing += [(n, self._loop_volume(n)) for n in self._looping]
         for name, volume in playing:
             sound = self._sounds.get(name)
             if sound is not None:

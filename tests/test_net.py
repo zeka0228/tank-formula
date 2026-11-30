@@ -267,7 +267,7 @@ def test_hello_gets_welcome_and_profile(host_factory):
         assert isinstance(m1, Welcome) and m1.player_id == 0 and len(m1.token) == 32
         assert m2 == ProfileMsg("에이", ())
         assert (seq1, seq2) == (1, 2)
-        # 대기열 안내: 나 혼자 대기 중, 레벨 1 (S-026)
+        # 대기열 안내: 나 혼자 대기 중, 레벨 1 (S-027)
         _, m3 = await read_message(r)
         assert m3 == QueueStatus(waiting=1, level=1, gap=progression.MAX_LEVEL_GAP)
         await write_message(w, Ping(12.5), 2)
@@ -679,7 +679,7 @@ def test_main_ping_prints_rtt(host_factory, capsys):
 
 
 # ---------------------------------------------------------------------------
-# 레벨 매칭과 경험치 (S-025, S-026)
+# 레벨 매칭과 경험치 (S-026, S-027)
 # ---------------------------------------------------------------------------
 
 

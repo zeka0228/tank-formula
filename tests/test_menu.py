@@ -1,0 +1,128 @@
+"""메인 화면 데이터와 문구 테스트 (client/menu_model, 명세 변경 S-028). ursina 없이 돈다."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from client import menu_model as mm
+from core import formula
+from core.levels import get_level
+from core.types import ShotSpec
+
+
+def test_config_roundtrip(tmp_path):
+    path = tmp_path / "data" / "client.json"
+    cfg = mm.ClientConfig(nickname="alpha", host="1.2.3.4", port=9000, xp=420, muted=True,
+                          bgm_volume=0.5, sfx_volume=0.3, show_fps=True, local_level=3)
+    assert cfg.save(path)
+    back = mm.ClientConfig.load(path)
+    assert back == cfg and back.level == 3
+
+
+def test_config_missing_or_broken_file_gives_defaults(tmp_path):
+    assert mm.ClientConfig.load(tmp_path / "none.json") == mm.ClientConfig()
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json", encoding="utf-8")
+    assert mm.ClientConfig.load(bad) == mm.ClientConfig()
+    bad.write_text("[1, 2]", encoding="utf-8")
+    assert mm.ClientConfig.load(bad) == mm.ClientConfig()
+
+
+def test_config_ignores_wrong_types_and_clamps(tmp_path):
+    p = tmp_path / "c.json"
+    p.write_text(json.dumps({"nickname": 5, "xp": -50, "muted": 1, "bgm_volume": 3, "port": 0,
+                             "local_level": 9, "unknown": "x"}), encoding="utf-8")
+    cfg = mm.ClientConfig.load(p)
+    assert cfg.nickname == "" and cfg.xp == 0 and cfg.muted is False
+    assert cfg.bgm_volume == 1.0 and cfg.port == 7777 and cfg.local_level == 5
+
+
+def test_nickname_rules():
+    assert mm.nickname_error("alpha_1") is None
+    assert "2~16" in mm.nickname_error("a")
+    assert "2~16" in mm.nickname_error("a" * 17)
+    assert "영문" in mm.nickname_error("에이에이")
+
+
+def test_parse_address():
+    assert mm.parse_address("3.35.10.20") == ("3.35.10.20", 7777)
+    assert mm.parse_address(" host.example:9000 ") == ("host.example", 9000)
+    assert mm.parse_address("1.2.3.4:70000") is None
+    assert mm.parse_address("bad host") is None
+
+
+def test_local_levels_follow_xp():
+    assert mm.local_levels(0) == [1]
+    assert mm.local_levels(400) == [1, 2, 3]
+    assert mm.local_levels(0, dev=True) == [1, 2, 3, 4, 5]
+
+
+def test_profile_texts():
+    assert mm.level_title(2) == "Lv 2 포물선"
+    assert mm.xp_text(200) == "50 / 250 XP"
+    assert mm.xp_text(1300) == "1300 XP · 최고 레벨"
+    assert mm.next_unlock_text(0) == "다음 레벨까지 150 XP · 포물선: ** 거듭제곱 (3차식까지)"
+    assert mm.next_unlock_text(5000) == "모든 함수가 열렸습니다"
+    assert mm.unlocked_text(1) == "+ - * / t"
+    assert "sin" in mm.unlocked_text(3) and "**" in mm.unlocked_text(3)
+    assert mm.unlocked_text(5).endswith("z(t) if-else")
+
+
+def test_reward_lines():
+    lines = mm.reward_lines(100, 160, 2, 1, "승리")
+    assert lines[0] == "+100 XP (승리)"
+    assert lines[1] == "레벨 업! Lv 1 직선 → Lv 2 포물선"
+    assert lines[2].startswith("새로 열림: **")
+    same = mm.reward_lines(40, 40, 1, 1, "패배")
+    assert same == ["+40 XP (패배)", "Lv 1 직선 · 40 / 150 XP"]
+
+
+def test_outcome_for():
+    assert mm.outcome_for(None, 0) == "무승부"
+    assert mm.outcome_for(1, 1) == "승리"
+    assert mm.outcome_for(0, 1) == "패배"
+    assert mm.outcome_for(0, None) == "판 종료"
+
+
+@pytest.mark.parametrize("entry", mm.ENCYCLOPEDIA, ids=lambda e: f"L{e.level}")
+def test_encyclopedia_examples_pass_at_their_level(entry):
+    """도감 예시 식은 그 레벨에서 통과하고 비용 한도 안이다. 바로 아래 레벨에서는 막힌다 (새로 열린 것을 씀)."""
+    spec = ShotSpec(entry.example.get("x", "0"), entry.example.get("y", "0"), entry.example.get("z", "0"))
+    compiled = formula.compile_shot(spec, get_level(entry.level))
+    assert not isinstance(compiled, list), compiled
+    if entry.level > 1:
+        assert isinstance(formula.compile_shot(spec, get_level(entry.level - 1)), list)
+
+
+def test_wrap():
+    assert mm.wrap("가나 다라 마바", 5) == "가나 다라\n마바"
+    assert mm.wrap("짧음", 10) == "짧음"
+    assert mm.wrap("아주긴단어하나 끝", 3) == "아주긴단어하나\n끝"
+
+
+def test_gui_menu_flow():
+    """실제 Ursina 창에서 메인 화면 ↔ 로컬 대전 ↔ 온라인 매칭 화면 전환 (tests/gui_menu_flow.py).
+
+    Linux는 xvfb-run이 있을 때, 다른 OS는 TANK_GUI_TEST=1일 때만 돈다.
+    """
+    import os
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    pytest.importorskip("ursina")
+    root = Path(__file__).resolve().parent.parent
+    script = [sys.executable, "-X", "utf8", "-I", str(root / "tests" / "gui_menu_flow.py")]
+    if os.environ.get("TANK_GUI_TEST") == "1":
+        cmd = script
+    elif sys.platform.startswith("linux") and shutil.which("xvfb-run"):
+        cmd = ["xvfb-run", "-a", "-s", "-screen 0 1600x900x24", *script]
+    else:
+        pytest.skip("화면 테스트 환경 없음 (Linux는 xvfb-run, 그 밖은 TANK_GUI_TEST=1)")
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          timeout=280, cwd=root)
+    lines = [ln.strip() for ln in proc.stdout.splitlines()]
+    assert proc.returncode == 0 and "OK" in lines, (lines[-8:], proc.stderr[-2000:])

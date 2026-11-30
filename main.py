@@ -1,5 +1,6 @@
 """실행 진입점.
 
+    python main.py                               # 메인 화면 (로컬 대전, 온라인 매칭, 도감, 설정)
     python main.py local                         # 같은 PC 2인 핫시트
     python main.py host --port 7777 --db data/tank.db
     python main.py join <ip> --port 7777 --name A
@@ -27,7 +28,9 @@ DEFAULT_PORT = 7777
 def build_parser() -> argparse.ArgumentParser:
     """실행 인자 파서를 만든다. 테스트에서도 쓰도록 함수로 분리한다."""
     parser = argparse.ArgumentParser(prog="main.py", description="수식 탱크 대전")
-    sub = parser.add_subparsers(dest="mode", required=True)
+    sub = parser.add_subparsers(dest="mode")   # 모드를 안 적으면 메인 화면
+
+    sub.add_parser("menu", help="메인 화면 (기본)")
 
     local = sub.add_parser("local", help="같은 PC에서 2인 대전")
     local.add_argument("--seed", type=int, default=None, help="지형 시드 (없으면 무작위)")
@@ -161,6 +164,10 @@ def run_xp_mode(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     """인자를 읽어 모드별로 실행한다. 종료 코드를 돌려준다."""
     args = build_parser().parse_args(argv)
+    if args.mode in (None, "menu"):
+        from client.menu import run_menu   # ursina는 여기서만 불러온다
+        run_menu()
+        return 0
     if args.mode == "local":
         return run_local(args)
     if args.mode == "host":

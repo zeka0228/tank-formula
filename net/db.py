@@ -245,7 +245,7 @@ class Store:
         """판을 끝내고 승패와 레벨 진행을 갱신한다. 큐에 넣고 바로 돌아온다.
 
         final_hp의 키는 player_id다. winner_id가 None이면 무승부로 보고 승패를 세지 않는다.
-        참가자 모두에게 경험치를 주고(core/progression.match_xp), 오른 레벨을 연다 (S-025).
+        참가자 모두에게 경험치를 주고(core/progression.match_xp), 오른 레벨을 연다 (S-026).
         얻은 경험치는 바로 뒤에 match_rewards(match_id)로 읽는다 (큐 순서대로 처리되므로 반드시 보인다).
         """
         if reason not in END_REASONS:
@@ -256,7 +256,7 @@ class Store:
         """(level, wins, losses) 목록, 레벨 순. 해금된 레벨만 나온다."""
         return self._call(_progress, player_id)
 
-    # 경험치 (S-025)
+    # 경험치 (S-026)
 
     def player_xp(self, player_id: int) -> int:
         """플레이어의 누적 경험치. 레벨은 core.progression.level_for_xp로 계산한다. 없는 id면 ValueError."""
@@ -495,7 +495,7 @@ def _end_match(conn: sqlite3.Connection, match_id: int, winner_id: int | None, r
                     (pid, level_id, int(won), int(not won), now),
                 )
 
-        # 경험치: 판 시작 때 레벨로 보너스를 계산하고, 오른 만큼 레벨을 연다 (S-025)
+        # 경험치: 판 시작 때 레벨로 보너스를 계산하고, 오른 만큼 레벨을 연다 (S-026)
         xps = {pid: conn.execute("SELECT xp FROM players WHERE id = ?", (pid,)).fetchone()[0] for pid in pids}
         before = {pid: progression.level_for_xp(xp) for pid, xp in xps.items()}
         for pid in pids:

@@ -1,4 +1,4 @@
-"""경험치, 레벨, 매칭 규칙 테스트 (core/progression, 명세 변경 S-025, S-026)."""
+"""경험치, 레벨, 매칭 규칙 테스트 (core/progression, 명세 변경 S-026, S-027)."""
 
 from __future__ import annotations
 
