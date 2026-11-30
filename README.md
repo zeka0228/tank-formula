@@ -91,12 +91,13 @@ python -X utf8 -I tools/event_log.py data/tank.db --errors --format txt --limit 
 
 ## DB 구조 그림 (ERD)
 
-마이그레이션(`net/migrations/`)을 실제로 적용해 테이블, 열, 외래 키를 읽어 Mermaid ERD를 만든다.
-스키마를 바꾸는 PR에서는 다시 만들어 옵시디언 `명세서/DB ERD.md`에 넣는다.
+마이그레이션(`net/migrations/`)을 실제로 적용해 테이블, 열, 외래 키를 읽고, 테이블마다 열을 한 줄씩 그린 뒤
+외래 키 열에서 가리키는 기본 키 열로 선을 잇는 SVG를 만든다 (외부 프로그램 필요 없음).
+스키마를 바꾸는 PR에서는 다시 만들어 옵시디언 `명세서/DB ERD.md`와 `DB ERD.svg`를 바꾼다.
 
 ```powershell
-python -X utf8 -I tools/erd.py                          # Mermaid 코드만
-python -X utf8 -I tools/erd.py --note --out "DB ERD.md"  # 옵시디언 노트 전체
+python -X utf8 -I tools/erd.py --svg out/erd.svg                    # 그림만
+python -X utf8 -I tools/erd.py --note "<볼트>/명세서/DB ERD.md"     # 노트와 같은 폴더의 DB ERD.svg까지
 ```
 
 ## 테스트
