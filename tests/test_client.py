@@ -714,3 +714,23 @@ def test_barrel_text():
     assert hud.barrel_text(30.4, 12.0) == "포신 왼쪽 30° 위 12°"
     assert hud.barrel_text(-45.0, -5.0) == "포신 오른쪽 45° 아래 5°"
     assert hud.fuel_line(9.5, 15, (0, 0, 0), 0, 10.0, 0.0).endswith("방향 0° · 포신 왼쪽 10° 수평")
+
+
+def test_raw_key_char_us_layout():
+    """B-014: 키 단추 이름을 미국식 배열 글자로. Ctrl, Alt 조합과 글자 아닌 키는 None."""
+    assert input_panel.raw_key_char("t", False) == "t"
+    assert input_panel.raw_key_char("8", True) == "*"
+    assert input_panel.raw_key_char("9", True) == "(" and input_panel.raw_key_char("0", True) == ")"
+    assert input_panel.raw_key_char("=", True) == "+" and input_panel.raw_key_char(",", True) == "<"
+    assert input_panel.raw_key_char("space", False) == " "
+    assert input_panel.raw_key_char("a", False, control=True) is None
+    assert input_panel.raw_key_char("left arrow", False) is None
+    assert input_panel.raw_key_char("enter", False) is None
+
+
+def test_missing_chars_only_fills_lost_keystrokes():
+    """B-014: 글자 이벤트가 온 글자는 그대로 두고, 안 온 글자만 대신 넣는다."""
+    assert input_panel.missing_chars(["t"], ["t"]) == []
+    assert input_panel.missing_chars(["t", "*"], []) == ["t", "*"]
+    assert input_panel.missing_chars(["2", "2"], ["2"]) == ["2"]
+    assert input_panel.missing_chars([], ["x"]) == []
