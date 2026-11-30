@@ -57,6 +57,7 @@ FLIGHT_GRACE = 2.0          # 착탄 시각 + 이 시간이 지나면 flight_don
 # 시작 위치 (추측). 지도 중심에서 이 반경 범위의 원 위에 탱크를 고르게 놓는다.
 SPAWN_RADIUS_MIN = 22.0
 SPAWN_RADIUS_MAX = 32.0
+TEAM_SPREAD_DEG = 28.0      # 팀전: 같은 팀 탱크 사이의 각도 (원 위에서 붙어서 시작, S-032)
 
 # 폭발(범위 피해)이 일어나는 착탄 종류 (04 · 종료 종류). out, fizzle은 폭발 없음.
 EXPLODING_KINDS = frozenset({"tank", "terrain", "timeout", "broken"})
@@ -84,6 +85,11 @@ class GameState:
     deadline: float | None = None              # aim: 턴 마감 시각, flying: 비행 대기 마감 시각 (now 기준 절대 시각)
     flight_acks: frozenset[int] = frozenset()  # flying 중 flight_done을 보낸 player id
     ack_seqs: tuple[int, ...] = ()             # 탱크별 마지막으로 반영한 Drive.seq (TankStateUpdate.ack_seq)
+    # 아래는 S-032 (4인 개인전, 2대2 팀전)에서 추가
+    teams: tuple[int, ...] = ()                # 탱크별 팀 번호. 비어 있으면 개인전 (탱크 id = 팀 번호)
+    friendly_fire: bool = True                 # False면 같은 팀(자기 포함)에는 피해가 없다
+    out_turn: tuple[int, ...] = ()             # 탱크별 격파된 턴 번호, 살아 있으면 0 (순위 계산용)
+    team_last: tuple[int, ...] = ()            # 팀별 마지막으로 쏜 탱크 id, 아직 없으면 -1 (팀전 턴 순서)
 
     def tank(self, tank_id: int) -> TankState:
         """id로 탱크를 찾는다. 탱크 id는 tanks 안의 위치와 같다."""
@@ -92,6 +98,19 @@ class GameState:
     def alive_ids(self) -> list[int]:
         """HP가 남은 탱크 id 목록."""
         return [t.id for t in self.tanks if t.hp > 0]
+
+    def team_of(self, tank_id: int) -> int:
+        """탱크의 팀 번호. 개인전이면 탱크 id와 같다."""
+        return self.teams[tank_id] if self.teams else tank_id
+
+    @property
+    def n_teams(self) -> int:
+        """팀 수. 팀 번호는 0부터 빈틈없이 매긴다."""
+        return (max(self.teams) + 1) if self.teams else len(self.tanks)
+
+    def alive_teams(self) -> list[int]:
+        """살아 있는 탱크가 하나라도 있는 팀 번호 목록."""
+        return sorted({self.team_of(i) for i in self.alive_ids()})
 
 
 # ---------------------------------------------------------------------------
@@ -151,16 +170,35 @@ def _tank_update(state: GameState, tank_id: int) -> TankStateUpdate:
     return TankStateUpdate(t.id, t.pos, t.yaw, t.fuel, state.ack_seqs[tank_id])
 
 
-def _spawn_positions(seed: int, count: int, terrain: Terrain) -> list[tuple[Vec3, float]]:
+def _spawn_angles(count: int, teams: tuple[int, ...], base: float) -> list[float]:
+    """탱크별 시작 각도. 개인전은 원 위에 고르게, 팀전은 팀마다 원의 한 구역에 모아 둔다.
+
+    팀전: 팀 j의 중심 각도는 base + 360·j/팀 수, 그 팀의 m번째 팀원은 중심에서
+    (m - (팀원 수-1)/2) · TEAM_SPREAD_DEG만큼 벌린다. 2대2면 두 팀이 원의 반대편에 둘씩 붙는다.
+    """
+    if not teams:
+        return [base + 360.0 * i / count for i in range(count)]
+    n_teams = max(teams) + 1
+    seen: dict[int, int] = {}
+    sizes = {t: teams.count(t) for t in set(teams)}
+    angles = []
+    for team in teams:
+        m = seen.get(team, 0)
+        seen[team] = m + 1
+        angles.append(base + 360.0 * team / n_teams + (m - (sizes[team] - 1) / 2) * TEAM_SPREAD_DEG)
+    return angles
+
+
+def _spawn_positions(seed: int, count: int, terrain: Terrain,
+                     teams: tuple[int, ...] = ()) -> list[tuple[Vec3, float]]:
     """seed로 시작 위치와 yaw를 정한다. 탱크는 지도 중심을 바라본다.
 
-    원 위에 고르게 놓고, 시작 각도와 반경만 seed로 흔든다. y는 지형 높이에 붙인다.
+    원 위에 놓고(_spawn_angles), 시작 각도와 반경만 seed로 흔든다. y는 지형 높이에 붙인다.
     """
     rng = random.Random(seed)
     base = rng.uniform(0.0, 360.0)
     result: list[tuple[Vec3, float]] = []
-    for i in range(count):
-        angle = base + 360.0 * i / count
+    for angle in _spawn_angles(count, teams, base):
         radius = rng.uniform(SPAWN_RADIUS_MIN, SPAWN_RADIUS_MAX)
         fx, fz = forward_vector(angle)
         x, z = fx * radius, fz * radius
@@ -175,14 +213,21 @@ def _spawn_positions(seed: int, count: int, terrain: Terrain) -> list[tuple[Vec3
 # ---------------------------------------------------------------------------
 
 
-def new_match(seed: int, level_id: int, names: list[str]) -> tuple[GameState, list[Event]]:
+def new_match(seed: int, level_id: int, names: list[str], teams: tuple[int, ...] | list[int] | None = None,
+              friendly_fire: bool = True) -> tuple[GameState, list[Event]]:
     """새 판을 만든다. 탱크 시작 위치는 seed로 정하고 지형에 붙인다. phase는 lobby.
 
     탱크 id는 names의 순서(0, 1, ...)다. lobby에서는 아직 Event가 없고,
     모든 플레이어가 ready를 보내면 match_start와 turn이 나온다.
+    teams: 탱크별 팀 번호 (0부터 빈틈없이, 팀이 2개 이상). None이나 빈 값이면 개인전.
+    friendly_fire: False면 같은 팀에는 피해가 없다 (S-032, 공개 팀전 기본은 True).
     """
     if len(names) < 2:
         raise ValueError("플레이어는 2명 이상이어야 합니다")
+    team_t = tuple(int(t) for t in teams) if teams else ()
+    if team_t:
+        if len(team_t) != len(names) or set(team_t) != set(range(max(team_t) + 1)) or max(team_t) < 1:
+            raise ValueError("팀 번호는 탱크마다 하나씩, 0부터 빈틈없이, 2팀 이상이어야 합니다")
     try:
         levels.get_level(level_id)  # 범위 밖 레벨이면 여기서 ValueError
     except NotImplementedError:
@@ -190,11 +235,13 @@ def new_match(seed: int, level_id: int, names: list[str]) -> tuple[GameState, li
     terrain = _terrain(seed, level_id)
     tanks = tuple(
         TankState(id=i, name=name, pos=pos, yaw=yaw, hp=MAX_HP, fuel=FUEL_PER_TURN)
-        for i, (name, (pos, yaw)) in enumerate(zip(names, _spawn_positions(seed, len(names), terrain)))
+        for i, (name, (pos, yaw)) in enumerate(zip(names, _spawn_positions(seed, len(names), terrain, team_t)))
     )
+    n_teams = (max(team_t) + 1) if team_t else len(tanks)
     state = GameState(
         seed=seed, level_id=level_id, tanks=tanks, turn_player=0, turn_no=1, phase="lobby",
-        ack_seqs=(0,) * len(tanks),
+        ack_seqs=(0,) * len(tanks), teams=team_t, friendly_fire=bool(friendly_fire),
+        out_turn=(0,) * len(tanks), team_last=(-1,) * n_teams,
     )
     return state, []
 
@@ -265,7 +312,7 @@ def _on_ready(state: GameState, pid: int, now: float) -> tuple[GameState, list[E
         return state, []
     state = replace(state, phase="aim", deadline=now + TURN_TIME_LIMIT)
     events: list[Event] = [
-        MatchStart(state.seed, state.level_id, state.tanks, state.turn_player),
+        MatchStart(state.seed, state.level_id, state.tanks, state.turn_player, state.teams, state.friendly_fire),
         Turn(state.turn_player, state.turn_no, TURN_TIME_LIMIT),
     ]
     return state, events
@@ -369,14 +416,19 @@ def _on_fire(state: GameState, cmd: Fire, now: float) -> tuple[GameState, list[E
     )
     impact = result.impact
 
-    damages = _compute_damages(state.tanks, impact.kind, impact.pos, impact.tank_id)
+    spared = _spared(state, shooter.id)
+    damages = _compute_damages(state.tanks, impact.kind, impact.pos, impact.tank_id, spared)
     tanks = list(state.tanks)
+    out = list(state.out_turn) if state.out_turn else [0] * len(tanks)
     for d in damages:
         tanks[d.id] = replace(tanks[d.id], hp=d.hp)
+        if d.hp <= 0 and out[d.id] == 0:
+            out[d.id] = state.turn_no          # 이 턴에 격파 (순위 계산용)
 
     state = replace(
         state,
         tanks=tuple(tanks),
+        out_turn=tuple(out),
         phase="flying",
         deadline=now + max(0.0, impact.t) + FLIGHT_GRACE,
         flight_acks=frozenset(),
@@ -388,20 +440,29 @@ def _on_fire(state: GameState, cmd: Fire, now: float) -> tuple[GameState, list[E
     return state, [fired]
 
 
+def _spared(state: GameState, shooter_id: int) -> frozenset[int]:
+    """피해를 받지 않는 탱크 id. 아군 피해가 꺼진 팀전이면 쏜 탱크의 팀 전체 (자기 포함)."""
+    if state.friendly_fire or not state.teams:
+        return frozenset()
+    team = state.team_of(shooter_id)
+    return frozenset(i for i in range(len(state.tanks)) if state.team_of(i) == team)
+
+
 def _compute_damages(tanks: tuple[TankState, ...], kind: str, pos: Vec3,
-                     hit_id: int | None) -> list[Damage]:
+                     hit_id: int | None, spared: frozenset[int] = frozenset()) -> list[Damage]:
     """착탄 한 번의 피해 목록 (05 · 수치).
 
     - 직격(kind == "tank")이면 맞은 탱크에 40.
     - 폭발하는 종류면 반경 5 m 안의 모든 탱크(쏜 탱크 포함)에 round(30 * (1 - d / 5)).
       d는 착탄 지점과 탱크 충돌 구 중심(바닥 + TANK_CENTER_Y) 사이의 3차원 거리.
     - 이미 HP 0인 탱크는 더 맞지 않는다. 피해 0인 탱크는 목록에 넣지 않는다.
+    - spared에 든 탱크(아군 피해가 꺼진 팀전의 같은 팀)는 맞지 않는다 (S-032).
     """
     if kind not in EXPLODING_KINDS:
         return []
     result: list[Damage] = []
     for t in tanks:
-        if t.hp <= 0:
+        if t.hp <= 0 or t.id in spared:
             continue
         amount = 0
         if kind == "tank" and hit_id == t.id:
@@ -429,23 +490,74 @@ def _on_flight_done(state: GameState, cmd: FlightDone, now: float) -> tuple[Game
     return _end_turn(state, now)
 
 
-def _end_turn(state: GameState, now: float) -> tuple[GameState, list[Event]]:
-    """턴을 끝낸다. 살아남은 탱크가 1대 이하면 판을 끝내고, 아니면 다음 플레이어로 넘긴다.
+def placements(state: GameState) -> tuple[int, ...]:
+    """탱크별 순위 (1이 가장 좋음, 같은 값은 공동 순위). 판이 끝난 상태에서 부른다 (S-032).
 
-    다음 차례는 지금 차례 다음 id부터 돌아가며 찾은 첫 생존 탱크다.
-    다음 차례 탱크의 연료를 채우고 턴 번호를 1 올린다.
+    팀(개인전은 한 사람이 한 팀)마다 "버틴 정도"를 (살아 있는 팀원 수, 팀이 마지막으로 격파된 턴)로 잰다.
+    살아남은 팀이 가장 좋고, 나머지는 늦게 전멸한 팀일수록 좋다. 같은 턴에 전멸하면 공동 순위.
+    순위 = 1 + (나보다 엄격히 잘 버틴 팀 수). 탱크는 자기 팀의 순위를 받는다.
     """
-    alive = state.alive_ids()
-    if len(alive) <= 1:
-        winner = alive[0] if alive else None   # 동시에 모두 HP 0이면 무승부
-        state = replace(state, phase="over", winner=winner, deadline=None, flight_acks=frozenset())
-        return state, [MatchOver(winner)]
-
     n = len(state.tanks)
-    nxt = next(
-        (state.turn_player + k) % n for k in range(1, n + 1)
-        if state.tanks[(state.turn_player + k) % n].hp > 0
-    )
+    out = state.out_turn if state.out_turn else (0,) * n
+    score: dict[int, tuple[int, int]] = {}
+    for team in range(state.n_teams):
+        members = [i for i in range(n) if state.team_of(i) == team]
+        alive = sum(1 for i in members if state.tanks[i].hp > 0)
+        last = max((out[i] for i in members), default=0)
+        score[team] = (1, 0) if alive else (0, last)
+    team_place = {t: 1 + sum(1 for o in score.values() if o > s) for t, s in score.items()}
+    return tuple(team_place[state.team_of(i)] for i in range(n))
+
+
+def _next_player(state: GameState) -> int:
+    """다음 차례 탱크 id (S-032).
+
+    개인전: 지금 차례 다음 id부터 돌아가며 찾은 첫 생존 탱크 (예전과 같음).
+    팀전: 팀을 번갈아 간다. 지금 팀 다음 번호부터 살아 있는 팀원이 있는 첫 팀을 고르고,
+    그 팀 안에서는 그 팀이 마지막으로 쏜 탱크 다음 id부터 첫 생존 탱크. 한 팀이 한 명만 남아도
+    턴은 팀 단위로 번갈아서, 인원이 적은 팀이 연속으로 밀리지 않는다 (아르틸러리 게임의 흔한 방식).
+    """
+    n = len(state.tanks)
+    if not state.teams:
+        return next((state.turn_player + k) % n for k in range(1, n + 1)
+                    if state.tanks[(state.turn_player + k) % n].hp > 0)
+    n_teams = state.n_teams
+    cur = state.team_of(state.turn_player)
+    alive = set(state.alive_ids())
+    for dt in range(1, n_teams + 1):
+        team = (cur + dt) % n_teams
+        members = [i for i in range(n) if state.teams[i] == team]
+        if not any(i in alive for i in members):
+            continue
+        last = state.team_last[team] if state.team_last else -1
+        start = members.index(last) + 1 if last in members else 0
+        for k in range(len(members)):
+            cand = members[(start + k) % len(members)]
+            if cand in alive:
+                return cand
+    raise AssertionError("살아 있는 팀이 없는데 다음 차례를 찾았습니다")
+
+
+def _end_turn(state: GameState, now: float) -> tuple[GameState, list[Event]]:
+    """턴을 끝낸다. 살아 있는 팀이 하나 이하면 판을 끝내고, 아니면 다음 플레이어로 넘긴다.
+
+    개인전은 한 사람이 한 팀이라 "살아남은 탱크가 1대 이하"와 같다.
+    다음 차례는 _next_player. 다음 차례 탱크의 연료를 채우고 턴 번호를 1 올린다.
+    """
+    # 지금 차례 팀의 마지막 사수를 기록한다 (팀전 턴 순서)
+    if state.team_last:
+        last = list(state.team_last)
+        last[state.team_of(state.turn_player)] = state.turn_player
+        state = replace(state, team_last=tuple(last))
+    alive_teams = state.alive_teams()
+    if len(alive_teams) <= 1:
+        alive = state.alive_ids()
+        winner = alive[0] if alive else None   # 동시에 모두 HP 0이면 무승부
+        winner_team = alive_teams[0] if alive_teams else None
+        state = replace(state, phase="over", winner=winner, deadline=None, flight_acks=frozenset())
+        return state, [MatchOver(winner, winner_team, placements(state))]
+
+    nxt = _next_player(state)
     state = _replace_tank(state, replace(state.tank(nxt), fuel=FUEL_PER_TURN))
     state = replace(
         state,

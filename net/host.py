@@ -459,12 +459,13 @@ class Host:
             self._send_queue_info()
             return
         now = self.clock()
-        conn.send(MatchStart(st.seed, st.level_id, st.tanks, st.turn_player))
+        conn.send(MatchStart(st.seed, st.level_id, st.tanks, st.turn_player, st.teams, st.friendly_fire))
         if st.phase == "aim":
             remaining = max(0.0, (st.deadline or now) - now)
             conn.send(Turn(st.turn_player, st.turn_no, remaining))
         elif st.phase == "over":
-            conn.send(MatchOver(st.winner))
+            conn.send(MatchOver(st.winner, st.alive_teams()[0] if st.winner is not None else None,
+                                rules.placements(st)))
         # flying이면 비행이 끝난 뒤 오는 turn부터 받는다 (지난 포탄은 다시 재생하지 않음)
 
     def _on_disconnect(self, conn: Conn) -> None:

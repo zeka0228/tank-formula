@@ -436,7 +436,8 @@ def test_full_match_two_clients(host_factory, sessions):
         assert s.state.tanks[1 - winner].hp == 0
         assert s.state.tanks[winner].hp > 0
         overs = [e for e in s.events if isinstance(e, MatchOver)]
-        assert overs == [MatchOver(winner)]
+        places = (1, 2) if winner == 0 else (2, 1)
+        assert overs == [MatchOver(winner, winner, places)]   # S-032: 이긴 팀(개인전은 탱크 id)과 순위
         # 발사 결과는 두 화면에 같은 내용으로 왔다
     fired_a = [e for e in a.events if isinstance(e, ShotFired)]
     fired_b = [e for e in b.events if isinstance(e, ShotFired)]

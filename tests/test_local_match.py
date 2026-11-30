@@ -71,7 +71,7 @@ def test_real_match_level2_to_the_end(seed):
         clock[0] += fired.impact.t
         session.send(FlightDone(st.turn_player, st.turn_no))
     assert session.state.phase == "over" and session.state.winner == 0
-    assert events[-1] == MatchOver(0)
+    assert events[-1] == MatchOver(0, 0, (1, 2))   # S-032: 이긴 팀(개인전은 탱크 id)과 순위
     hits = [e for e in events if isinstance(e, ShotFired) and e.shooter == 0]
     assert all(e.impact.kind == "tank" and e.impact.tank_id == 1 for e in hits)
 

@@ -66,14 +66,16 @@ class LocalSession(Session):
     """
 
     def __init__(self, seed: int, level_id: int, names: list[str],
-                 clock: Callable[[], float] | None = None):
+                 clock: Callable[[], float] | None = None, teams: tuple[int, ...] | None = None,
+                 friendly_fire: bool = True):
         super().__init__()
         self.seed = seed
         self.level_id = level_id
         self.names = names
         # 시간 공급자. 기본은 단조 증가 시계 (시스템 시간이 바뀌어도 뒤로 가지 않음)
         self._clock = clock or time.monotonic
-        self._state, events = rules.new_match(seed, level_id, names)
+        # teams가 있으면 팀전 (S-032). 로컬 4인, 2대2 핫시트도 같은 규칙으로 돈다
+        self._state, events = rules.new_match(seed, level_id, names, teams, friendly_fire)
         self._emit(events)
 
     @property
@@ -271,6 +273,8 @@ class RemoteSession(Session):
             self._state = GameState(
                 seed=msg.seed, level_id=msg.level_id, tanks=tuple(msg.tanks),
                 turn_player=msg.turn_player, turn_no=0, phase="aim", ack_seqs=(0,) * n,
+                teams=tuple(msg.teams), friendly_fire=msg.friendly_fire, out_turn=(0,) * n,
+                team_last=(-1,) * ((max(msg.teams) + 1) if msg.teams else n),
             )
             self._pending.clear()
             self.queue_status = None
