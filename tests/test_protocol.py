@@ -72,6 +72,8 @@ SAMPLES = [
     p.Account(action="login", ok=True, nickname="alpha", session="abc"),
     p.Account(action="signup", ok=False, code="name_taken", message="이미 있는 닉네임입니다"),
     p.Turret(player_id=0, turret=-30.0, elev=12.5),
+    p.Repair(player_id=1),
+    p.ModuleState(id=1, broken=("tracks", "turret"), changed=("turret",), reason="hit", kits=2),
 ]
 
 

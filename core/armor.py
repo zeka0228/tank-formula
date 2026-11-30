@@ -28,9 +28,14 @@ from core.types import TankState, Vec3
 
 ARMOR_MIN_LEVEL = 3          # 이 레벨부터 장갑 판정을 켠다 (레벨 1, 2는 예전 판정)
 RICOCHET_DEG = 70.0          # 입사각이 이보다 크면 도탄
+RICOCHET_MULTIPLIER = 0.2    # 도탄 피해 배율 (50 × 0.2 = 10). 0이면 허탈해서 줄이기만 한다 (S-044)
 ARMOR_HIT_DAMAGE = 50        # 직접 맞은 탱크의 기본 피해 (배율을 곱한다)
 GLACIS_SLOPE_DEG = 75.0      # 차체 정면 경사 장갑: 수직에서 뒤로 눕힌 각도
 BARREL_CAP_RATIO = 0.75      # 포신 파손: 다음 턴 비용 한도 배율 (내림). 22 → 16, 소수 한 자리 포물선까지만
+REPAIR_KITS = 1              # 판 시작 때 수리 키트 수 (R). 더 쓰려면 맵에 떨어지는 수리 아이템을 주워야 한다
+REPAIR_MAX = 2               # 수리 키트를 이보다 많이 들 수 없다 (가득이면 수리 아이템을 줍지 않음)
+REPAIR_FUEL = 5.0            # 수리하는 턴에 쓰는 연료 (m). 턴 연료 15 중 일부만 쓴다
+AUTO_REPAIR_TURNS = 2        # 부서진 부위가 이만큼의 자기 턴 동안 발목을 잡은 뒤 저절로 고쳐진다
 BACKTRACK = 1.5              # 착탄점에서 광선을 쏘기 전에 뒤로 물러나는 거리 (m)
 RAY_LENGTH = 6.0             # 광선 길이 (m). 충돌 구 지름(3.2)보다 넉넉히
 
@@ -228,7 +233,7 @@ def resolve(tank: TankState, impact_pos: Vec3, direction: Vec3) -> ArmorHit:
     angle = math.degrees(math.acos(max(-1.0, min(1.0, cos_t))))
     ricochet = box.part != "barrel" and angle > RICOCHET_DEG
     if ricochet:
-        mult, crit, module = 0.0, False, ""
+        mult, crit, module = RICOCHET_MULTIPLIER, False, ""
     else:
         mult = PART_MULTIPLIER.get(box.part, FACE_MULTIPLIER.get(box.part, {}).get(face, 1.0))
         crit = (box.part, face) in CRIT_FACES
@@ -240,8 +245,8 @@ def resolve(tank: TankState, impact_pos: Vec3, direction: Vec3) -> ArmorHit:
 
 
 def hit_damage(hit: ArmorHit) -> int:
-    """직접 맞은 탱크의 피해. 도탄이면 0."""
-    return 0 if hit.ricochet else round(ARMOR_HIT_DAMAGE * hit.multiplier)
+    """직접 맞은 탱크의 피해. 도탄이면 배율 0.2라 크게 줄어든다 (S-044)."""
+    return round(ARMOR_HIT_DAMAGE * hit.multiplier)
 
 
 def damaged_cost_cap(cap: int) -> int:
@@ -272,7 +277,7 @@ def hit_message(hit: ArmorHit, name: str | None = None) -> str:
     """착탄 안내 한 줄. 예: "치명타! 고양이 포탑 윗면 ×1.5", "도탄! 입사각 76°"."""
     who = f"{name} " if name else ""
     if hit.ricochet:
-        return f"도탄! {who}{PART_LABEL.get(hit.part, hit.part)} {FACE_LABEL.get(hit.face, hit.face)} · 입사각 {hit.angle:.0f}°"
+        return f"도탄! {who}{PART_LABEL.get(hit.part, hit.part)} {FACE_LABEL.get(hit.face, hit.face)} · 입사각 {hit.angle:.0f}° ×{hit.multiplier:g}"
     where = PART_LABEL.get(hit.part, hit.part)
     if hit.part not in PART_MULTIPLIER:
         where += " " + FACE_LABEL.get(hit.face, hit.face)
@@ -283,15 +288,37 @@ def hit_message(hit: ArmorHit, name: str | None = None) -> str:
     return text
 
 
-def effects_message(effects, cost_cap: int | None = None) -> str:
-    """내 턴 시작 때의 부위 파손 안내. 효과가 없으면 빈 문자열."""
+MODULE_DEBUFF = {"tracks": "이동 불가", "barrel": "비용 한도 ↓", "turret": "미리보기 없음"}
+
+
+def effects_message(effects, cost_cap: int | None = None, kits: int | None = None) -> str:
+    """내 턴 시작 때의 부위 파손 안내. 효과가 없으면 빈 문자열. kits를 주면 수리 키 안내를 붙인다."""
     parts = []
     for m in sorted_modules(effects):
         if m == "tracks":
-            parts.append("궤도 파손: 이번 턴 이동 불가")
+            parts.append("궤도 파손: 이동 불가")
         elif m == "barrel":
             cap = f" {damaged_cost_cap(cost_cap)}" if cost_cap else ""
             parts.append(f"포신 파손: 비용 한도{cap}")
         elif m == "turret":
             parts.append("조준경 파손: 미리보기 없음")
+    if parts and kits is not None:
+        parts.append(f"R 수리 (키트 {kits})" if kits > 0 else "수리 키트 없음")
     return " · ".join(parts)
+
+
+def status_line(modules, kits: int) -> str:
+    """HUD에 계속 띄울 내 탱크 상태 한 줄. 예: "파손: 궤도(이동 불가) · 수리 키트 2"."""
+    mods = sorted_modules(modules)
+    if not mods:
+        return ""
+    names = ", ".join(f"{MODULE_LABEL[m][:-3]}({MODULE_DEBUFF[m]})" for m in mods)
+    return f"파손: {names} · R 수리 키트 {kits}"
+
+
+def repair_message(repaired, reason: str, name: str | None = None) -> str:
+    """수리 안내. reason은 "repair"(R 키트) 또는 "auto"(시간이 지나 저절로)."""
+    labels = ", ".join(MODULE_LABEL[m][:-3] for m in sorted_modules(repaired))
+    who = f"{name} " if name else ""
+    how = "수리 키트로" if reason == "repair" else "응급 수리로"
+    return f"{who}{labels} {how} 고쳤습니다"

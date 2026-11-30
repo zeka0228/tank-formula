@@ -21,8 +21,8 @@ from typing import Sequence
 
 from core import armor, formula, levels, trajectory
 from core.protocol import (
-    Drive, ErrorMsg, Fire, FlightDone, MatchOver, MatchStart, PlayerLeft, QueueStatus, Ready, Reward, ShotFired,
-    ShotRejected, TankStateUpdate, Turn, Turret,
+    Drive, ErrorMsg, Fire, FlightDone, MatchOver, MatchStart, ModuleState, PlayerLeft, QueueStatus, Ready, Repair,
+    Reward, ShotFired, ShotRejected, TankStateUpdate, Turn, Turret,
 )
 from core.rules import FUEL_PER_TURN, MAX_HP, GameState, clamp_turret
 from core.terrain import Terrain
@@ -159,6 +159,18 @@ def armor_effect_applies(ev: ShotFired, hp_after: dict[int, int]) -> bool:
     if hit is None or tid is None or not hit.module or hit.ricochet:
         return False
     return any(d.id == tid and d.amount > 0 for d in ev.damages) and hp_after.get(tid, 0) > 0
+
+
+def parts_for(modules: Sequence[str], shown: set[str]) -> set[str]:
+    """부서진 부위(module 이름) → 그릴 모형 부위 이름. 궤도는 이미 그린 쪽(track_l/track_r)을 지킨다.
+
+    맞은 쪽을 모르는 궤도 파손(재접속 등)은 "tracks"로 양쪽을 그린다 (scene.TankView.set_broken).
+    """
+    out = {m for m in modules if m != "tracks"}
+    if "tracks" in modules:
+        sides = {p for p in shown if p in ("track_l", "track_r", "tracks")}
+        out |= sides or {"tracks"}
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -364,8 +376,9 @@ class GameClient(Entity):
         self._drive_seq = 0
         self._turn_end: float | None = None         # 이번 턴이 끝나는 시각 (time.monotonic 기준)
         self.turn_effects: tuple[str, ...] = ()      # 이번 턴 차례인 탱크의 부위 파손 효과 (14)
-        self.broken: dict[int, set[str]] = {}       # 탱크별 부서진 모습으로 그린 부위 (다음 자기 턴이 끝날 때까지)
-        self._broken_active: int | None = None      # 부위 파손 효과를 지금 쓰고 있는 탱크
+        self.broken: dict[int, set[str]] = {}       # 탱크별 부서진 모습으로 그린 부위 (고칠 때까지 유지, S-044)
+        self.modules: dict[int, tuple[str, ...]] = {}  # 탱크별 부서진 부위 (호스트 ModuleState 그대로)
+        self.kits: dict[int, int] = {}              # 탱크별 남은 수리 키트
         self._last_turn_player: int | None = None
         self.message: str | None = None
         self.on_exit = on_exit
@@ -388,6 +401,9 @@ class GameClient(Entity):
         self.preview_line = scene.PathLine(scene.PREVIEW_COLOR)
         self.ghost_line = scene.PathLine(scene.GHOST_COLOR, spacing=1.0, thickness=3)
         self.banner = Banner(y=0.12)
+        # 내 탱크의 부서진 부위와 수리 키트 (연료 패널 아래, 고칠 때까지 계속 보인다)
+        self.status_text = Text("", parent=camera.ui, position=(-window.aspect_ratio / 2 + 0.03, 0.05),
+                                origin=(-0.5, 0.5), scale=0.75, color=theme.DANGER)
         # 소리: BGM은 창이 뜨면 바로 깔고, 효과음은 Event와 조작에 맞춰 낸다
         self.audio = audio_player if audio_player is not None else audio.AudioPlayer()
         self.audio.start_bgm()
@@ -460,6 +476,7 @@ class GameClient(Entity):
             if state is not None:
                 self._ensure_world(state)
             self.shown_hp = {t.id: t.hp for t in ev.tanks}
+            self.modules, self.kits = {}, {}        # 새 판: 부위 파손과 수리 키트를 처음으로
             self.message = None
             self.audio.play("start")
         elif isinstance(ev, Turn):
@@ -492,30 +509,69 @@ class GameClient(Entity):
                 self.panel.flash(f"{state.tanks[ev.id].name} 님이 나가 격파 처리되었습니다")
         elif isinstance(ev, ShotFired):
             self._start_flight(ev, state)
+        elif isinstance(ev, ModuleState):
+            # 맞아서 부서진 것은 착탄 연출 때(_show_armor) 그리고, 여기서는 상태만 맞춘다
+            if ev.reason == "hit":
+                self.modules[ev.id] = tuple(ev.broken)
+                self.kits[ev.id] = ev.kits
+            else:
+                self._on_module_state(ev)
         elif isinstance(ev, MatchOver):
             self._finish_match(ev, state)
         elif isinstance(ev, TankStateUpdate):
             self._preview_dirty = True
 
     def _on_turn_effects(self, ev: Turn) -> None:
-        """부위 파손 (14): 지난 턴에 효과를 쓴 탱크의 모습을 되돌리고, 이번 턴 효과를 패널과 안내에 반영한다."""
-        prev = self._broken_active
-        if prev is not None and prev != ev.player or (prev == ev.player and not ev.effects):
-            for part in self.broken.pop(prev, set()):
-                view = self.tank_views.get(prev)
-                if view is not None:
-                    view.set_broken(part, False)
-            self._broken_active = None
-        self.turn_effects = tuple(ev.effects)
-        if ev.effects:
-            self._broken_active = ev.player
-        # 포신 파손이면 이번 턴 비용 한도를 줄여 패널에 보여 준다 (아니면 원래 한도로)
-        self.panel.set_level(turn_level(self.level, self.turn_effects), self.level_id)
-        self._preview_dirty = True
+        """부위 파손 (14): 이번 턴 효과를 패널과 안내에 반영한다. 부서진 모습은 고칠 때까지 그대로 둔다."""
+        self._set_turn_effects(tuple(ev.effects))
         state = self._state()
         if ev.effects and state is not None and self.control_id(state) == ev.player:
-            self.panel.flash(armor.effects_message(ev.effects, self.level.cost_cap if self.level else None))
+            self.panel.flash(armor.effects_message(ev.effects, self.level.cost_cap if self.level else None,
+                                                   self.kits.get(ev.player, armor.REPAIR_KITS)))
             self.audio.play("error")
+
+    def _set_turn_effects(self, effects: tuple[str, ...]) -> None:
+        """이번 턴 효과를 바꾼다. 포신 파손이면 비용 한도를 줄여 패널에 보여 준다 (아니면 원래 한도로)."""
+        self.turn_effects = effects
+        self.panel.set_level(turn_level(self.level, self.turn_effects), self.level_id)
+        self._preview_dirty = True
+
+    def _on_module_state(self, ev: ModuleState) -> None:
+        """부위 상태 변화 (S-044): 부서진 모습을 상태에 맞추고, 수리면 연출과 안내를 낸다."""
+        self.modules[ev.id] = tuple(ev.broken)
+        self.kits[ev.id] = ev.kits
+        shown = self.broken.get(ev.id, set())
+        want = parts_for(ev.broken, shown)
+        view = self.tank_views.get(ev.id)
+        if view is not None:
+            for part in shown - want:
+                view.set_broken(part, False)
+        self.broken[ev.id] = want
+        state = self._state()
+        if ev.reason == "kit" and state is not None and ev.id == self.control_id(state):
+            self.panel.flash(f"수리 키트를 얻었습니다 (지금 {ev.kits}개)")
+        if ev.reason in ("repair", "auto"):
+            name = state.tanks[ev.id].name if state is not None else None
+            self.panel.flash(armor.repair_message(ev.changed, ev.reason, name))
+            self.audio.play("click")
+            if state is not None:
+                pos = state.tank(ev.id).pos
+                # 민트색 반짝임과 "<부위> 수리" 글자 (그래픽 스레드, PR #61)
+                effects.repair_fx((pos[0], pos[1] + 2.0, pos[2]), ", ".join(armor.MODULE_LABEL[m][:-3] for m in ev.changed))
+            # 지금 차례인 탱크가 고쳤으면 이번 턴 효과도 바로 풀린다 (호스트와 같음)
+            if state is not None and state.turn_player == ev.id and ev.reason == "repair":
+                self._set_turn_effects(())
+
+    def repair(self) -> None:
+        """R: 수리 키트로 부서진 부위를 모두 고친다 (자기 차례, 발사 전)."""
+        state = self._state()
+        if state is None or not self.is_my_turn(state) or self.flight is not None:
+            return
+        pid = self.control_id(state)
+        if not self.modules.get(pid):
+            self.panel.flash("고칠 부위가 없습니다")
+            return
+        self.session.send(Repair(pid))
 
     def preview_blocked(self) -> bool:
         """조준경 파손 턴이면 미리보기를 그리지 않는다 (14 · 6절)."""
@@ -600,7 +656,7 @@ class GameClient(Entity):
         """치명타, 부위 파손 연출과 부서진 부위 표시 (14). 도탄 불꽃은 _impact에서 이미 냈다."""
         hit, tid = ev.armor, ev.impact.tank_id
         if hit is None or hit.ricochet or tid is None or state is None:
-            return
+            return   # 도탄은 피해 숫자만 (작은 피해, 폭발 없음)
         if hit.crit:
             effects.crit_burst(hit.point)
         if armor_effect_applies(ev, dict(self.shown_hp)):
@@ -712,6 +768,8 @@ class GameClient(Entity):
                 self.session.send(Ready(pid))
         elif key == "p" and not typing:
             self.toggle_preview()
+        elif key == "r" and not typing:
+            self.repair()
         elif key == "m" and not typing:
             self.panel.flash("소리를 껐습니다" if self.audio.toggle_mute() else "소리를 켰습니다")
         elif key == "enter" and not typing:
@@ -894,6 +952,7 @@ class GameClient(Entity):
                             self.my_id, state.teams,
                             state.turn_player if state.phase in ("aim", "flying") else None)
         self.fuel.set_values(me.fuel, FUEL_PER_TURN, me.pos, me.yaw, me.turret, me.elev)
+        self.status_text.text = armor.status_line(self.modules.get(me.id, ()), self.kits.get(me.id, armor.REPAIR_KITS))
         self.panel.set_enabled_input(self.is_my_turn(state) and self.flight is None)
 
         # 미니맵
