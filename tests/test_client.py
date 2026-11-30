@@ -249,7 +249,8 @@ def test_look_rotation_faces_target(target):
 def test_chase_pose_and_smooth():
     """포탄 추적: 진행 방향 뒤쪽 위에서 포탄을 본다. 보간 계수는 0~1."""
     pos, look = camera.chase_pose((10.0, 5.0, 0.0), (9.0, 5.0, 0.0))
-    assert pos[0] < 10 and pos[1] > 5 and look == (10.0, 5.0, 0.0)
+    assert pos[0] < 10 and pos[1] > 5 and look[0] > 10 and look[1] == 5.0
+    assert pos[2] != 0.0   # 옆으로 비켜 서야 궤적 곡선이 보인다
     pos, _ = camera.chase_pose((0.0, 5.0, 0.0), (0.0, 4.0, 0.0))   # 수직 이동
     assert pos[1] > 5
     assert 0 < camera.smooth_factor(1 / 60) < 1
@@ -470,12 +471,28 @@ def test_ballistic_step_falls_and_drags():
 
 
 def test_trail_colors_fade_to_tail():
-    """꼬리 끝은 투명, 포탄 쪽은 불투명한 밝은 색."""
-    cols = effects.trail_colors(10)
-    assert len(cols) == 10
-    assert cols[0][3] == pytest.approx(0.0) and cols[-1][3] == pytest.approx(1.0)
-    assert all(cols[i][3] <= cols[i + 1][3] + 1e-9 for i in range(9))
+    """꼬리 색: 포탄 쪽은 밝고 불투명, 지나온 길은 옅게 남고, 출발점은 투명."""
+    cols = effects.trail_colors(60)
+    assert len(cols) == 60
+    assert cols[-1][3] == 1.0 and cols[0][3] == 0.0
+    assert 0.2 < cols[20][3] < 0.5          # 오래된 구간도 보일 만큼 남는다
+    assert cols[-1][3] > cols[-15][3] > cols[20][3]
     assert effects.trail_colors(0) == [] and len(effects.trail_colors(1)) == 1
+
+
+def test_ribbon_mesh_faces_camera():
+    """궤적 띠: 점마다 정점 2개, 폭은 꼬리에서 머리로 넓어지고, 카메라 방향과 수직으로 벌어진다."""
+    pts = [(float(i), 0.0, 0.0) for i in range(5)]
+    verts, tris = effects.ribbon_mesh_data(pts, (2.0, 0.0, -10.0), 0.4, 0.1)
+    assert len(verts) == 10 and len(tris) == 8
+    width = lambda i: math.dist(verts[2 * i], verts[2 * i + 1])
+    assert width(0) == pytest.approx(0.1) and width(4) == pytest.approx(0.4)
+    # 카메라가 -z 쪽에 있으므로 띠는 위아래(y)로 벌어진다
+    assert abs(verts[0][1] - verts[1][1]) == pytest.approx(0.1) and verts[0][2] == pytest.approx(0.0)
+    assert effects.ribbon_mesh_data(pts[:1], (0, 0, 0), 1, 1) == ([], [])
+    # 카메라가 진행 방향 위에 있어도 (옆 방향을 못 정해도) 오류 없이 만든다
+    v2, _ = effects.ribbon_mesh_data(pts, (-5.0, 0.0, 0.0), 0.4, 0.1)
+    assert len(v2) == 10 and all(math.isfinite(c) for v in v2 for c in v)
 
 
 def test_ring_mesh_and_life():

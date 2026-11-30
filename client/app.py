@@ -299,11 +299,14 @@ class GameClient(Entity):
             self.cam.shake(0.9 if big else 0.55, 0.5)
         else:
             effects.fizzle_puff(ev.impact.pos)
+        state = self._state()
         for d in ev.damages:
             self.shown_hp[d.id] = d.hp
+            # 맞은 탱크 위에 피해량 숫자를 띄운다
+            if state is not None and d.amount > 0:
+                effects.DamagePopup(state.tank(d.id).pos, d.amount)
         self.ghosts[ev.shooter] = scene.make_points(self.flight.samples)
         hit_name = None
-        state = self._state()
         if state is not None and ev.impact.tank_id is not None:
             hit_name = state.tanks[ev.impact.tank_id].name
         self.panel.flash(impact_message(ev.impact.kind, hit_name))
@@ -466,7 +469,8 @@ class GameClient(Entity):
         if self.flight is not None:
             pos = self.flight.step(time.dt)
             if self.shell is not None:
-                self.shell.move_to(pos)
+                ground = self.terrain.height(pos[0], pos[2]) if self.terrain is not None else None
+                self.shell.move_to(pos, ground)
             self.cam.chase(pos)
             if self.flight.done:
                 self._impact()
