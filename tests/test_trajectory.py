@@ -276,3 +276,53 @@ def test_performance_under_50ms(name, s):
         fire(s, a, [b], terrain=terrain)
         best = min(best, time.perf_counter() - start)
     assert best < 0.050, f"{name}: {best * 1000:.1f} ms"
+
+
+# ---------------------------------------------------------------- 포탑 각과 포신 높낮이 (S-041)
+
+
+def test_aim_basis_is_orthonormal_and_matches_flat_basis():
+    """aim_basis는 (앞, 위, 오른쪽) 정규 직교 기저이고, elev = 0이면 예전 basis와 같다."""
+    for yaw in (0.0, 37.0, 200.0):
+        for elev in (-10.0, 0.0, 25.0, 60.0):
+            f, u, r = tr.aim_basis(yaw, elev)
+            for v in (f, u, r):
+                assert math.isclose(math.hypot(*v), 1.0, abs_tol=1e-12)
+            for a, b in ((f, u), (f, r), (u, r)):
+                assert abs(sum(x * y for x, y in zip(a, b))) < 1e-12
+            assert u[1] > 0                          # 위는 늘 하늘 쪽
+        (hf, hr), (f0, u0, r0) = tr.basis(yaw), tr.aim_basis(yaw, 0.0)
+        assert f0 == pytest.approx(hf) and r0 == pytest.approx(hr) and u0 == pytest.approx((0.0, 1.0, 0.0))
+
+
+def test_muzzle_follows_turret_and_elev():
+    """포신 끝은 포탑 회전 중심에서 포신 방향으로 BARREL_LENGTH. 각도가 0이면 예전 자리."""
+    t0 = tank(0, 5.0, 7.0, yaw=0.0)
+    assert muzzle_position(t0) == pytest.approx((5.0 + BARREL_LENGTH, MUZZLE_HEIGHT, 7.0))
+    left = TankState(0, "A", (0.0, 0.0, 0.0), 0.0, 100, 15.0, turret=90.0, elev=0.0)
+    assert muzzle_position(left) == pytest.approx((0.0, MUZZLE_HEIGHT, BARREL_LENGTH))   # yaw 90 = +z
+    up = TankState(0, "A", (0.0, 0.0, 0.0), 0.0, 100, 15.0, turret=0.0, elev=30.0)
+    c, s = math.cos(math.radians(30)), math.sin(math.radians(30))
+    assert muzzle_position(up) == pytest.approx((BARREL_LENGTH * c, MUZZLE_HEIGHT + BARREL_LENGTH * s, 0.0))
+    assert tr.aim_yaw(left) == 90.0
+
+
+def test_formula_frame_follows_barrel():
+    """수식 x는 포신 방향, y는 포신의 위, z는 포신의 오른쪽 (S-041)."""
+    m = (0.0, 50.0, 0.0)
+    s = shot(lambda t: 10 * t)
+    res = simulate_shot(s, m, 90.0, FLAT, [], 0)               # 포신이 +z를 보면 x는 +z로 간다
+    t, p = res.samples[1]
+    assert p[2] == pytest.approx(10 * t) and p[0] == pytest.approx(0.0, abs=1e-9)
+    res = simulate_shot(s, m, 0.0, FLAT, [], 0, elev_deg=30.0)   # 30도 들면 x는 위로도 올라간다
+    t, p = res.samples[1]
+    assert p[1] - 50.0 == pytest.approx(10 * t * 0.5)
+    assert p[0] == pytest.approx(10 * t * math.cos(math.radians(30)))
+    up = shot(lambda t: 0.0, lambda t: 10 * t)                     # y는 포신에 수직인 위
+    res = simulate_shot(up, m, 0.0, FLAT, [], 0, elev_deg=30.0)
+    t, p = res.samples[1]
+    assert p[0] == pytest.approx(-10 * t * 0.5) and p[1] - 50.0 == pytest.approx(10 * t * math.cos(math.radians(30)))
+    side = shot(lambda t: 0.0, lambda t: 0.0, lambda t: 10 * t)   # z는 높낮이와 상관없이 수평 오른쪽
+    res = simulate_shot(side, m, 0.0, FLAT, [], 0, elev_deg=30.0)
+    t, p = res.samples[1]
+    assert p == pytest.approx((0.0, 50.0, -10 * t))

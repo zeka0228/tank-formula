@@ -71,6 +71,7 @@ SAMPLES = [
     p.DevSetXp(target="bravo", xp=400, dev_key="k"),
     p.Account(action="login", ok=True, nickname="alpha", session="abc"),
     p.Account(action="signup", ok=False, code="name_taken", message="이미 있는 닉네임입니다"),
+    p.Turret(player_id=0, turret=-30.0, elev=12.5),
 ]
 
 

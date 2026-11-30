@@ -375,7 +375,7 @@ def test_preview_mode_by_level():
 
 def test_allowed_hint():
     """안내 문구에 좌표 방향과 허용 함수가 들어간다."""
-    assert "x는 정면" in input_panel.allowed_hint(None)
+    assert "x는 포신 방향" in input_panel.allowed_hint(None)
     hint = input_panel.allowed_hint(LEVEL)
     assert "cos sin" in hint and "**" in hint and "조건식" not in hint
 
@@ -692,3 +692,24 @@ def test_part_names_and_labels():
     assert scene.part_name("track_r") == "track_r" and scene.part_name("무엇") == "무엇"
     assert scene.part_label("right_track") == "오른쪽 궤도" and scene.part_label("turret") == "포탑"
     assert scene.part_label("모름") == "모름"
+
+
+def test_arrow_keys_turn_barrel():
+    """방향키 (S-041): 왼쪽 화살표는 포탑을 왼쪽(+)으로, 위 화살표는 포신을 위로. 범위는 호스트와 같게 자른다."""
+    from core import trajectory
+
+    assert app.turret_axes({"left arrow": 1}) == (1.0, 0.0)
+    assert app.turret_axes({"right arrow": 1, "up arrow": 1}) == (-1.0, 1.0)
+    assert app.turret_axes({"down arrow": 1, "up arrow": 1}) == (0.0, 0.0)
+    t, e = app.next_turret(0.0, 0.0, 1.0, 1.0, 0.5)
+    assert t == pytest.approx(app.TURRET_SPEED * 0.5) and e == pytest.approx(app.ELEV_SPEED * 0.5)
+    t, e = app.next_turret(179.0, trajectory.ELEV_MAX, 1.0, 1.0, 0.1)
+    assert -180.0 <= t < -170.0 and e == trajectory.ELEV_MAX
+
+
+def test_barrel_text():
+    """연료 패널의 포신 방향 글."""
+    assert hud.barrel_text(0.0, 0.0) == "포신 정면 수평"
+    assert hud.barrel_text(30.4, 12.0) == "포신 왼쪽 30° 위 12°"
+    assert hud.barrel_text(-45.0, -5.0) == "포신 오른쪽 45° 아래 5°"
+    assert hud.fuel_line(9.5, 15, (0, 0, 0), 0, 10.0, 0.0).endswith("방향 0° · 포신 왼쪽 10° 수평")

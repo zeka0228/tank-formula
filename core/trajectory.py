@@ -2,10 +2,12 @@
 
 포탄 위치는 매 순간 수식으로 정해진다.
 
-    P(t) = M + R_yaw · (f(t) - f(0)),   f(t) = (x(t), y(t), z(t)),   0 <= t <= T_MAX
+    P(t) = M + R · (f(t) - f(0)),   f(t) = (x(t), y(t), z(t)),   0 <= t <= T_MAX
 
-M은 포신 끝 월드 좌표, R_yaw는 탱크 방향으로 돌리는 회전이다. 수식 좌표는 쏘는 탱크
-기준으로 x = 정면, y = 위, z = 오른쪽이다.
+M은 포신 끝 월드 좌표, R은 포신 방향으로 돌리는 회전이다 (S-041). 수식 좌표는 포신 기준으로
+x = 포신이 가리키는 방향, y = 포신의 위, z = 포신의 오른쪽이다.
+포신 방향 = 차체 yaw + 포탑 각(turret)만큼 수평으로 돌리고, 높낮이(elev)만큼 위로 든 방향.
+turret = elev = 0이면 예전처럼 x = 차체 정면, y = 위, z = 오른쪽이다.
 
 시뮬레이터는 t를 적응형으로 늘려 가며 한 선분이 MAX_SEG(0.5 m)를 넘지 않게 자르고,
 선분마다 탱크와 지형에 닿는지 본다. 선분이 짧으니 급하게 꺾이는 곡선이나 아주 빠른
@@ -42,8 +44,10 @@ TANK_CENTER_Y = 1.0  # 충돌 구 중심 = 차체 바닥 + 1.0 m
 TERRAIN_BISECT = 20
 
 # 포신 끝 위치 (명세 변경 기록 S-006). 탱크 충돌 구 밖에 있어야 한다.
-MUZZLE_HEIGHT = 1.8  # 차체 바닥에서 포신 끝까지 높이 (m)
-BARREL_LENGTH = 2.4  # 차체 중심에서 정면으로 포신 끝까지 거리 (m)
+MUZZLE_HEIGHT = 1.8  # 차체 바닥에서 포신 축(포탑 회전 중심)까지 높이 (m)
+BARREL_LENGTH = 2.4  # 포탑 회전 중심에서 포신 끝까지 거리 (m)
+ELEV_MIN = -10.0     # 포신을 내릴 수 있는 한계 (도, S-041)
+ELEV_MAX = 60.0      # 포신을 들 수 있는 한계 (도)
 
 # 재생용 샘플 기록 조건 (04 · 재생용 샘플)
 SAMPLE_DIST = 0.25       # 직전 샘플에서 이만큼 움직이면 기록 (m)
@@ -61,15 +65,32 @@ def basis(yaw_deg: float) -> tuple[Vec3, Vec3]:
     return (c, 0.0, s), (s, 0.0, -c)
 
 
+def aim_yaw(tank: TankState) -> float:
+    """포신이 가리키는 수평 방향 (도) = 차체 yaw + 포탑 각."""
+    return tank.yaw + getattr(tank, "turret", 0.0)
+
+
+def aim_basis(yaw_deg: float, elev_deg: float = 0.0) -> tuple[Vec3, Vec3, Vec3]:
+    """포신 방향의 (앞, 위, 오른쪽) 단위 벡터. 수식의 x, y, z가 각각 이 방향이다 (S-041).
+
+    앞 = 수평 방향 yaw를 elev만큼 위로 든 방향. 오른쪽은 늘 수평이고, 위는 앞과 오른쪽에 수직이다.
+    elev = 0이면 basis(yaw)의 (정면, (0, 1, 0), 오른쪽)과 같다.
+    """
+    (hx, _, hz), right = basis(yaw_deg)
+    e = math.radians(elev_deg)
+    ce, se = math.cos(e), math.sin(e)
+    return (hx * ce, se, hz * ce), (-hx * se, ce, -hz * se), right
+
+
 def muzzle_position(tank: TankState) -> Vec3:
     """탱크의 포신 끝 월드 좌표.
 
-    차체 바닥 중심에서 정면으로 BARREL_LENGTH, 위로 MUZZLE_HEIGHT 떨어진 점이다.
-    포신의 높낮이는 수식의 t = 0 접선이 정하므로(06 렌더링) 출발점은 이 한 점으로 고정한다.
+    포탑 회전 중심(차체 바닥 중심 위 MUZZLE_HEIGHT)에서 포신 방향으로 BARREL_LENGTH 떨어진 점이다.
+    포탑 각과 높낮이가 0이면 예전과 같은 점 (정면 2.4 m, 위 1.8 m)이다.
     """
-    (fx, _, fz), _ = basis(tank.yaw)
+    (fx, fy, fz), _, _ = aim_basis(aim_yaw(tank), getattr(tank, "elev", 0.0))
     x, y, z = tank.pos
-    return (x + fx * BARREL_LENGTH, y + MUZZLE_HEIGHT, z + fz * BARREL_LENGTH)
+    return (x + fx * BARREL_LENGTH, y + MUZZLE_HEIGHT + fy * BARREL_LENGTH, z + fz * BARREL_LENGTH)
 
 
 def _eval3(shot: CompiledShot, t: float) -> tuple[float, float, float]:
@@ -192,7 +213,8 @@ def _earliest_hit(p: Vec3, q: Vec3, t0: float, h: float, terrain: Terrain,
 
 
 def simulate_shot(shot: CompiledShot, muzzle: Vec3, yaw_deg: float,
-                  terrain: Terrain, tanks: list[TankState], shooter_id: int) -> ShotResult:
+                  terrain: Terrain, tanks: list[TankState], shooter_id: int,
+                  elev_deg: float = 0.0) -> ShotResult:
     """포탄을 포신 끝에서 쏘아 착탄까지 시뮬레이션한다.
 
     종료 종류 (04 · 종료 종류):
@@ -202,8 +224,10 @@ def simulate_shot(shot: CompiledShot, muzzle: Vec3, yaw_deg: float,
         timeout  T_MAX까지 아무것도 안 닿음 (공중 폭발)
         broken   스텝을 DT_MIN까지 줄여도 선분이 MAX_SEG보다 김 (구간 함수 점프 등)
         fizzle   수식 평가 오류, nan, inf
+
+    yaw_deg는 포신의 수평 방향 (차체 yaw + 포탑 각), elev_deg는 포신 높낮이다 (S-041).
     """
-    (fwx, _, fwz), (rgx, _, rgz) = basis(yaw_deg)
+    (fwx, fwy, fwz), (upx, upy, upz), (rgx, _, rgz) = aim_basis(yaw_deg, elev_deg)
     mx, my, mz = muzzle
 
     # t = 0 값을 빼야 포탄이 포신 끝에서 출발한다
@@ -213,12 +237,12 @@ def simulate_shot(shot: CompiledShot, muzzle: Vec3, yaw_deg: float,
         return ShotResult(samples=[(0.0, muzzle)], impact=Impact("fizzle", 0.0, muzzle))
 
     def world(t: float) -> Vec3:
-        """수식 좌표 → 월드 좌표. P(t) = M + R_yaw · (f(t) - f(0))."""
+        """수식 좌표 → 월드 좌표. P(t) = M + R · (f(t) - f(0))."""
         a, b, c = _eval3(shot, t)
         a -= x0
         b -= y0
         c -= z0
-        return (mx + a * fwx + c * rgx, my + b, mz + a * fwz + c * rgz)
+        return (mx + a * fwx + b * upx + c * rgx, my + a * fwy + b * upy, mz + a * fwz + b * upz + c * rgz)
 
     # 탱크 충돌 구 중심은 한 번만 계산한다 (입력 순서대로라 결정적)
     centers = [(tk.id, (tk.pos[0], tk.pos[1] + TANK_CENTER_Y, tk.pos[2])) for tk in tanks]

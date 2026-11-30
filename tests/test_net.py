@@ -26,6 +26,7 @@ import pytest
 from core import progression, rules, trajectory
 from core.protocol import (
     Drive,
+    Turret,
     ErrorMsg,
     Fire,
     FlightDone,
@@ -919,3 +920,15 @@ def test_account_requests_without_db_or_dev_key(host_factory, tmp_path):
         assert not r.ok and r.code == "dev_disabled"
     finally:
         store.close()
+
+
+def test_turret_syncs_to_host_and_other_client(host_factory, sessions):
+    """방향키 포탑 명령 (S-041): 내 화면에는 바로, 호스트와 상대 화면에는 tank_state로 같은 각이 간다.
+    늦게 온 tank_state가 내가 막 정한 각을 되돌리지 않는다."""
+    h, a, b = joined_pair(host_factory, sessions)
+    for i in range(1, 6):
+        a.send(Turret(0, 10.0 * i, 4.0 * i))
+    assert (a.state.tanks[0].turret, a.state.tanks[0].elev) == (50.0, 20.0)
+    assert pump([a, b], lambda: b.state.tanks[0].turret == 50.0 and b.state.tanks[0].elev == 20.0)
+    assert h.call(lambda: (h.host.state.tanks[0].turret, h.host.state.tanks[0].elev)) == (50.0, 20.0)
+    assert (a.state.tanks[0].turret, a.state.tanks[0].elev) == (50.0, 20.0)

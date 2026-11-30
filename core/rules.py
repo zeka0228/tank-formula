@@ -35,6 +35,7 @@ from core.protocol import (
     PlayerLeft,
     Ready,
     ShotFired,
+    Turret,
     ShotRejected,
     TankStateUpdate,
     Turn,
@@ -168,7 +169,7 @@ def _replace_tank(state: GameState, tank: TankState) -> GameState:
 def _tank_update(state: GameState, tank_id: int) -> TankStateUpdate:
     """탱크 위치 방송 Event."""
     t = state.tank(tank_id)
-    return TankStateUpdate(t.id, t.pos, t.yaw, t.fuel, state.ack_seqs[tank_id])
+    return TankStateUpdate(t.id, t.pos, t.yaw, t.fuel, state.ack_seqs[tank_id], turret=t.turret, elev=t.elev)
 
 
 def _spawn_angles(count: int, teams: tuple[int, ...], base: float) -> list[float]:
@@ -280,6 +281,8 @@ def apply(state: GameState, cmd: Command, now: float) -> tuple[GameState, list[E
         new_state, more = _on_drive(state, cmd)
     elif isinstance(cmd, Aim):
         new_state, more = _on_aim(state, cmd)
+    elif isinstance(cmd, Turret):
+        new_state, more = _on_turret(state, cmd)
     elif isinstance(cmd, Fire):
         new_state, more = _on_fire(state, cmd, now)
     elif isinstance(cmd, FlightDone):
@@ -390,6 +393,26 @@ def _on_aim(state: GameState, cmd: Aim) -> tuple[GameState, list[Event]]:
     return state, [_tank_update(state, tank.id)]
 
 
+def clamp_turret(turret: float, elev: float) -> tuple[float, float]:
+    """포탑 각을 [-180, 180)으로 감고, 높낮이를 [ELEV_MIN, ELEV_MAX]로 자른다 (S-041)."""
+    t = (turret + 180.0) % 360.0 - 180.0
+    e = min(trajectory.ELEV_MAX, max(trajectory.ELEV_MIN, elev))
+    return t, e
+
+
+def _on_turret(state: GameState, cmd: Turret) -> tuple[GameState, list[Event]]:
+    """포탑 좌우 각과 포신 높낮이를 바꾼다. 연료 소모 없음. 자기 차례의 aim 단계에서만."""
+    rejected = _check_turn(state, cmd.player_id)
+    if rejected:
+        return state, rejected
+    if not _finite(cmd.turret, cmd.elev):
+        return state, _error("bad_aim", "포신 각도 값이 올바르지 않습니다")
+    turret, elev = clamp_turret(cmd.turret, cmd.elev)
+    tank = replace(state.tank(cmd.player_id), turret=turret, elev=elev)
+    state = _replace_tank(state, tank)
+    return state, [_tank_update(state, tank.id)]
+
+
 def _on_fire(state: GameState, cmd: Fire, now: float) -> tuple[GameState, list[Event]]:
     """수식 검증 후 발사 (05 · Command 목록, 04 · 종료 종류).
 
@@ -412,8 +435,10 @@ def _on_fire(state: GameState, cmd: Fire, now: float) -> tuple[GameState, list[E
 
     shooter = state.tank(cmd.player_id)
     muzzle = trajectory.muzzle_position(shooter)
+    aim_yaw = trajectory.aim_yaw(shooter)
     result = trajectory.simulate_shot(
-        compiled, muzzle, shooter.yaw, _terrain(state.seed, state.level_id), list(state.tanks), shooter.id,
+        compiled, muzzle, aim_yaw, _terrain(state.seed, state.level_id), list(state.tanks), shooter.id,
+        elev_deg=shooter.elev,
     )
     impact = result.impact
 
@@ -435,8 +460,8 @@ def _on_fire(state: GameState, cmd: Fire, now: float) -> tuple[GameState, list[E
         flight_acks=frozenset(),
     )
     fired = ShotFired(
-        shooter=shooter.id, shot=cmd.shot, yaw=shooter.yaw, muzzle=muzzle,
-        cost=compiled.cost, impact=impact, damages=tuple(damages),
+        shooter=shooter.id, shot=cmd.shot, yaw=aim_yaw, muzzle=muzzle,
+        cost=compiled.cost, impact=impact, damages=tuple(damages), elev=shooter.elev,
     )
     return state, [fired]
 
