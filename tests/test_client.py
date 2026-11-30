@@ -621,3 +621,44 @@ def test_tab_next_component_skips_locked_z():
     assert input_panel.next_component("z", True) == "x"
     assert input_panel.next_component("y", False) == "x"
     assert input_panel.next_component("z", False) == "x"
+
+
+# ---------------------------------------------------------------------------
+# 4인 개인전과 2대2 팀전 HUD (S-038)
+# ---------------------------------------------------------------------------
+
+
+def test_hud_card_sides_and_colors():
+    # 1대1은 예전처럼 양쪽 한 장씩, 4인 개인전은 앞의 둘이 왼쪽
+    assert hud.card_sides([0, 1]) == ([0], [1])
+    assert hud.card_sides([0, 1, 2, 3]) == ([0, 1], [2, 3])
+    assert hud.card_sides([0, 1, 2]) == ([0, 1], [2])
+    # 2대2는 A팀(0번 팀)이 왼쪽
+    assert hud.card_sides([0, 1, 2, 3], (0, 1, 0, 1)) == ([0, 2], [1, 3])
+    # 색: 개인전은 탱크 번호, 팀전은 팀 번호
+    assert [hud.color_index(i) for i in range(4)] == [0, 1, 2, 3]
+    assert [hud.color_index(i, (0, 1, 0, 1)) for i in range(4)] == [0, 1, 0, 1]
+    assert hud.card_name("cat", True, True, "A") == "A · cat (나)"
+    assert hud.card_name("dog", False, False) == "dog (격파)"
+
+
+@pytest.mark.parametrize("mode", ["ffa", "team"])
+def test_gui_four_hud(mode):
+    """실제 Ursina 화면으로 4인 판의 HP 카드, 팀 색, 아군 이름표를 확인한다 (별도 프로세스)."""
+    import os
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    pytest.importorskip("ursina")
+    root = Path(__file__).resolve().parent.parent
+    script = [sys.executable, "-X", "utf8", "-I", str(root / "tests" / "gui_four_hud.py"), mode]
+    if os.environ.get("TANK_GUI_TEST") == "1":
+        cmd = script
+    elif sys.platform.startswith("linux") and shutil.which("xvfb-run"):
+        cmd = ["xvfb-run", "-a", "-s", "-screen 0 1600x900x24", *script]
+    else:
+        pytest.skip("화면 테스트 환경 없음 (Linux는 xvfb-run, 그 밖은 TANK_GUI_TEST=1)")
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=240, cwd=root)
+    assert result.returncode == 0 and result.stdout.strip().endswith("OK"), result.stdout[-2000:] + result.stderr[-2000:]

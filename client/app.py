@@ -29,7 +29,7 @@ from core.terrain import Terrain
 from core.types import LevelSpec, ShotSpec, TankState, Vec3
 from session import Session
 
-from client import audio, effects, scene, winime
+from client import audio, effects, scene, theme, winime
 
 DRIVE_HZ = 20.0            # drive 전송 주기 (06 · 입력 규칙)
 PREVIEW_INTERVAL = 0.1     # 탱크가 움직일 때 미리보기를 다시 계산하는 최소 간격 (초)
@@ -127,7 +127,7 @@ from ursina import Entity, Text, Ursina, Vec3 as UVec3, application, camera, col
 
 from client.camera import CameraRig  # noqa: E402
 from client.fonts import setup_korean_font  # noqa: E402
-from client.hud import Banner, FuelPanel, TopHud, center_line, level_line  # noqa: E402
+from client.hud import Banner, FuelPanel, TopHud, center_line, color_index, level_line  # noqa: E402
 from client.input_panel import FormulaPanel, preview_mode  # noqa: E402
 from client.minimap import Minimap, distance_line  # noqa: E402
 
@@ -400,7 +400,8 @@ class GameClient(Entity):
             from ursina import destroy
             destroy(view)
         self.tank_views = {
-            t.id: scene.TankView(t.id, t.name, k) for k, t in enumerate(state.tanks)
+            # 팀전은 같은 팀이 같은 색, 개인전은 탱크마다 다른 색 (S-038)
+            t.id: scene.TankView(t.id, t.name, color_index(t.id, state.teams)) for t in state.tanks
         }
         self.shown_hp = {t.id: t.hp for t in state.tanks}
         self.panel.set_level(self.level, state.level_id)
@@ -764,7 +765,9 @@ class GameClient(Entity):
                             and t.hp > 0)
             if t.id != me.id:
                 dist = math.hypot(t.pos[0] - me.pos[0], t.pos[2] - me.pos[2])
-                view.set_label(f"{t.name} · {round(dist)} m", self.shown_hp.get(t.id, t.hp) / MAX_HP)
+                ally = bool(state.teams) and state.team_of(t.id) == state.team_of(me.id)
+                label = f"아군 {t.name} · {round(dist)} m" if ally else f"{t.name} · {round(dist)} m"
+                view.set_label(label, self.shown_hp.get(t.id, t.hp) / MAX_HP, theme.ALLY if ally else None)
             else:
                 view.set_label(None)
 
@@ -774,18 +777,25 @@ class GameClient(Entity):
             remaining = max(0.0, self._turn_end - now)
         turn_name = state.tank(state.turn_player).name
         winner_name = state.tank(state.winner).name if state.winner is not None else None
+        if state.teams and state.winner is not None:
+            winner_name = "AB"[state.team_of(state.winner)] + "팀"     # 팀전은 이긴 팀 이름
         self.hud.set_values([(t.id, t.name, self.shown_hp.get(t.id, t.hp)) for t in state.tanks], MAX_HP,
                             center_line(state.phase, state.turn_no, turn_name, winner_name), remaining,
                             level_line(state.level_id, self.level.name if self.level else None,
                                        self.level.cost_cap if self.level else None),
-                            self.my_id)
+                            self.my_id, state.teams,
+                            state.turn_player if state.phase in ("aim", "flying") else None)
         self.fuel.set_values(me.fuel, FUEL_PER_TURN, me.pos, me.yaw)
         self.panel.set_enabled_input(self.is_my_turn(state) and self.flight is None)
 
         # 미니맵
-        self.minimap.set_tanks([(t.id, k, t.pos, t.yaw) for k, t in enumerate(state.tanks)])
+        self.minimap.set_tanks([(t.id, color_index(t.id, state.teams), t.pos, t.yaw) for t in state.tanks
+                                if t.hp > 0 or self.shown_hp.get(t.id, 0) > 0])
         self.minimap.set_view(me.pos, self.cam.view_yaw_world)
-        others = [t for t in state.tanks if t.id != me.id and t.hp > 0]
+        # 거리 안내는 가장 가까운 적 (팀전에서 아군은 빼고)
+        others = [t for t in state.tanks if t.id != me.id and t.hp > 0
+                  and not (state.teams and state.team_of(t.id) == state.team_of(me.id))]
+        others.sort(key=lambda t: math.hypot(t.pos[0] - me.pos[0], t.pos[2] - me.pos[2]))
         self.minimap.set_footer(distance_line(me.pos, others[0].pos, others[0].name) if others else "")
 
         # 가운데 안내
