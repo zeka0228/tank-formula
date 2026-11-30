@@ -1,4 +1,655 @@
 """net 테스트. 담당: 에이전트 E.
 
-테스트 항목은 08 테스트와 일정 · 테스트 계획을 따른다.
+테스트 항목은 08 테스트와 일정 · 테스트 계획과 에이전트 E 완료 기준을 따른다.
+
+- framing: 왕복, 16 KB 초과 줄, 연결 끊김
+- 호스트: hello/welcome, 버전 불일치, 첫 메시지 검사, 닉네임, 정원, player_id 덮어쓰기, drive 초당 제한
+- 한 프로세스 안에서 호스트 + RemoteSession 2개로 한 판 완주 (실제 수식, 궤적, 규칙)
+- 내 탱크 예측과 보정, 다른 탱크 보간
+- 재접속 (자동 재접속, 토큰으로 새 프로그램에서 복귀), 60초(테스트에서는 줄임) 초과 시 판 종료
+- DB 훅: 가짜 Store로 호출 순서와 값 확인
+
+호스트는 별도 스레드의 asyncio 루프에서 돌리고, 테스트 본문은 RemoteSession.tick을 직접 부른다.
+실제 TCP(127.0.0.1, 빈 포트)를 쓴다.
 """
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+import time
+from dataclasses import fields
+
+import pytest
+
+from core import rules, trajectory
+from core.protocol import (
+    Drive,
+    ErrorMsg,
+    Fire,
+    FlightDone,
+    Hello,
+    MatchOver,
+    MatchStart,
+    Ping,
+    Pong,
+    ProtocolError,
+    Ready,
+    ShotFired,
+    TankStateUpdate,
+    Turn,
+    Welcome,
+    encode,
+)
+from core.protocol import Profile as ProfileMsg
+from core.types import ShotSpec
+from net import host as host_mod
+from net.framing import read_message, write_message
+from net.host import Host
+from session import RemoteSession, _lerp_angle, _sample
+
+LEVEL = 3       # 레벨 3: 포물선 직격 식이 비용 한도 안에 들어간다 (레벨 2는 cost_over)
+SEED = 7
+
+
+# ---------------------------------------------------------------------------
+# 도우미
+# ---------------------------------------------------------------------------
+
+
+class HostThread:
+    """Host를 별도 스레드의 asyncio 루프에서 돌린다."""
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("port", 0)
+        kwargs.setdefault("bind", "127.0.0.1")
+        kwargs.setdefault("level_id", LEVEL)
+        kwargs.setdefault("seed", SEED)
+        self.kwargs = kwargs
+        self.loop = asyncio.new_event_loop()
+        self.host: Host | None = None
+        self._ready = threading.Event()
+        self.thread = threading.Thread(target=self._main, daemon=True)
+
+    def _main(self):
+        asyncio.set_event_loop(self.loop)
+
+        async def run():
+            self.host = Host(**self.kwargs)
+            await self.host.start()
+            self._ready.set()
+            await self.host.done.wait()
+            await self.host.stop()
+
+        try:
+            self.loop.run_until_complete(run())
+        finally:
+            self._ready.set()
+
+    def start(self, **attrs) -> "HostThread":
+        self.thread.start()
+        assert self._ready.wait(5)
+        for k, v in attrs.items():
+            self.call(setattr, self.host, k, v)
+        return self
+
+    @property
+    def port(self) -> int:
+        return self.host.port
+
+    def call(self, fn, *args):
+        """호스트 루프 안에서 fn을 부르고 결과를 기다린다 (스레드 안전하게 상태 읽기)."""
+        fut = asyncio.run_coroutine_threadsafe(_acall(fn, *args), self.loop)
+        return fut.result(5)
+
+    def stop(self):
+        if self.host is not None and self.thread.is_alive():
+            self.loop.call_soon_threadsafe(self.host.done.set)
+        self.thread.join(5)
+
+
+async def _acall(fn, *args):
+    return fn(*args)
+
+
+@pytest.fixture
+def host_factory():
+    """테스트가 끝나면 호스트와 세션을 모두 정리한다."""
+    made: list = []
+
+    def make(**kwargs) -> HostThread:
+        attrs = {k: kwargs.pop(k) for k in list(kwargs) if k in ("reconnect_window", "linger", "hello_timeout")}
+        attrs.setdefault("linger", 0.3)
+        h = HostThread(**kwargs).start(**attrs)
+        made.append(h)
+        return h
+
+    yield make
+    for obj in made:
+        obj.stop()
+
+
+@pytest.fixture
+def sessions():
+    made: list[RemoteSession] = []
+
+    def make(port: int, name: str, **kwargs) -> RemoteSession:
+        s = RemoteSession("127.0.0.1", port, name, **kwargs)
+        s.events = []
+        s.on_event(s.events.append)
+        made.append(s)
+        return s
+
+    yield make
+    for s in made:
+        s.close()
+
+
+def pump(sessions_, until, timeout=10.0, step=0.01):
+    """세션들의 tick을 돌리며 until()이 참이 될 때까지 기다린다."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        for s in sessions_:
+            s.tick(time.monotonic())
+        if until():
+            return True
+        time.sleep(step)
+    return False
+
+
+def aim_shot(state, shooter_id: int, target_id: int) -> ShotSpec:
+    """shooter가 정면의 target을 직격하는 포물선 식 (2초 비행). 시작 위치는 서로 마주 본다."""
+    a, b = state.tanks[shooter_id], state.tanks[target_id]
+    m = trajectory.muzzle_position(a)
+    (fx, _, fz), _ = trajectory.basis(a.yaw)
+    dist = (b.pos[0] - m[0]) * fx + (b.pos[2] - m[2]) * fz
+    dh = b.pos[1] + trajectory.TANK_CENTER_Y - m[1]
+    t_end = 2.0
+    return ShotSpec(f"{dist / t_end:.2f}*t", f"{(dh + 5 * t_end * t_end) / t_end:.2f}*t - 5*t**2")
+
+
+async def raw_connect(port: int):
+    """프로토콜을 직접 다루는 시험용 연결."""
+    return await asyncio.open_connection("127.0.0.1", port)
+
+
+def run_async(coro, timeout=10.0):
+    return asyncio.run(asyncio.wait_for(coro, timeout))
+
+
+def joined_pair(host_factory, sessions, **host_kwargs):
+    """호스트 하나에 A, B가 접속해 판이 시작된 상태를 만든다."""
+    h = host_factory(**host_kwargs)
+    a = sessions(h.port, "에이")
+    b = sessions(h.port, "비이")
+    assert a.connect() and b.connect()
+    assert (a.my_id, b.my_id) == (0, 1)
+    assert pump([a, b], lambda: a.state is not None and b.state is not None
+                and a.state.turn_no == 1 and b.state.turn_no == 1)
+    return h, a, b
+
+
+# ---------------------------------------------------------------------------
+# framing
+# ---------------------------------------------------------------------------
+
+
+async def _pipe():
+    """서버-클라이언트 소켓 한 쌍을 만든다."""
+    got: asyncio.Queue = asyncio.Queue()
+
+    async def on_conn(r, w):
+        await got.put((r, w))
+
+    server = await asyncio.start_server(on_conn, "127.0.0.1", 0, limit=host_mod.STREAM_LIMIT)
+    port = server.sockets[0].getsockname()[1]
+    cr, cw = await asyncio.open_connection("127.0.0.1", port, limit=host_mod.STREAM_LIMIT)
+    sr, sw = await got.get()
+    return server, (cr, cw), (sr, sw)
+
+
+def test_framing_roundtrip_and_seq():
+    async def body():
+        server, (cr, cw), (sr, sw) = await _pipe()
+        await write_message(cw, Hello("에이", "dev"), 1)
+        await write_message(cw, Ping(1.5), 2)
+        assert await read_message(sr) == (1, Hello("에이", "dev"))
+        assert await read_message(sr) == (2, Ping(1.5))
+        cw.close()
+        sw.close()
+        server.close()
+    run_async(body())
+
+
+def test_framing_too_long_line_is_skipped():
+    """16 KB를 넘는 줄은 too_long으로 거부하고, 다음 줄은 정상으로 읽는다."""
+    async def body():
+        server, (cr, cw), (sr, sw) = await _pipe()
+        cw.write(b"x" * (40 * 1024) + b"\n")
+        cw.write(encode(Ping(2.0), 3))
+        await cw.drain()
+        with pytest.raises(ProtocolError) as exc:
+            await read_message(sr)
+        assert exc.value.code == "too_long"
+        assert await read_message(sr) == (3, Ping(2.0))
+        cw.close()
+        server.close()
+    run_async(body())
+
+
+def test_framing_eof_is_connection_error():
+    async def body():
+        server, (cr, cw), (sr, sw) = await _pipe()
+        cw.write(b'{"v":1')   # 줄 중간에서 끊김
+        await cw.drain()
+        cw.close()
+        with pytest.raises(ConnectionError):
+            await read_message(sr)
+        server.close()
+    run_async(body())
+
+
+# ---------------------------------------------------------------------------
+# 호스트: 접속 규칙
+# ---------------------------------------------------------------------------
+
+
+def test_hello_gets_welcome_and_profile(host_factory):
+    h = host_factory()
+
+    async def body():
+        r, w = await raw_connect(h.port)
+        await write_message(w, Hello("에이", "dev"), 1)
+        seq1, m1 = await read_message(r)
+        seq2, m2 = await read_message(r)
+        assert isinstance(m1, Welcome) and m1.player_id == 0 and len(m1.token) == 32
+        assert m2 == ProfileMsg("에이", ())
+        assert (seq1, seq2) == (1, 2)
+        await write_message(w, Ping(12.5), 2)
+        _, pong = await read_message(r)
+        assert isinstance(pong, Pong) and pong.client_time == 12.5
+        w.close()
+    run_async(body())
+
+
+def test_version_mismatch_disconnects(host_factory):
+    h = host_factory()
+
+    async def body():
+        r, w = await raw_connect(h.port)
+        w.write(json.dumps({"v": 99, "type": "hello", "seq": 1,
+                            "data": {"name": "에이", "version": "x"}}).encode() + b"\n")
+        await w.drain()
+        _, msg = await read_message(r)
+        assert isinstance(msg, ErrorMsg) and msg.code == "version"
+        with pytest.raises(ConnectionError):
+            await read_message(r)
+    run_async(body())
+
+
+@pytest.mark.parametrize("first, code", [
+    (Ping(1.0), "bad_hello"),
+    (Hello("A", "dev"), "bad_name"),                 # 1자
+    (Hello("가" * 17, "dev"), "bad_name"),           # 17자
+    (Hello("에이", "dev", "틀린토큰"), "bad_token"),
+])
+def test_bad_first_message_rejected(host_factory, first, code):
+    h = host_factory()
+
+    async def body():
+        r, w = await raw_connect(h.port)
+        await write_message(w, first, 1)
+        _, msg = await read_message(r)
+        assert isinstance(msg, ErrorMsg) and msg.code == code
+        with pytest.raises(ConnectionError):
+            await read_message(r)
+    run_async(body())
+
+
+def test_full_and_duplicate_name(host_factory, sessions):
+    h, a, b = joined_pair(host_factory, sessions)
+    c = sessions(h.port, "씨이")
+    assert not c.connect()
+    assert "자리가 없습니다" in (c.last_error or "")
+
+
+def test_duplicate_name_rejected_in_lobby(host_factory, sessions):
+    h = host_factory()
+    a = sessions(h.port, "에이")
+    assert a.connect()
+    a2 = sessions(h.port, "에이")
+    assert not a2.connect()
+    assert "닉네임" in (a2.last_error or "")
+
+
+def test_player_id_is_overwritten(host_factory, sessions):
+    """B(1번)가 player_id=0으로 속여 발사해도 호스트는 1번으로 보고 거부한다."""
+    h, a, b = joined_pair(host_factory, sessions)
+    assert a.state.turn_player == 0
+    b.send(Fire(0, ShotSpec("10*t", "0"), 1))
+    assert pump([a, b], lambda: any(isinstance(e, ErrorMsg) and e.code == "not_your_turn" for e in b.events))
+    # A는 아무것도 받지 않았다 (오류는 보낸 사람에게만)
+    assert not any(isinstance(e, ErrorMsg) for e in a.events)
+    assert h.call(lambda: h.host.state.phase) == "aim"
+
+
+def test_drive_rate_limit(host_factory, sessions):
+    """drive는 초당 30개까지만. 넘으면 rate 오류."""
+    h, a, b = joined_pair(host_factory, sessions)
+    for i in range(40):
+        a.net.send(Drive(0, 0.0, 1.0, 0.01, i + 1))
+    assert pump([a], lambda: sum(isinstance(e, ErrorMsg) and e.code == "rate" for e in a.events) >= 10)
+    acks = [e.ack_seq for e in a.events if isinstance(e, TankStateUpdate) and e.id == 0]
+    assert max(acks) == 30
+
+
+def test_shot_rejected_only_to_sender(host_factory, sessions):
+    h, a, b = joined_pair(host_factory, sessions)
+    a.send(Fire(0, ShotSpec("t**t**t**t", "0"), 1))
+    assert pump([a, b], lambda: any(e.type == "shot_rejected" for e in a.events))
+    time.sleep(0.1)
+    pump([b], lambda: False, timeout=0.05)
+    assert not any(e.type == "shot_rejected" for e in b.events)
+
+
+# ---------------------------------------------------------------------------
+# 한 판 완주
+# ---------------------------------------------------------------------------
+
+
+def play_until_over(a: RemoteSession, b: RemoteSession, max_turns: int = 12, timeout: float = 30.0):
+    """차례인 쪽이 상대를 겨눠 쏘고, 두 화면 모두 shot_fired를 받으면 바로 flight_done을 보낸다."""
+    fired_turns: set[int] = set()
+    done_sent: dict[int, set[int]] = {0: set(), 1: set()}
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        for s in (a, b):
+            s.tick(time.monotonic())
+        for s in (a, b):
+            st = s.state
+            if st is None:
+                continue
+            if st.phase == "over":
+                continue
+            if st.phase == "aim" and st.turn_player == s.my_id and st.turn_no not in fired_turns:
+                fired_turns.add(st.turn_no)
+                s.send(Fire(s.my_id, aim_shot(st, s.my_id, 1 - s.my_id), st.turn_no))
+            if st.phase == "flying" and st.turn_no not in done_sent[s.my_id]:
+                done_sent[s.my_id].add(st.turn_no)
+                s.send(FlightDone(s.my_id, st.turn_no))
+        if all(s.state is not None and s.state.phase == "over" for s in (a, b)):
+            return True
+        if len(fired_turns) > max_turns:
+            return False
+        time.sleep(0.005)
+    return False
+
+
+class FakeStore:
+    """호출을 기록하는 가짜 Store (F의 Store와 같은 이름의 메서드)."""
+
+    def __init__(self):
+        self.calls: list[tuple] = []
+        self._next = 100
+
+    def upsert_player(self, nickname, token):
+        self._next += 1
+        self.calls.append(("upsert_player", nickname))
+        return self._next
+
+    def progress(self, player_id):
+        self.calls.append(("progress", player_id))
+        return [(1, 2, 3)]
+
+    def start_match(self, seed, level_id, players, host_version):
+        self.calls.append(("start_match", seed, level_id, tuple(players)))
+        return 7
+
+    def record_shot(self, match_id, turn_no, player_id, spec, record):
+        self.calls.append(("record_shot", match_id, turn_no, player_id, spec, record))
+
+    def end_match(self, match_id, winner_id, reason, final_hp):
+        self.calls.append(("end_match", match_id, winner_id, reason, dict(final_hp)))
+
+    def stats(self, player_id):
+        self.calls.append(("stats", player_id))
+        return ((), ())
+
+
+def test_full_match_two_clients(host_factory, sessions):
+    """완료 기준: 호스트 + 클라이언트 2개로 한 판 완주. 두 화면의 결과가 호스트와 같다."""
+    store = FakeStore()
+    h, a, b = joined_pair(host_factory, sessions, store=store)
+    assert play_until_over(a, b)
+    host_state = h.call(lambda: h.host.state)
+    # 판이 끝나면 호스트가 상태를 정리하므로 끝나기 직전 값은 DB 호출로 확인한다
+    winners = {s.state.winner for s in (a, b)}
+    assert len(winners) == 1
+    winner = winners.pop()
+    assert winner in (0, 1)
+    for s in (a, b):
+        assert s.state.tanks[1 - winner].hp == 0
+        assert s.state.tanks[winner].hp > 0
+        overs = [e for e in s.events if isinstance(e, MatchOver)]
+        assert overs == [MatchOver(winner)]
+        # 발사 결과는 두 화면에 같은 내용으로 왔다
+    fired_a = [e for e in a.events if isinstance(e, ShotFired)]
+    fired_b = [e for e in b.events if isinstance(e, ShotFired)]
+    assert fired_a == fired_b and len(fired_a) >= 2
+    assert all(e.impact.kind == "tank" for e in fired_a)
+
+    # DB 훅: 플레이어 2명 → 판 시작 → 발사마다 기록 → 판 종료
+    names = [c[0] for c in store.calls]
+    assert names[:2] == ["upsert_player", "progress"]
+    assert ("start_match", SEED, LEVEL, (101, 102)) in store.calls
+    shots = [c for c in store.calls if c[0] == "record_shot"]
+    assert len(shots) == len(fired_a)
+    assert all(c[1] == 7 for c in shots)
+    assert [c[2] for c in shots] == list(range(1, len(shots) + 1))   # turn_no 순서
+    end = [c for c in store.calls if c[0] == "end_match"]
+    assert len(end) == 1
+    _, mid, win_db, reason, final_hp = end[0]
+    assert (mid, reason) == (7, "hp")
+    assert win_db == 101 + winner
+    assert final_hp[102 - winner] == 0
+    # 판이 끝나고 linger가 지나면 호스트가 끝난다 (keep 아님)
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline and h.thread.is_alive():
+        time.sleep(0.05)
+    assert not h.thread.is_alive()
+    assert host_state is None or host_state.phase == "over"
+
+
+def test_shot_record_fields_match_store():
+    """호스트가 채우는 ShotRecord 필드 이름이 F의 ShotRecord에 있는 이름과 겹친다 (stub이면 건너뛰지 않고 빈 값)."""
+    from net.db import ShotRecord
+    rec = host_mod._make_shot_record({"accepted": True, "cost": 3})
+    names = {f.name for f in fields(ShotRecord)}
+    if "accepted" in names:
+        assert rec.accepted is True
+    else:
+        assert isinstance(rec, ShotRecord)
+
+
+def test_profile_from_store(host_factory, sessions):
+    store = FakeStore()
+    h = host_factory(store=store)
+    a = sessions(h.port, "에이")
+    assert a.connect()
+    assert pump([a], lambda: a.profile is not None)   # profile은 welcome 바로 뒤에 온다
+    assert a.profile.nickname == "에이" and a.profile.progress[0].wins == 2
+
+
+# ---------------------------------------------------------------------------
+# 예측, 보정, 보간
+# ---------------------------------------------------------------------------
+
+
+def test_prediction_matches_host(host_factory, sessions):
+    """내 drive는 바로 사본에 반영되고, 보정 후 위치가 호스트와 같다."""
+    h, a, b = joined_pair(host_factory, sessions)
+    start = a.state.tanks[0].pos
+    for i in range(10):
+        a.send(Drive(0, 1.0, 0.0, 0.05, i + 1))
+    moved = a.state.tanks[0].pos
+    assert abs((moved[0] - start[0]) ** 2 + (moved[2] - start[2]) ** 2 - 2.5 ** 2) < 1e-6   # 5 m/s × 0.5초
+    assert pump([a], lambda: any(isinstance(e, TankStateUpdate) and e.ack_seq == 10 for e in a.events))
+    host_pos = h.call(lambda: h.host.state.tanks[0].pos)
+    assert a.state.tanks[0].pos == pytest.approx(host_pos)
+    assert a.snaps == 0
+    # B 화면에서도 100 ms 보간 지연 뒤 같은 곳에 도착한다
+    assert pump([b], lambda: b.state.tanks[0].pos == pytest.approx(host_pos), timeout=2)
+
+
+def test_lerp_angle_short_way():
+    assert _lerp_angle(350.0, 10.0, 0.5) == pytest.approx(0.0)
+    assert _lerp_angle(10.0, 350.0, 0.25) == pytest.approx(5.0)
+    assert _lerp_angle(0.0, 90.0, 0.5) == pytest.approx(45.0)
+
+
+def test_sample_interpolates_and_clamps():
+    buf = [(1.0, (0.0, 0.0, 0.0), 0.0), (2.0, (10.0, 0.0, 0.0), 90.0)]
+    assert _sample(buf, 0.5) == ((0.0, 0.0, 0.0), 0.0)
+    pos, yaw = _sample(buf, 1.5)
+    assert pos == pytest.approx((5.0, 0.0, 0.0)) and yaw == pytest.approx(45.0)
+    assert _sample(buf, 3.0) == ((10.0, 0.0, 0.0), 90.0)   # 앞질러 추측하지 않음
+
+
+# ---------------------------------------------------------------------------
+# 재접속
+# ---------------------------------------------------------------------------
+
+
+def _drop_connection(s: RemoteSession) -> None:
+    """네트워크 스레드에서 소켓을 강제로 끊는다 (선이 빠진 상황)."""
+    loop = s.net._loop
+    loop.call_soon_threadsafe(lambda: s.net._writer.transport.abort())
+
+
+def test_auto_reconnect_keeps_seat(host_factory, sessions):
+    """완료 기준: 재접속. 끊겼다가 자동으로 같은 자리에 돌아오고 현재 상태를 다시 받는다."""
+    h, a, b = joined_pair(host_factory, sessions)
+    a.send(Drive(0, 1.0, 0.0, 0.1, 1))
+    assert pump([a, b], lambda: any(isinstance(e, TankStateUpdate) and e.ack_seq == 1 for e in a.events))
+    before = h.call(lambda: h.host.state.tanks[0].pos)
+    a.events.clear()
+    _drop_connection(a)
+    assert pump([a, b], lambda: any(isinstance(e, ErrorMsg) and e.code == "disconnected" for e in a.events))
+    assert pump([a, b], lambda: any(isinstance(e, MatchStart) for e in a.events), timeout=5)
+    assert pump([a, b], lambda: any(isinstance(e, Turn) for e in a.events))
+    assert a.my_id == 0 and a.status == "connected"
+    assert a.state.tanks[0].pos == pytest.approx(before)
+    assert a.state.turn_no == 1 and a.state.turn_player == 0
+    # 돌아온 뒤에도 발사가 된다
+    a.send(Fire(0, aim_shot(a.state, 0, 1), 1))
+    assert pump([a, b], lambda: any(isinstance(e, ShotFired) for e in b.events))
+
+
+def test_rejoin_with_token_from_new_program(host_factory, sessions):
+    """프로그램을 다시 켜서 --token으로 접속하면 같은 자리로 돌아간다."""
+    h, a, b = joined_pair(host_factory, sessions)
+    token = a.token
+    a.close()
+    a2 = sessions(h.port, "에이", token=token)
+    assert a2.connect()
+    assert a2.my_id == 0
+    assert pump([a2], lambda: a2.state is not None and a2.state.turn_no == 1)
+
+
+def test_forfeit_after_reconnect_window(host_factory, sessions):
+    """재접속 시간 안에 돌아오지 않으면 남은 사람이 이긴다 (테스트는 0.5초로 줄임)."""
+    store = FakeStore()
+    h, a, b = joined_pair(host_factory, sessions, store=store, reconnect_window=0.5)
+    a.close()
+    assert pump([b], lambda: b.state.phase == "over", timeout=5)
+    assert b.state.winner == 1
+    end = [c for c in store.calls if c[0] == "end_match"]
+    assert end and end[0][3] == "disconnect"
+
+
+def test_lobby_disconnect_frees_seat(host_factory, sessions):
+    """판 전에 나가면 자리가 비고, 다음 사람이 0번을 받는다."""
+    h = host_factory()
+    a = sessions(h.port, "에이")
+    assert a.connect()
+    a.close()
+    assert pump([], lambda: h.call(lambda: len(h.host.slots)) == 0, timeout=3)
+    b = sessions(h.port, "비이")
+    assert b.connect() and b.my_id == 0
+
+
+# ---------------------------------------------------------------------------
+# main.py 인자
+# ---------------------------------------------------------------------------
+
+
+def test_main_host_join_args():
+    import main
+    p = main.build_parser()
+    args = p.parse_args(["host", "--port", "9000", "--db", "data/t.db", "--level", "3", "--keep"])
+    assert (args.port, args.db, args.level, args.keep, args.players) == (9000, "data/t.db", 3, True, 2)
+    args = p.parse_args(["join", "1.2.3.4", "--name", "에이", "--token", "abc"])
+    assert (args.ip, args.port, args.name, args.token) == ("1.2.3.4", 7777, "에이", "abc")
+
+
+def test_main_join_unreachable_returns_1(capsys):
+    """호스트가 없으면 접속 실패를 알리고 1로 끝난다 (화면을 열지 않음)."""
+    import socket
+
+    import main
+    with socket.socket() as s:   # 빈 포트를 하나 얻고 닫아서 아무도 듣지 않게 한다
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    assert main.main(["join", "127.0.0.1", "--port", str(port), "--name", "에이"]) == 1
+    assert "접속 실패" in capsys.readouterr().out
+
+
+def test_rules_ready_before_match_is_kept(host_factory, sessions):
+    """auto_ready=False로 들어와도 직접 보낸 ready로 판이 시작된다."""
+    h = host_factory()
+    a = sessions(h.port, "에이", auto_ready=False)
+    b = sessions(h.port, "비이", auto_ready=False)
+    assert a.connect() and b.connect()
+    a.send(Ready(0))
+    time.sleep(0.1)
+    assert h.call(lambda: h.host.state.phase) == "lobby"
+    b.send(Ready(1))
+    assert pump([a, b], lambda: a.state is not None and b.state is not None)
+    assert rules.MAX_HP == a.state.tanks[0].hp
+
+
+def test_full_match_with_real_store(host_factory, sessions, tmp_path):
+    """F의 실제 Store(SQLite)와 연결해 한 판을 끝내면 판, 발사, 전적이 DB에 남는다."""
+    import sqlite3
+
+    from net.db import Store
+
+    store = Store(str(tmp_path / "tank.db"))
+    try:
+        h, a, b = joined_pair(host_factory, sessions, store=store)
+        assert play_until_over(a, b)
+        winner = a.state.winner
+        n_shots = len([e for e in a.events if isinstance(e, ShotFired)])
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and h.thread.is_alive():
+            time.sleep(0.05)
+        store.flush()
+    finally:
+        store.close()
+    con = sqlite3.connect(tmp_path / "tank.db")
+    try:
+        (mid, seed, level, w_name, reason), = con.execute(
+            "SELECT m.id, m.seed, m.level_id, p.nickname, m.end_reason FROM matches m "
+            "JOIN players p ON p.id = m.winner_id").fetchall()
+        assert (seed, level, reason) == (SEED, LEVEL, "hp")
+        assert w_name == ["에이", "비이"][winner]
+        assert con.execute("SELECT COUNT(*) FROM shots WHERE match_id = ? AND accepted = 1",
+                           (mid,)).fetchone()[0] == n_shots
+        assert con.execute("SELECT COUNT(*) FROM shots WHERE impact_kind = 'tank'").fetchone()[0] == n_shots
+        hps = dict(con.execute("SELECT p.nickname, mp.final_hp FROM match_players mp "
+                               "JOIN players p ON p.id = mp.player_id").fetchall())
+        assert hps[["에이", "비이"][1 - winner]] == 0
+    finally:
+        con.close()
+    assert list(tmp_path.glob("backup-*.db"))   # 판이 끝나면 백업

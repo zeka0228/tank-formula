@@ -36,11 +36,15 @@ def build_parser() -> argparse.ArgumentParser:
     host.add_argument("--db", default=None, help="SQLite 파일 경로 (예: data/tank.db)")
     host.add_argument("--level", type=int, default=1)
     host.add_argument("--seed", type=int, default=None)
+    host.add_argument("--players", type=int, default=2, help="정원 (기본 2명)")
+    host.add_argument("--bind", default="0.0.0.0", help="받을 주소 (기본 모든 주소)")
+    host.add_argument("--keep", action="store_true", help="판이 끝나도 끄지 않고 새 로비를 연다")
 
     join = sub.add_parser("join", help="호스트에 접속")
     join.add_argument("ip", help="호스트 주소")
     join.add_argument("--port", type=int, default=DEFAULT_PORT)
     join.add_argument("--name", default="플레이어", help="닉네임 (2~16자)")
+    join.add_argument("--token", default=None, help="재접속 토큰 (프로그램을 다시 켜서 같은 자리로 돌아갈 때)")
     return parser
 
 
@@ -74,12 +78,43 @@ def run_local(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_host_mode(args: argparse.Namespace) -> int:
+    """host: 화면 없는 호스트 서버를 띄운다. ursina 없이 돈다 (EC2용). 담당: 에이전트 E."""
+    from net.host import run_host
+    run_host(args.port, args.db, level_id=args.level, seed=args.seed, players=args.players,
+             bind=args.bind, keep=args.keep)
+    return 0
+
+
+def run_join_mode(args: argparse.Namespace) -> int:
+    """join: 호스트에 접속해 게임 화면을 연다. 담당: 에이전트 E."""
+    from net.host import code_version
+    from session import RemoteSession
+
+    session = RemoteSession(args.ip, args.port, args.name, token=args.token, version=code_version())
+    print(f"{args.ip}:{args.port}에 접속하는 중…")
+    if not session.connect():
+        print(f"접속 실패: {session.last_error or '응답이 없습니다'}")
+        session.close()
+        return 1
+    print(f"접속됨: {session.my_id}번 자리. 재접속 토큰 {session.token}")
+    try:
+        from client.app import run_app
+        run_app(session, my_id=session.my_id)
+    finally:
+        session.close()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """인자를 읽어 모드별로 실행한다. 종료 코드를 돌려준다."""
     args = build_parser().parse_args(argv)
     if args.mode == "local":
         return run_local(args)
-    # host, join은 에이전트 E가 연결한다.
+    if args.mode == "host":
+        return run_host_mode(args)
+    if args.mode == "join":
+        return run_join_mode(args)
     print(f"'{args.mode}' 모드는 아직 구현 안 됨")
     return 0
 

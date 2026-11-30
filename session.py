@@ -115,24 +115,264 @@ class LocalSession(Session):
         self._emit(events)
 
 
+# ---------------------------------------------------------------------------
+# RemoteSession (에이전트 E)
+# ---------------------------------------------------------------------------
+# 아래 import는 RemoteSession에서만 쓴다. net은 session을 import하지 않으므로 순환이 없다.
+import math  # noqa: E402
+import queue  # noqa: E402
+from dataclasses import replace  # noqa: E402
+
+from core.protocol import (  # noqa: E402
+    Aim,
+    Drive,
+    ErrorMsg,
+    MatchOver,
+    MatchStart,
+    Profile,
+    ShotFired,
+    Stats,
+    StatsRequest,
+    TankStateUpdate,
+    Turn,
+    Welcome,
+)
+from core.types import TankState, Vec3  # noqa: E402
+from net.client import NetClient, NetStatus  # noqa: E402
+
+
 class RemoteSession(Session):
     """호스트에 접속한 온라인 대전. 예측 보정과 보간 포함. 담당: 에이전트 E.
 
-    stub: 에이전트 E가 구현한다.
+    호스트가 게임 상태의 유일한 원본이다. 이 클래스는 받은 Event로 GameState 사본을 만들고
+    client/가 그 사본을 읽는다 (LocalSession과 같은 인터페이스).
+
+    - 내 탱크: drive를 보내는 즉시 rules.apply로 사본에 미리 적용한다 (예측).
+      tank_state를 받으면 호스트 위치에서 시작해 ack_seq 뒤의 drive만 다시 적용한다 (보정, 07 · 지연 예산).
+    - 다른 탱크: 받은 tank_state를 시각과 함께 쌓아 두고, 100 ms 전 시점을 두 스냅샷 사이에서 보간해 보여 준다.
+    - 네트워크 수신은 별도 스레드(NetClient)에서 하고, tick(now)에서 화면 스레드로 꺼내 처리한다.
+      그래서 on_event 콜백은 항상 tick을 부른 스레드(화면 스레드)에서 불린다.
+    - auto_ready가 True면 welcome을 받자마자 ready를 보낸다 (온라인에는 로비 화면이 없어서, S-014).
     """
 
-    def __init__(self, host: str, port: int, name: str):
+    INTERP_DELAY = 0.1      # 다른 탱크 보간 지연 (초)
+    SNAP_DISTANCE = 1.0     # 보정 전후 차이가 이보다 크면 "튐"으로 센다 (m)
+
+    def __init__(self, host: str, port: int, name: str, token: str | None = None,
+                 auto_ready: bool = True, version: str = "dev"):
         super().__init__()
         self.host = host
         self.port = port
         self.name = name
+        self.auto_ready = auto_ready
+        self.net = NetClient(host, port, name, version=version, token=token)
+        self.my_id: int | None = None
+        self.profile = None                  # Profile 메시지 (DB 전적)
+        self.stats = None                    # 마지막 Stats 메시지
+        self.status = "connecting"           # connecting / connected / disconnected / failed
+        self.snaps = 0                       # 보정 때 1 m 넘게 튄 횟수 (측정용)
+        self.last_error: str | None = None   # 마지막으로 받은 오류 안내 (접속 실패 이유 표시용)
+        self._state: GameState | None = None
+        self._auth_me: TankState | None = None   # 호스트가 마지막으로 알려 준 내 탱크
+        self._pending: list = []             # 아직 ack 안 된 drive/aim Command
+        self._interp: dict[int, list[tuple[float, Vec3, float]]] = {}   # id → [(받은 시각, pos, yaw)]
+
+    # 연결 ----------------------------------------------------------------------
+    def connect(self, timeout: float = 6.0) -> bool:
+        """접속해서 welcome을 기다린다. 받으면 True. my_id가 정해진다."""
+        self.net.start()
+        ok = self.net.wait_welcome(timeout)
+        self.tick(time.monotonic())   # welcome, profile을 처리해 my_id를 채운다
+        return ok and self.my_id is not None
 
     @property
+    def token(self) -> str | None:
+        """재접속 토큰 (welcome에서 받음)."""
+        return self.net.token
+
+    @property
+    def rtt(self) -> float | None:
+        """가장 최근 왕복 지연 (초)."""
+        return self.net.rtt
+
+    def close(self) -> None:
+        self.net.close()
+
+    # Session 인터페이스 ----------------------------------------------------------
+    @property
     def state(self) -> GameState | None:
-        raise NotImplementedError("에이전트 E가 구현할 예정")
+        """받은 Event로 만든 상태 사본. match_start 전이면 None."""
+        return self._state
 
     def send(self, cmd: Command) -> None:
-        raise NotImplementedError("에이전트 E가 구현할 예정")
+        """Command를 호스트로 보낸다. 내 drive와 aim은 사본에 미리 적용한다."""
+        self.net.send(cmd)
+        if isinstance(cmd, (Drive, Aim)) and self._can_predict(cmd.player_id):
+            # aim은 seq가 없어 다시 적용할 수 없으므로 보정 목록에는 drive만 남긴다
+            if isinstance(cmd, Drive):
+                self._pending.append(cmd)
+            self._state = self._predict(self._state, cmd)
+
+    def request_stats(self) -> None:
+        """내 통계를 요청한다. 답은 self.stats에 들어온다."""
+        self.net.send(StatsRequest())
 
     def tick(self, now: float) -> None:
-        raise NotImplementedError("에이전트 E가 구현할 예정")
+        """받은 메시지를 처리하고 다른 탱크 위치를 보간한다. 매 프레임 부른다."""
+        while True:
+            try:
+                recv_at, item = self.net.inbox.get_nowait()
+            except queue.Empty:
+                break
+            self._on_message(recv_at, item)
+        self._interpolate(now)
+
+    # 수신 처리 ---------------------------------------------------------------------
+    def _on_message(self, recv_at: float, msg) -> None:
+        """메시지 하나로 사본을 고치고, Event면 구독자에게 넘긴다."""
+
+        if isinstance(msg, NetStatus):
+            self._on_status(msg)
+            return
+        if isinstance(msg, Welcome):
+            self.my_id = msg.player_id
+            if self.auto_ready:
+                self.net.send(Ready(msg.player_id))
+            return
+        if isinstance(msg, Profile):
+            self.profile = msg
+            return
+        if isinstance(msg, Stats):
+            self.stats = msg
+            return
+
+        if isinstance(msg, ErrorMsg):
+            self.last_error = msg.message
+
+        st = self._state
+        if isinstance(msg, MatchStart):
+            n = len(msg.tanks)
+            # match_start에는 turn_no가 없다. 바로 뒤에 오는 turn이 채운다 (그 전까지 0).
+            self._state = GameState(
+                seed=msg.seed, level_id=msg.level_id, tanks=tuple(msg.tanks),
+                turn_player=msg.turn_player, turn_no=0, phase="aim", ack_seqs=(0,) * n,
+            )
+            self._pending.clear()
+            self._auth_me = msg.tanks[self.my_id] if self.my_id is not None and self.my_id < n else None
+            self._interp = {t.id: [(recv_at, t.pos, t.yaw)] for t in msg.tanks}
+        elif st is None:
+            pass   # 판 시작 전에 온 Event (오류 안내 등)는 사본 없이 그대로 넘긴다
+        elif isinstance(msg, Turn):
+            if msg.player != self.my_id:
+                self._pending.clear()
+            self._state = replace(st, phase="aim", turn_player=msg.player, turn_no=msg.turn_no,
+                                  deadline=None, flight_acks=frozenset())
+        elif isinstance(msg, TankStateUpdate):
+            self._on_tank_state(recv_at, msg)
+        elif isinstance(msg, ShotFired):
+            tanks = list(st.tanks)
+            for d in msg.damages:
+                tanks[d.id] = replace(tanks[d.id], hp=d.hp)
+            self._state = replace(st, tanks=tuple(tanks), phase="flying")
+            if self._auth_me is not None:
+                hp = tanks[self._auth_me.id].hp
+                self._auth_me = replace(self._auth_me, hp=hp)
+        elif isinstance(msg, MatchOver):
+            self._state = replace(st, phase="over", winner=msg.winner)
+        self._emit([msg])
+
+    def _on_status(self, status) -> None:
+        """연결 상태 변화를 기록하고, 화면에 띄울 수 있게 ErrorMsg로 넘긴다."""
+        self.status = status.kind
+        if status.kind == "disconnected":
+            self._emit([ErrorMsg("disconnected", status.message)])
+        elif status.kind == "failed":
+            self.last_error = self.last_error or status.message
+            self._emit([ErrorMsg("failed", f"접속 실패: {status.message}")])
+
+    def _on_tank_state(self, recv_at: float, msg) -> None:
+        """tank_state 처리. 내 탱크는 보정, 다른 탱크는 보간 버퍼에 쌓는다."""
+
+        st = self._state
+        assert st is not None
+        tank = replace(st.tanks[msg.id], pos=tuple(msg.pos), yaw=msg.yaw, fuel=msg.fuel)
+        if msg.id == self.my_id:
+            before = st.tanks[msg.id].pos
+            self._auth_me = tank
+            # ack_seq까지는 호스트가 반영했다. 그 뒤의 입력만 다시 적용한다.
+            self._pending = [c for c in self._pending if c.seq > msg.ack_seq]
+            new = _with_tank(st, tank)
+            for cmd in self._pending:
+                new = self._predict(new, cmd)
+            self._state = new
+            if math.dist(before, new.tanks[msg.id].pos) > self.SNAP_DISTANCE:
+                self.snaps += 1
+        else:
+            buf = self._interp.setdefault(msg.id, [])
+            buf.append((recv_at, tuple(msg.pos), msg.yaw))
+            del buf[:-20]   # 오래된 스냅샷은 버린다
+            # 연료는 바로 반영, 위치는 _interpolate가 정한다
+            self._state = _with_tank(st, replace(st.tanks[msg.id], fuel=msg.fuel))
+
+    # 예측과 보간 -------------------------------------------------------------------
+    def _can_predict(self, player_id: int) -> bool:
+        st = self._state
+        return (st is not None and self.my_id is not None and player_id == self.my_id
+                and st.phase == "aim" and st.turn_player == self.my_id)
+
+    @staticmethod
+    def _predict(state: GameState, cmd) -> GameState:
+        """rules.apply로 입력 하나를 사본에 적용한다. 거부되면 사본은 그대로다.
+
+        사본의 deadline은 None이라 apply 안의 advance_time이 턴을 넘기지 않는다.
+        """
+        new, _ = rules.apply(state, cmd, 0.0)
+        return new
+
+    def _interpolate(self, now: float) -> None:
+        """다른 탱크를 now - 100 ms 시점 위치로 놓는다."""
+        st = self._state
+        if st is None:
+            return
+        render_t = now - self.INTERP_DELAY
+        tanks = list(st.tanks)
+        changed = False
+        for tid, buf in self._interp.items():
+            if tid == self.my_id or not buf or tid >= len(tanks):
+                continue
+            pos, yaw = _sample(buf, render_t)
+            if pos != tanks[tid].pos or yaw != tanks[tid].yaw:
+                tanks[tid] = replace(tanks[tid], pos=pos, yaw=yaw)
+                changed = True
+        if changed:
+            self._state = replace(st, tanks=tuple(tanks))
+
+
+def _with_tank(state: GameState, tank) -> GameState:
+    """tanks에서 tank.id 자리만 바꾼 새 상태."""
+    tanks = list(state.tanks)
+    tanks[tank.id] = tank
+    return replace(state, tanks=tuple(tanks))
+
+
+def _lerp_angle(a: float, b: float, k: float) -> float:
+    """각도(도)를 짧은 쪽으로 보간한다. 359 → 1은 2도만 돈다."""
+    d = (b - a + 180.0) % 360.0 - 180.0
+    return (a + d * k) % 360.0
+
+
+def _sample(buf: list[tuple[float, Vec3, float]], t: float) -> tuple[Vec3, float]:
+    """시각 t의 (pos, yaw)를 스냅샷 목록에서 선형 보간한다.
+
+    t가 첫 스냅샷보다 이르면 첫 값, 마지막보다 늦으면 마지막 값 (앞질러 추측하지 않음).
+    """
+    if t <= buf[0][0]:
+        return buf[0][1], buf[0][2]
+    if t >= buf[-1][0]:
+        return buf[-1][1], buf[-1][2]
+    for (t0, p0, y0), (t1, p1, y1) in zip(buf, buf[1:]):
+        if t0 <= t <= t1:
+            k = 0.0 if t1 == t0 else (t - t0) / (t1 - t0)
+            pos = tuple(a + (b - a) * k for a, b in zip(p0, p1))
+            return pos, _lerp_angle(y0, y1, k)
+    return buf[-1][1], buf[-1][2]
