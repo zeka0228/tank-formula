@@ -1,4 +1,395 @@
-"""수식 입력칸, 정규화 식, 성분별 비용, 비용 막대, 상태 줄, 버튼 (06 렌더링과 UI). 담당: 에이전트 D.
+"""수식 입력칸, 정규화 식, 성분별 비용, 비용 막대, 상태 줄, 버튼 (06 렌더링과 UI, UI 목업 v2의 7~10번). 담당: 에이전트 D.
 
-stub: 에이전트 D가 구현한다.
+- 입력이 바뀌면 0.2초 뒤에 core.formula.check_component로 비용과 오류를 다시 구한다 (디바운스).
+- z(t)는 레벨이 z를 허용하기 전에는 잠기고 `0`이 보인다.
+- 비용 합이 한도를 넘거나 오류가 있으면 발사 버튼을 끈다.
+- 수식 모듈(에이전트 A)이 아직 없으면 비용 칸을 비워 두고 상태 줄에 그 사실을 적는다.
+  발사는 막지 않는다 (규칙 쪽에서 다시 검증한다).
+계산 부분은 ursina 없이 테스트한다.
 """
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Callable
+
+from core.types import Component, FormulaError, LevelSpec
+
+DEBOUNCE_SEC = 0.2       # 입력 후 비용 계산까지 기다리는 시간 (06 · 입력 규칙)
+WARN_RATIO = 0.8         # 비용이 한도의 80% 이상이면 노란색
+COMPONENTS: tuple[Component, ...] = ("x", "y", "z")
+# 입력칸에 칠 수 있는 문자 (영문 소문자, 숫자, 연산자, 괄호, 비교, 공백)
+ALLOWED_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789.+-*/()<>=, _"
+
+
+class Debouncer:
+    """키(성분)별로 마지막 입력 시각을 기억했다가, delay가 지나면 한 번만 처리하게 한다."""
+
+    def __init__(self, delay: float = DEBOUNCE_SEC):
+        self.delay = delay
+        self._pending: dict[str, float] = {}
+
+    def touch(self, key: str, now: float) -> None:
+        """key가 바뀌었다고 알린다. 이미 기다리는 중이면 시각을 새로 미룬다."""
+        self._pending[key] = now
+
+    def due(self, now: float) -> list[str]:
+        """처리할 때가 된 키 목록을 돌려주고 대기 목록에서 지운다."""
+        ready = [k for k, t in self._pending.items() if now - t >= self.delay]
+        for k in ready:
+            del self._pending[k]
+        return ready
+
+    @property
+    def waiting(self) -> bool:
+        """아직 계산을 기다리는 입력이 있으면 True."""
+        return bool(self._pending)
+
+
+@dataclass
+class ComponentResult:
+    """한 성분의 검사 결과. cost가 None이면 아직 모름 (계산 전이거나 수식 모듈이 없음)."""
+
+    cost: int | None = None
+    canonical: str = ""
+    errors: list[FormulaError] = field(default_factory=list)
+
+
+def safe_check(check: Callable, src: str, comp: Component, level: LevelSpec | None) -> ComponentResult | None:
+    """check_component를 부르되, 수식 모듈이나 레벨 정보가 아직 없으면 None을 돌려준다."""
+    if level is None:
+        return None
+    try:
+        cost, canonical, errors = check(src, comp, level)
+    except NotImplementedError:
+        return None
+    return ComponentResult(cost, canonical, list(errors))
+
+
+def total_cost(results: dict[str, ComponentResult]) -> int | None:
+    """세 성분 비용 합. 하나라도 모르면 None."""
+    costs = [r.cost for r in results.values()]
+    if any(c is None for c in costs):
+        return None
+    return sum(costs)
+
+
+def cost_level(total: int | None, cap: int | None) -> str:
+    """비용 막대 색 이름: 'ok'(초록), 'warn'(노랑, 80% 이상), 'over'(빨강, 한도 초과), 'unknown'."""
+    if total is None or cap is None:
+        return "unknown"
+    if total > cap:
+        return "over"
+    if total >= cap * WARN_RATIO:
+        return "warn"
+    return "ok"
+
+
+def first_error(results: dict[str, ComponentResult]) -> FormulaError | None:
+    """x, y, z 순서로 첫 번째 오류."""
+    for comp in COMPONENTS:
+        r = results.get(comp)
+        if r and r.errors:
+            return r.errors[0]
+    return None
+
+
+def status_line(results: dict[str, ComponentResult], cap: int | None, checker_ready: bool,
+                waiting: bool = False) -> tuple[str, bool]:
+    """상태 줄 글과 발사 가능 여부.
+
+    - 수식 모듈이 없으면: 비용을 계산할 수 없다는 안내, 발사는 허용 (규칙에서 검증)
+    - 오류가 있으면: 첫 번째 오류 문구, 발사 불가
+    - 한도 초과면: 초과량 안내, 발사 불가
+    - 아니면: 발사 가능과 남는 비용
+    """
+    if not checker_ready:
+        return "수식 검사를 아직 쓸 수 없습니다 · 발사하면 규칙에서 검증합니다", True
+    if waiting:
+        return "검사 중…", False
+    err = first_error(results)
+    if err is not None:
+        return f"{err.component}(t): {err.message}", False
+    total = total_cost(results)
+    if total is None or cap is None:
+        return "검사 중…", False
+    if total > cap:
+        return f"비용 한도를 {total - cap} 넘었습니다", False
+    return f"발사 가능 · 남은 비용 {cap - total}", True
+
+
+def preview_mode(level_id: int) -> tuple[str, float]:
+    """레벨별 대전 미리보기 방식 (09 게임성 제안 · 대전 미리보기 단계, 추측).
+
+    ('full', 1.0) 전체 / ('partial', 0.3) 앞 30% / ('topdown', 1.0) 미니맵에만 / ('none', 0.0) 없음
+    LevelSpec에 미리보기 필드가 생기면 그것을 따르도록 바꾼다.
+    """
+    if level_id <= 2:
+        return "full", 1.0
+    if level_id == 3:
+        return "partial", 0.3
+    if level_id == 4:
+        return "topdown", 1.0
+    return "none", 0.0
+
+
+def allowed_hint(level: LevelSpec | None) -> str:
+    """입력칸 아래 안내: 좌표 방향과 쓸 수 있는 함수."""
+    base = "x는 정면, y는 위, z는 오른쪽 · 변수는 t"
+    if level is None:
+        return base
+    ops = "+ - * /" + (" **" if level.allow_pow else "")
+    funcs = " ".join(sorted(level.funcs))
+    extra = " · 조건식 (a if t < b else c)" if level.allow_piecewise else ""
+    return f"{base} · 쓸 수 있는 것: {ops} {funcs}{extra}".rstrip()
+
+
+# ---------------------------------------------------------------------------
+# Ursina 화면 요소
+# ---------------------------------------------------------------------------
+
+from ursina import Button, Entity, InputField, Text, camera, color, window  # noqa: E402
+
+PX = 1 / 900
+PANEL_COLOR = color.rgba32(18, 26, 38, 230)
+FIELD_COLOR = color.rgba32(8, 12, 20, 255)
+LOCKED_COLOR = color.rgba32(30, 36, 46, 200)
+COST_COLORS = {
+    "ok": color.rgb32(70, 190, 130),
+    "warn": color.rgb32(225, 185, 60),
+    "over": color.rgb32(225, 70, 60),
+    "unknown": color.rgb32(120, 130, 145),
+}
+
+
+def ux(px: float) -> float:
+    """목업 기준 왼쪽에서 px 떨어진 곳의 UI x 좌표 (1600 × 900 기준)."""
+    return -window.aspect_ratio / 2 + px * PX
+
+
+def uy(px: float) -> float:
+    """목업 기준 위에서 px 떨어진 곳의 UI y 좌표."""
+    return 0.5 - px * PX
+
+
+class FormulaPanel(Entity):
+    """하단 수식 패널. on_fire, on_preview_toggle, on_formula_changed 콜백을 앱이 채운다."""
+
+    ROW_Y = {"x": 723, "y": 770, "z": 817}   # 목업 v2의 각 줄 세로 위치 (px)
+
+    def __init__(self, check: Callable | None = None, **kwargs):
+        super().__init__(parent=camera.ui, **kwargs)
+        # check_component 함수 (테스트나 수식 모듈이 없을 때 바꿔 끼울 수 있게 주입)
+        self.check = check
+        self.level: LevelSpec | None = None
+        self.results: dict[str, ComponentResult] = {c: ComponentResult() for c in COMPONENTS}
+        self.checker_ready = True
+        self.debouncer = Debouncer()
+        self.clock = 0.0
+        self.can_fire = False
+        self.on_fire: Callable[[], None] | None = None
+        self.on_preview_toggle: Callable[[], None] | None = None
+        self.on_formula_changed: Callable[[], None] | None = None
+        # 거부 사유처럼 잠깐 보여 줄 상태 줄 글과 그 끝 시각
+        self._flash_text = ""
+        self._flash_until = -1.0
+
+        right = window.aspect_ratio * 900 - 16   # 패널 오른쪽 끝 (px)
+        Entity(parent=self, model="quad", origin=(-0.5, 0.5), position=(ux(16), uy(690)),
+               scale=((right - 16) * PX, 195 * PX), color=PANEL_COLOR)
+
+        self.fields: dict[str, InputField] = {}
+        self.canon_texts: dict[str, Text] = {}
+        self.cost_texts: dict[str, Text] = {}
+        self.error_marks: dict[str, Entity] = {}
+        field_w = 823
+        canon_x = 107 + field_w + 12
+        comp_cost_x = right - 370
+        for comp in COMPONENTS:
+            y = uy(self.ROW_Y[comp])
+            Text(f"{comp}(t) =", parent=self, position=(ux(34), y), origin=(-0.5, 0), scale=0.95)
+            f = InputField(parent=self, default_value="", character_limit=80, max_lines=1,
+                           position=(ux(107 + field_w / 2), y), scale=(field_w * PX, 36 * PX), color=FIELD_COLOR)
+            f.limit_content_to = ALLOWED_CHARS
+            f.submit_on = ["enter"]
+            f.on_submit = self._submit
+            f.on_value_changed = (lambda c=comp: self._changed(c))
+            self.fields[comp] = f
+            self.canon_texts[comp] = Text("", parent=self, position=(ux(canon_x), y), origin=(-0.5, 0), scale=0.75,
+                                          color=color.rgb32(120, 210, 170))
+            self.cost_texts[comp] = Text("", parent=self, position=(ux(comp_cost_x), y), origin=(0.5, 0), scale=0.75,
+                                         color=color.rgb32(190, 195, 205))
+            # 오류 위치 밑줄: 입력칸 커서와 같은 좌표계(글자 한 칸 = 1)에 둔다
+            mark = Entity(parent=f.text_field.cursor_parent, model="quad", origin=(-0.5, 0.5), y=-1.0,
+                          scale=(1, 0.12), color=color.rgb32(240, 80, 70), enabled=False)
+            self.error_marks[comp] = mark
+        self.fields["x"].next_field = self.fields["y"]
+        self.fields["y"].next_field = self.fields["z"]
+        self.fields["z"].next_field = self.fields["x"]
+        self.z_lock_text = Text("레벨 4부터 입력 가능", parent=self, position=(ux(150), uy(self.ROW_Y["z"])),
+                                origin=(-0.5, 0), scale=0.7, color=color.rgb32(120, 125, 135))
+        self.hint = Text("", parent=self, position=(ux(107), uy(853)), origin=(-0.5, 0), scale=0.6,
+                         color=color.rgb32(170, 175, 185))
+
+        # 오른쪽: 비용 막대, 상태 줄, 버튼
+        bar_left = right - 345
+        bar_w = 330
+        Text("비용", parent=self, position=(ux(bar_left), uy(714)), origin=(-0.5, 0), scale=0.75)
+        self.cost_big = Text("", parent=self, position=(ux(bar_left + bar_w), uy(720)), origin=(0.5, 0), scale=1.3)
+        Entity(parent=self, model="quad", origin=(-0.5, 0), position=(ux(bar_left), uy(748)),
+               scale=(bar_w * PX, 14 * PX), color=color.rgba32(255, 255, 255, 40))
+        self.cost_bar = Entity(parent=self, model="quad", origin=(-0.5, 0), position=(ux(bar_left), uy(748), -0.01),
+                               scale=(0.0001, 14 * PX), color=COST_COLORS["ok"])
+        self.bar_w = bar_w * PX
+        self.status = Text("", parent=self, position=(ux(bar_left), uy(776)), origin=(-0.5, 0), scale=0.65)
+        self.preview_btn = Button(text="미리보기 (P)", parent=self, position=(ux(bar_left + 80), uy(822)),
+                                  scale=(160 * PX, 46 * PX), color=color.rgb32(40, 48, 62))
+        self.preview_btn.on_click = lambda: self.on_preview_toggle and self.on_preview_toggle()
+        self.fire_btn = Button(text="발사 (Enter)", parent=self, position=(ux(bar_left + 250), uy(822)),
+                               scale=(160 * PX, 46 * PX), color=color.rgb32(220, 90, 60))
+        self.fire_btn.on_click = self._submit
+        for btn in (self.preview_btn, self.fire_btn):
+            btn.text_entity.scale *= 0.8
+        self._refresh()
+
+    # 상태 설정 --------------------------------------------------------------
+    def set_level(self, level: LevelSpec | None, level_id: int) -> None:
+        """레벨을 바꾼다. z 잠금, 안내 문구, 전체 재검사를 반영한다."""
+        self.level = level
+        z_open = bool(level and level.allow_z) or (level is None and level_id >= 4)
+        zf = self.fields["z"]
+        zf.ignore_input = not z_open
+        zf.collision = z_open
+        if not z_open:
+            zf.text = ""
+            zf.active = False
+        zf.color = FIELD_COLOR if z_open else LOCKED_COLOR
+        self.z_lock_text.enabled = not z_open
+        self.z_lock_text.text = "0   레벨 4부터 입력 가능"
+        self.hint.text = allowed_hint(level)
+        for comp in COMPONENTS:
+            self.debouncer.touch(comp, self.clock - DEBOUNCE_SEC)
+        self._refresh()
+
+    def set_texts(self, texts: dict[str, str]) -> None:
+        """입력칸 내용을 한꺼번에 바꾼다 (핫시트에서 차례가 바뀔 때 각자의 식으로)."""
+        for comp in COMPONENTS:
+            self.fields[comp].text = texts.get(comp, "")
+            self.debouncer.touch(comp, self.clock - DEBOUNCE_SEC)
+
+    def texts(self) -> dict[str, str]:
+        """지금 입력칸 내용. 잠긴 z는 "0"."""
+        out = {c: self.fields[c].text.strip() for c in COMPONENTS}
+        if not self.z_open():
+            out["z"] = "0"
+        return out
+
+    def z_open(self) -> bool:
+        """z 입력칸이 열려 있으면 True."""
+        return not self.z_lock_text.enabled
+
+    def any_active(self) -> bool:
+        """입력칸 중 하나라도 포커스가 있으면 True. 이때는 WASD와 P를 조작으로 쓰지 않는다."""
+        return any(f.active for f in self.fields.values())
+
+    def focus(self, comp: str = "x") -> None:
+        """입력칸에 포커스를 준다."""
+        for c, f in self.fields.items():
+            f.active = (c == comp)
+
+    def blur(self) -> None:
+        """모든 입력칸의 포커스를 뺀다."""
+        for f in self.fields.values():
+            f.active = False
+
+    def set_enabled_input(self, enabled: bool) -> None:
+        """자기 차례가 아닐 때 입력과 버튼을 막는다."""
+        for comp, f in self.fields.items():
+            f.ignore_input = not enabled or (comp == "z" and not self.z_open())
+            if not enabled:
+                f.active = False
+        self.fire_btn.disabled = not enabled or not self.can_fire
+        self.preview_btn.disabled = not enabled
+
+    def flash(self, text: str, seconds: float = 3.0) -> None:
+        """상태 줄에 seconds초 동안 text를 보여 준다 (발사 거부, 차례 아님 등)."""
+        self._flash_text = text
+        self._flash_until = self.clock + seconds
+
+    # 내부 동작 --------------------------------------------------------------
+    def _changed(self, comp: str) -> None:
+        """입력이 바뀌었다: 디바운스 타이머를 다시 건다."""
+        self.debouncer.touch(comp, self.clock)
+        self.error_marks[comp].enabled = False
+
+    def _submit(self) -> None:
+        """Enter나 발사 버튼."""
+        if self.can_fire and self.on_fire:
+            self.on_fire()
+
+    def _run_checks(self, comps: list[str]) -> None:
+        """디바운스가 끝난 성분을 검사한다."""
+        texts = self.texts()
+        for comp in comps:
+            src = texts[comp] or "0"
+            if self.check is None:
+                res = None
+            else:
+                res = safe_check(self.check, src, comp, self.level)
+            if res is None:
+                self.checker_ready = False
+                self.results[comp] = ComponentResult()
+            else:
+                self.checker_ready = True
+                self.results[comp] = res
+        if comps and self.on_formula_changed:
+            self.on_formula_changed()
+
+    def _refresh(self) -> None:
+        """비용, 정규화 식, 오류 표시, 막대, 상태 줄, 버튼을 결과에 맞게 다시 그린다."""
+        cap = self.level.cost_cap if self.level else None
+        for comp in COMPONENTS:
+            r = self.results[comp]
+            self.canon_texts[comp].text = f"= {r.canonical}" if r.canonical else ""
+            self.cost_texts[comp].text = "" if r.cost is None else str(r.cost)
+            mark = self.error_marks[comp]
+            err = r.errors[0] if r.errors else None
+            if err is not None and err.col is not None:
+                mark.x = err.col
+                mark.enabled = True
+            else:
+                mark.enabled = False
+            self.fields[comp].highlight_color = color.rgb32(60, 70, 90)
+        total = total_cost(self.results)
+        level_key = cost_level(total, cap)
+        if cap is None:
+            self.cost_big.text = "? / ?"
+        else:
+            self.cost_big.text = f"{'?' if total is None else total} / {cap}"
+        ratio = 0.0 if (total is None or not cap) else min(1.0, total / cap)
+        self.cost_bar.scale_x = max(0.0001, self.bar_w * ratio)
+        self.cost_bar.color = COST_COLORS[level_key]
+        text, ok = status_line(self.results, cap, self.checker_ready, self.debouncer.waiting)
+        if self.clock < self._flash_until:
+            self.status.text = self._flash_text
+            self.status.color = color.rgb32(240, 170, 90)
+        else:
+            self.status.text = text
+            self.status.color = color.rgb32(120, 210, 150) if ok else color.rgb32(240, 120, 100)
+        self.can_fire = ok
+        self.fire_btn.disabled = not ok
+        self.fire_btn.color = color.rgb32(220, 90, 60) if ok else color.rgb32(90, 70, 70)
+
+    def update(self) -> None:
+        """매 프레임: 디바운스가 끝난 성분을 검사하고 표시를 갱신한다."""
+        from ursina import time
+        self.clock += time.dt
+        # 포커스 칸은 파란 테두리 대신 밝은 배경으로 표시한다
+        for comp, f in self.fields.items():
+            if comp == "z" and not self.z_open():
+                continue
+            f.color = color.rgb32(14, 24, 44) if f.active else FIELD_COLOR
+        due = self.debouncer.due(self.clock)
+        if due:
+            self._run_checks(due)
+        self._refresh()
