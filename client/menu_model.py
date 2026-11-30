@@ -13,6 +13,7 @@ import re
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
+from client import audio
 from core import progression
 from core.levels import LEVELS, MAX_LEVEL, MIN_LEVEL, get_level
 
@@ -42,6 +43,7 @@ class ClientConfig:
     muted: bool = False
     bgm_volume: float = 1.0        # 0~1, 기본 음량에 곱한다
     sfx_volume: float = 1.0
+    bgm_track: str = audio.BGM     # 고른 BGM의 파일 이름 (client.audio.BGM_TRACKS)
     show_fps: bool = False
     local_level: int = 1           # 로컬 대전에서 마지막으로 고른 레벨
     session: str = ""              # 로그인 세션 (S-030). 비밀번호가 아니라 호스트가 준 무작위 값. 빈 값이면 로그아웃 상태
@@ -91,6 +93,7 @@ class ClientConfig:
         self.port = self.port if 1 <= self.port <= 65535 else 7777
         self.bgm_volume = round(min(1.0, max(0.0, self.bgm_volume)), 2)
         self.sfx_volume = round(min(1.0, max(0.0, self.sfx_volume)), 2)
+        self.bgm_track = self.bgm_track if self.bgm_track in audio.bgm_names() else audio.BGM
         self.local_level = min(MAX_LEVEL, max(MIN_LEVEL, self.local_level))
         self.color = self.color if 0 <= self.color < 6 else 0   # theme.PROFILE_COLORS 개수
         self.match_mode = self.match_mode if self.match_mode in MODE_NAMES else "duel"

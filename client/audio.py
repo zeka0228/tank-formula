@@ -4,6 +4,7 @@
 이 모듈은 "어떤 일에 어떤 소리를 어떤 크기로 내는가"만 정하고, 실제 재생은 Panda3D의 loader에 맡긴다.
 
 - 소리 장치가 없거나 파일을 못 읽어도 게임은 그대로 돌아가야 하므로 모든 재생은 실패해도 조용히 넘어간다.
+- BGM은 여러 곡이고(BGM_TRACKS) 설정 화면에서 바꾼다. 고른 곡은 설정 파일에 남는다.
 - 환경 변수 TANK_MUTE=1이면 처음부터 소리를 끈 채 시작한다. 게임 중에는 M 키로 켜고 끈다.
 - 위쪽 표와 함수는 ursina 없이 테스트한다. AudioPlayer는 소리를 읽는 함수(load)를 바꿔 끼울 수 있다.
 """
@@ -16,7 +17,12 @@ from typing import Callable
 
 AUDIO_DIR = Path(__file__).resolve().parent.parent / "assets" / "audio"
 
-BGM = "bgm_sports_day"
+# BGM 목록: (파일 이름, 화면에 보이는 곡 이름). 설정 화면의 "바꾸기"로 차례대로 돈다.
+BGM_TRACKS: list[tuple[str, str]] = [
+    ("bgm_sports_day", "맑은 날 운동회"),
+    ("bgm_after_school", "방과 후 소다"),
+]
+BGM = BGM_TRACKS[0][0]     # 기본 곡
 BGM_VOLUME = 0.52          # BGM은 효과음과 말소리를 가리지 않게 작게 깐다
 
 # 효과음 이름 → 음량 (0~1). 파일 이름은 <이름>.ogg
@@ -38,6 +44,22 @@ LOOP_VOLUME: dict[str, float] = {
     "shell_fly": 0.35,      # 포탄이 나는 동안
     "engine": 0.3,          # 탱크가 움직이는 동안
 }
+
+
+def bgm_names() -> list[str]:
+    """BGM 파일 이름 목록."""
+    return [name for name, _ in BGM_TRACKS]
+
+
+def bgm_title(name: str) -> str:
+    """BGM의 곡 이름. 모르는 이름이면 기본 곡의 이름."""
+    return dict(BGM_TRACKS).get(name, BGM_TRACKS[0][1])
+
+
+def next_bgm_name(name: str) -> str:
+    """목록에서 name 다음 곡 (끝이면 처음으로). 모르는 이름이면 기본 곡."""
+    names = bgm_names()
+    return names[(names.index(name) + 1) % len(names)] if name in names else BGM
 
 
 def sound_path(name: str) -> Path:
@@ -95,6 +117,7 @@ class AudioPlayer:
         self._sounds: dict[str, object | None] = {}
         self._looping: set[str] = set()     # 지금 울리고 있어야 하는 반복 소리
         self._bgm_on = False
+        self.bgm = BGM                      # 지금 고른 BGM (설정 화면에서 바꾼다)
         self.background = False             # 창이 백그라운드면 True: 효과음을 내지 않고 반복 소리 음량을 0으로
         self.music_scale = 1.0              # 설정 화면의 BGM 음량 (기본 음량에 곱함)
         self.sfx_scale = 1.0                # 설정 화면의 효과음 음량 (반복 효과음 포함)
@@ -163,7 +186,7 @@ class AudioPlayer:
 
     def _loop_volume(self, name: str) -> float:
         """반복 소리의 실제 음량 (기본 음량 × 설정 음량)."""
-        if name == BGM:
+        if name in bgm_names():
             return BGM_VOLUME * self.music_scale
         return LOOP_VOLUME[name] * self.sfx_scale
 
@@ -173,7 +196,7 @@ class AudioPlayer:
         self.sfx_scale = min(1.0, max(0.0, sfx))
         if self.muted or self.background:
             return
-        playing = ([BGM] if self._bgm_on else []) + list(self._looping)
+        playing = ([self.bgm] if self._bgm_on else []) + list(self._looping)
         for name in playing:
             sound = self._sounds.get(name)
             if sound is not None:
@@ -191,20 +214,41 @@ class AudioPlayer:
             return
         self._bgm_on = True
         if not self.muted:
-            self._start_loop(BGM, self._loop_volume(BGM), music=True)
+            self._start_loop(self.bgm, self._loop_volume(self.bgm), music=True)
+
+    def set_bgm(self, name: str) -> str:
+        """BGM을 name으로 바꾼다. 틀고 있었다면 앞 곡을 멈추고 새 곡을 처음부터 튼다. 고른 곡 이름을 돌려준다.
+
+        모르는 이름이면 기본 곡으로 둔다 (설정 파일이 옛 것이거나 손으로 고친 경우).
+        """
+        if name not in bgm_names():
+            name = BGM
+        if name == self.bgm:
+            return name
+        old = self._sounds.get(self.bgm)
+        if old is not None:
+            self._safe(old.stop)
+        self.bgm = name
+        if self._bgm_on and not self.muted:
+            self._start_loop(name, self._loop_volume(name), music=True)
+        return name
+
+    def next_bgm(self) -> str:
+        """다음 BGM으로 넘긴다. 바뀐 곡의 파일 이름을 돌려준다."""
+        return self.set_bgm(next_bgm_name(self.bgm))
 
     # 음소거 --------------------------------------------------------------------
     def toggle_mute(self) -> bool:
         """M 키: 전체 소리를 끄거나 켠다. 바뀐 뒤의 음소거 상태를 돌려준다."""
         self.muted = not self.muted
         if self.muted:
-            for name in [BGM, *LOOP_VOLUME]:
+            for name in [self.bgm, *LOOP_VOLUME]:
                 sound = self._sounds.get(name)
                 if sound is not None:
                     self._safe(sound.stop)
         else:
             if self._bgm_on:
-                self._start_loop(BGM, self._loop_volume(BGM), music=True)
+                self._start_loop(self.bgm, self._loop_volume(self.bgm), music=True)
             for name in self._looping:
                 self._start_loop(name, self._loop_volume(name))
         return self.muted
@@ -221,7 +265,7 @@ class AudioPlayer:
         self.background = background
         if self.muted:
             return
-        playing = [(BGM, self._loop_volume(BGM))] if self._bgm_on else []
+        playing = [(self.bgm, self._loop_volume(self.bgm))] if self._bgm_on else []
         playing += [(n, self._loop_volume(n)) for n in self._looping]
         for name, volume in playing:
             sound = self._sounds.get(name)
