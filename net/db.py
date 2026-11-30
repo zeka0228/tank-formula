@@ -33,7 +33,7 @@ from typing import Any, Callable
 
 from core import progression
 from core.levels import LEVELS, MIN_LEVEL
-from core.protocol import FuncCount, LevelProgress, MatchSummary, ShotFired
+from core.protocol import FuncCount, History, LevelProgress, MatchRecord, MatchSummary, ShotFired
 from core.types import FormulaError, Impact, ShotSpec
 
 log = logging.getLogger(__name__)
@@ -268,6 +268,13 @@ class Store:
         아직 끝나지 않은 판이면 빈 목록.
         """
         return self._call(_match_rewards, match_id)
+
+    def history(self, nickname: str, limit: int = 20) -> History:
+        """메인 화면의 프로필과 대전 기록: 합계(승패, 명중률, 자주 쓴 함수)와 최근 limit판.
+
+        없는 닉네임이면 found=False인 빈 History. limit은 1~30으로 자른다 (메시지 16 KB 한도).
+        """
+        return self._call(_history, nickname, limit)
 
     def grant_xp(self, nickname: str, amount: int) -> int:
         """관리용: 닉네임의 경험치를 amount만큼 더하고(음수면 빼되 0 아래로는 안 감) 새 누적 xp를 돌려준다.
@@ -537,6 +544,54 @@ def _match_rewards(conn: sqlite3.Connection, match_id: int) -> list[tuple[int, i
     return [tuple(r) for r in rows]
 
 
+HISTORY_MAX = 30   # 한 번에 돌려주는 최대 판 수 (메시지 한 줄 16 KB 안에 들어가게)
+
+
+def _history(conn: sqlite3.Connection, nickname: str, limit: int) -> History:
+    limit = max(1, min(HISTORY_MAX, int(limit)))
+    row = conn.execute("SELECT id, xp, created_at FROM players WHERE nickname = ?", (nickname,)).fetchone()
+    if row is None:
+        return History(nickname, False, 1, 0, 0, 0, 0, 0, 0, "", (), ())
+    pid, xp, created = row
+    # 끝난 판의 승, 패, 무승부
+    wins, losses, draws = conn.execute(
+        """SELECT COALESCE(SUM(m.winner_id = ?1), 0),
+                  COALESCE(SUM(m.winner_id IS NOT NULL AND m.winner_id != ?1), 0),
+                  COALESCE(SUM(m.winner_id IS NULL), 0)
+           FROM matches m JOIN match_players mp ON mp.match_id = m.id
+           WHERE mp.player_id = ?1 AND m.ended_at IS NOT NULL""",
+        (pid,),
+    ).fetchone()
+    # 승인된 발사와 그중 다른 탱크에 맞은 발사
+    shots, hits = conn.execute(
+        """SELECT COUNT(*), COALESCE(SUM(hit_player_id IS NOT NULL AND hit_player_id != player_id), 0)
+           FROM shots WHERE player_id = ? AND accepted = 1""",
+        (pid,),
+    ).fetchone()
+    rows = conn.execute(
+        """SELECT m.id, m.ended_at, m.level_id, m.winner_id, m.end_reason, COALESCE(mp.xp_gain, 0),
+                  (SELECT GROUP_CONCAT(nickname, char(31)) FROM (
+                       SELECT p.nickname FROM match_players o JOIN players p ON p.id = o.player_id
+                       WHERE o.match_id = m.id AND o.player_id != ?1 ORDER BY o.slot)),
+                  (SELECT COUNT(*) FROM shots s WHERE s.match_id = m.id AND s.player_id = ?1 AND s.accepted = 1),
+                  (SELECT COUNT(*) FROM shots s WHERE s.match_id = m.id AND s.player_id = ?1 AND s.accepted = 1
+                       AND s.hit_player_id IS NOT NULL AND s.hit_player_id != ?1),
+                  (SELECT COALESCE(SUM(s.damage_total), 0) FROM shots s
+                       WHERE s.match_id = m.id AND s.player_id = ?1 AND s.accepted = 1)
+           FROM matches m JOIN match_players mp ON mp.match_id = m.id
+           WHERE mp.player_id = ?1 AND m.ended_at IS NOT NULL
+           ORDER BY m.ended_at DESC, m.id DESC LIMIT ?2""",
+        (pid, limit),
+    ).fetchall()
+    matches = []
+    for mid, ended, level_id, winner, reason, gain, opps, n_shots, n_hits, dmg in rows:
+        result = "draw" if winner is None else ("win" if winner == pid else "loss")
+        matches.append(MatchRecord(mid, ended, level_id, result, reason or "hp",
+                                   tuple(opps.split(chr(31))) if opps else (), gain, n_shots, n_hits, dmg))
+    return History(nickname, True, progression.level_for_xp(xp), xp, wins, losses, draws, shots, hits,
+                   created, _top_funcs(conn, pid, 5), tuple(matches))
+
+
 def _grant_xp(conn: sqlite3.Connection, nickname: str, amount: int) -> int:
     with _Tx(conn):
         row = conn.execute("SELECT id, xp FROM players WHERE nickname = ?", (nickname,)).fetchone()
@@ -615,6 +670,7 @@ _ASYNC_METHODS: dict[str, Callable[..., Any]] = {
     "player_xp": _player_xp,
     "match_rewards": _match_rewards,
     "grant_xp": _grant_xp,
+    "history": lambda conn, nick, limit=20: _history(conn, nick, limit),
     "profile_progress": _profile_progress,
     "recent_matches": lambda conn, pid, limit=10: _recent_matches(conn, pid, limit),
     "top_funcs": lambda conn, pid=None, limit=5: _top_funcs(conn, pid, limit),

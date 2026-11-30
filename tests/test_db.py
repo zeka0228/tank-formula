@@ -585,3 +585,20 @@ def test_migration_002_keeps_levels_unlocked_by_old_rule(tmp_path):
     with Store(path) as s:
         assert s.player_xp(a) == 400
         assert s.player_xp(b) == 0
+
+
+def test_history_counts_and_records(store):
+    """history: 승·패·무 합계, 판별 상대와 경험치, 없는 닉네임 (S-029)."""
+    a = store.upsert_player("alice", "t")
+    b = store.upsert_player("bob", "t")
+    _match(store, a, b, a)
+    _match(store, a, b, b)
+    _match(store, a, b, None)
+    h = store.history("alice")
+    assert h.found and (h.wins, h.losses, h.draws) == (1, 1, 1)
+    assert h.xp == 200 and h.level == 2
+    assert [m.result for m in h.matches] == ["draw", "loss", "win"]       # 최근 것부터
+    assert all(m.opponents == ("bob",) for m in h.matches)
+    assert [m.xp_gain for m in h.matches] == [60, 40, 100]
+    assert len(store.history("alice", limit=2).matches) == 2
+    assert not store.history("nobody").found

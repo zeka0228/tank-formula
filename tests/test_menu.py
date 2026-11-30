@@ -126,3 +126,33 @@ def test_gui_menu_flow():
                           timeout=280, cwd=root)
     lines = [ln.strip() for ln in proc.stdout.splitlines()]
     assert proc.returncode == 0 and "OK" in lines, (lines[-8:], proc.stderr[-2000:])
+
+
+def _rec(**kw):
+    from core.protocol import MatchRecord
+    base = dict(match_id=1, ended_at="2026-11-30T09:05:00Z", level_id=2, result="win", reason="hp",
+                opponents=("bravo",), xp_gain=100, shots=3, hits=2, damage=70)
+    base.update(kw)
+    return MatchRecord(**base)
+
+
+def test_match_row_text():
+    row = mm.match_row(_rec())
+    assert (row.badge, row.tone, row.opponent, row.xp) == ("승리", "win", "vs bravo", "+100 XP")
+    assert row.detail == "Lv2 포물선 · 명중 2/3 · 피해 70"
+    assert "·" not in row.when                          # 일반 종료는 사유를 붙이지 않는다
+    lost = mm.match_row(_rec(result="loss", reason="disconnect", opponents=()))
+    assert lost.badge == "패배" and lost.when.endswith("연결 끊김") and lost.opponent == "vs 알 수 없음"
+
+
+def test_profile_stats_and_percent():
+    from core.protocol import History
+    h = History("alpha", True, 2, 200, 3, 1, 1, 10, 4, "", (), ())
+    stats = dict(mm.profile_stats(h))
+    assert stats["전적"] == "3승 1패 1무" and stats["승률"] == "60%" and stats["명중률"] == "40%"
+    assert mm.percent(0, 0) == "-"
+
+
+def test_local_time_format():
+    assert len(mm.local_time("2026-11-30T09:05:00Z")) == len("11/30 18:05")
+    assert mm.local_time("garbage") == "garbage"

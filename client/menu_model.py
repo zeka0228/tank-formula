@@ -235,3 +235,72 @@ assert [e.level for e in ENCYCLOPEDIA] == [lv.id for lv in LEVELS]
 def example_line(entry: Entry) -> str:
     """'x = 20*t · y = 5*t'."""
     return " · ".join(f"{c} = {s}" for c, s in entry.example.items())
+
+
+# ---------------------------------------------------------------------------
+# 프로필과 대전 기록 문구 (호스트가 보낸 History 메시지에서)
+# ---------------------------------------------------------------------------
+
+RESULT_NAMES = {"win": "승리", "loss": "패배", "draw": "무승부"}
+REASON_NAMES = {"hp": "", "forfeit": "기권", "disconnect": "연결 끊김"}
+
+
+def percent(part: int, whole: int) -> str:
+    """'40%'. 분모가 0이면 '-'."""
+    return f"{round(100 * part / whole)}%" if whole else "-"
+
+
+def record_text(wins: int, losses: int, draws: int) -> str:
+    """'3승 1패 1무'."""
+    return f"{wins}승 {losses}패 {draws}무"
+
+
+def win_rate(wins: int, losses: int, draws: int) -> str:
+    """무승부를 포함한 전체 판 중 승리 비율."""
+    return percent(wins, wins + losses + draws)
+
+
+def local_time(iso: str) -> str:
+    """ISO 8601 UTC 문자열을 이 PC 시간대의 '11/30 18:05'로. 읽을 수 없으면 원문 앞 16자."""
+    from datetime import datetime
+    try:
+        t = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+        return t.astimezone().strftime("%m/%d %H:%M")
+    except (ValueError, AttributeError):
+        return (iso or "")[:16]
+
+
+@dataclass(frozen=True)
+class MatchRow:
+    """대전 기록 한 줄을 화면에 그릴 값."""
+
+    badge: str        # '승리' / '패배' / '무승부'
+    tone: str         # 'win' / 'loss' / 'draw' (색 고르기용)
+    opponent: str     # 'vs bravo'
+    detail: str       # 'Lv1 직선 · 명중 2/3 · 피해 70'
+    xp: str           # '+100 XP'
+    when: str         # '11/30 18:05 · 연결 끊김'
+
+
+def match_row(m) -> MatchRow:
+    """protocol.MatchRecord → MatchRow."""
+    opp = ", ".join(m.opponents) if m.opponents else "알 수 없음"
+    level_name = get_level(m.level_id).name if MIN_LEVEL <= m.level_id <= MAX_LEVEL else "?"
+    detail = f"Lv{m.level_id} {level_name} · 명중 {m.hits}/{m.shots} · 피해 {m.damage}"
+    reason = REASON_NAMES.get(m.reason, m.reason)
+    when = local_time(m.ended_at) + (f" · {reason}" if reason else "")
+    tone = m.result if m.result in RESULT_NAMES else "draw"
+    return MatchRow(RESULT_NAMES.get(m.result, m.result), tone, f"vs {opp}", detail, f"+{m.xp_gain} XP", when)
+
+
+def profile_stats(h) -> list[tuple[str, str]]:
+    """프로필 화면의 숫자 칸: [(이름, 값)]. h는 protocol.History."""
+    total = h.wins + h.losses + h.draws
+    return [
+        ("전적", record_text(h.wins, h.losses, h.draws)),
+        ("승률", win_rate(h.wins, h.losses, h.draws)),
+        ("명중률", f"{percent(h.hits, h.shots)}"),
+        ("발사", f"{h.shots}발 · 명중 {h.hits}"),
+        ("판 수", f"{total}판"),
+        ("누적 경험치", f"{h.xp} XP"),
+    ]
