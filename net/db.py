@@ -31,7 +31,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from core.levels import LEVELS, MAX_LEVEL
+from core import progression
+from core.levels import LEVELS, MIN_LEVEL
 from core.protocol import FuncCount, LevelProgress, MatchSummary, ShotFired
 from core.types import FormulaError, Impact, ShotSpec
 
@@ -244,6 +245,8 @@ class Store:
         """판을 끝내고 승패와 레벨 진행을 갱신한다. 큐에 넣고 바로 돌아온다.
 
         final_hp의 키는 player_id다. winner_id가 None이면 무승부로 보고 승패를 세지 않는다.
+        참가자 모두에게 경험치를 주고(core/progression.match_xp), 오른 레벨을 연다 (S-025).
+        얻은 경험치는 바로 뒤에 match_rewards(match_id)로 읽는다 (큐 순서대로 처리되므로 반드시 보인다).
         """
         if reason not in END_REASONS:
             raise ValueError(f"end_reason은 {sorted(END_REASONS)} 중 하나여야 합니다: {reason!r}")
@@ -252,6 +255,26 @@ class Store:
     def progress(self, player_id: int) -> list[tuple[int, int, int]]:
         """(level, wins, losses) 목록, 레벨 순. 해금된 레벨만 나온다."""
         return self._call(_progress, player_id)
+
+    # 경험치 (S-025)
+
+    def player_xp(self, player_id: int) -> int:
+        """플레이어의 누적 경험치. 레벨은 core.progression.level_for_xp로 계산한다. 없는 id면 ValueError."""
+        return self._call(_player_xp, player_id)
+
+    def match_rewards(self, match_id: int) -> list[tuple[int, int, int, int]]:
+        """끝난 판의 참가자별 (player_id, xp_gain, 지금 누적 xp, 판 시작 때 레벨). slot 순.
+
+        아직 끝나지 않은 판이면 빈 목록.
+        """
+        return self._call(_match_rewards, match_id)
+
+    def grant_xp(self, nickname: str, amount: int) -> int:
+        """관리용: 닉네임의 경험치를 amount만큼 더하고(음수면 빼되 0 아래로는 안 감) 새 누적 xp를 돌려준다.
+
+        시연 준비나 테스트 매치 뒤 조정에 쓴다 (main.py xp). 없는 닉네임이면 ValueError.
+        """
+        return self._call(_grant_xp, nickname, amount)
 
     # profile / stats 메시지용 (07 네트워크, 10 데이터베이스 · 네트워크 메시지 추가)
 
@@ -460,25 +483,70 @@ def _end_match(conn: sqlite3.Connection, match_id: int, winner_id: int | None, r
             conn.execute(
                 "UPDATE match_players SET final_hp = ? WHERE match_id = ? AND player_id = ?", (hp, match_id, pid)
             )
-        if winner_id is None:
-            return  # 무승부는 승패를 세지 않는다
+        if winner_id is not None:   # 무승부는 승패를 세지 않는다 (경험치는 준다)
+            for pid in pids:
+                won = pid == winner_id
+                # 이 레벨 줄이 없으면(고정 레벨 호스트에서 아직 안 열린 레벨로 들어온 경우) 만들고 승패를 더한다
+                conn.execute(
+                    """INSERT INTO level_progress (player_id, level_id, wins, losses, unlocked_at)
+                       VALUES (?, ?, ?, ?, ?)
+                       ON CONFLICT (player_id, level_id)
+                       DO UPDATE SET wins = wins + excluded.wins, losses = losses + excluded.losses""",
+                    (pid, level_id, int(won), int(not won), now),
+                )
+
+        # 경험치: 판 시작 때 레벨로 보너스를 계산하고, 오른 만큼 레벨을 연다 (S-025)
+        xps = {pid: conn.execute("SELECT xp FROM players WHERE id = ?", (pid,)).fetchone()[0] for pid in pids}
+        before = {pid: progression.level_for_xp(xp) for pid, xp in xps.items()}
         for pid in pids:
-            won = pid == winner_id
-            # 이 레벨 줄이 없으면(다른 사람이 연 레벨로 들어온 경우) 만들고 승패를 더한다
+            won = None if winner_id is None else pid == winner_id
+            others = [before[o] for o in pids if o != pid]
+            gain = progression.match_xp(won, reason, before[pid], others)
+            new_xp = xps[pid] + gain
+            conn.execute("UPDATE players SET xp = ? WHERE id = ?", (new_xp, pid))
             conn.execute(
-                """INSERT INTO level_progress (player_id, level_id, wins, losses, unlocked_at)
-                   VALUES (?, ?, ?, ?, ?)
-                   ON CONFLICT (player_id, level_id)
-                   DO UPDATE SET wins = wins + excluded.wins, losses = losses + excluded.losses""",
-                (pid, level_id, int(won), int(not won), now),
+                "UPDATE match_players SET xp_gain = ?, level_before = ? WHERE match_id = ? AND player_id = ?",
+                (gain, before[pid], match_id, pid),
             )
-        # 이기면 다음 레벨을 연다 (이미 열려 있으면 그대로)
-        if level_id < MAX_LEVEL:
-            conn.execute(
-                """INSERT INTO level_progress (player_id, level_id, unlocked_at) VALUES (?, ?, ?)
-                   ON CONFLICT (player_id, level_id) DO NOTHING""",
-                (winner_id, level_id + 1, now),
-            )
+            _unlock_up_to(conn, pid, progression.level_for_xp(new_xp), now)
+
+
+def _unlock_up_to(conn: sqlite3.Connection, player_id: int, level: int, now: str) -> None:
+    """레벨 1부터 level까지 level_progress 줄이 없으면 만든다 (= 해금 시각 기록)."""
+    conn.executemany(
+        """INSERT INTO level_progress (player_id, level_id, unlocked_at) VALUES (?, ?, ?)
+           ON CONFLICT (player_id, level_id) DO NOTHING""",
+        [(player_id, lv, now) for lv in range(MIN_LEVEL, level + 1)],
+    )
+
+
+def _player_xp(conn: sqlite3.Connection, player_id: int) -> int:
+    row = conn.execute("SELECT xp FROM players WHERE id = ?", (player_id,)).fetchone()
+    if row is None:
+        raise ValueError(f"없는 플레이어입니다: {player_id}")
+    return row[0]
+
+
+def _match_rewards(conn: sqlite3.Connection, match_id: int) -> list[tuple[int, int, int, int]]:
+    rows = conn.execute(
+        """SELECT mp.player_id, mp.xp_gain, p.xp, mp.level_before
+           FROM match_players mp JOIN players p ON p.id = mp.player_id
+           WHERE mp.match_id = ? AND mp.xp_gain IS NOT NULL ORDER BY mp.slot""",
+        (match_id,),
+    )
+    return [tuple(r) for r in rows]
+
+
+def _grant_xp(conn: sqlite3.Connection, nickname: str, amount: int) -> int:
+    with _Tx(conn):
+        row = conn.execute("SELECT id, xp FROM players WHERE nickname = ?", (nickname,)).fetchone()
+        if row is None:
+            raise ValueError(f"없는 닉네임입니다: {nickname}")
+        pid, xp = row
+        new_xp = max(0, xp + int(amount))
+        conn.execute("UPDATE players SET xp = ? WHERE id = ?", (new_xp, pid))
+        _unlock_up_to(conn, pid, progression.level_for_xp(new_xp), _now())
+        return new_xp
 
 
 def _progress(conn: sqlite3.Connection, player_id: int) -> list[tuple[int, int, int]]:
@@ -544,6 +612,9 @@ _ASYNC_METHODS: dict[str, Callable[..., Any]] = {
     "verify_token": _verify_token,
     "start_match": lambda conn, seed, level, players, ver: _start_match(conn, seed, level, list(players), ver),
     "progress": _progress,
+    "player_xp": _player_xp,
+    "match_rewards": _match_rewards,
+    "grant_xp": _grant_xp,
     "profile_progress": _profile_progress,
     "recent_matches": lambda conn, pid, limit=10: _recent_matches(conn, pid, limit),
     "top_funcs": lambda conn, pid=None, limit=5: _top_funcs(conn, pid, limit),

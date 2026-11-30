@@ -274,11 +274,16 @@ class ErrorMsg:
 
 @dataclass(frozen=True)
 class Profile:
-    """welcome 직후 보내는 내 정보 (DB)."""
+    """welcome 직후 보내는 내 정보 (DB).
+
+    level, xp는 경험치 진행 (core/progression). 옛 호스트가 보내지 않아도 읽히도록 기본값을 둔다.
+    """
 
     type: ClassVar[str] = "profile"
     nickname: str
     progress: tuple[LevelProgress, ...]
+    level: int = 1
+    xp: int = 0
 
 
 @dataclass(frozen=True)
@@ -288,6 +293,30 @@ class Stats:
     type: ClassVar[str] = "stats"
     recent: tuple[MatchSummary, ...]
     top_funcs: tuple[FuncCount, ...]
+
+
+@dataclass(frozen=True)
+class QueueStatus:
+    """매칭 대기 중 안내 (07 · 레벨 매칭). 대기열이나 허용 레벨 차이가 바뀔 때 보낸다.
+
+    메시지 type 이름은 queue.
+    """
+
+    type: ClassVar[str] = "queue"
+    waiting: int                 # 대기열에 있는 사람 수 (나 포함)
+    level: int                   # 내 레벨
+    gap: int                     # 지금 허용하는 레벨 차이
+
+
+@dataclass(frozen=True)
+class Reward:
+    """판이 끝난 뒤 내가 얻은 경험치 (DB가 있을 때만). match_over 뒤에 온다."""
+
+    type: ClassVar[str] = "reward"
+    xp_gain: int                 # 이번 판에서 얻은 경험치
+    xp: int                      # 얻은 뒤 누적 경험치
+    level: int                   # 얻은 뒤 레벨
+    prev_level: int              # 판 시작 때 레벨 (다르면 레벨 업)
 
 
 # ---------------------------------------------------------------------------
@@ -303,7 +332,7 @@ Event = Union[MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired, MatchO
 ClientMessage = Union[Hello, Ready, Drive, Aim, Fire, FlightDone, Ping, StatsRequest]
 HostMessage = Union[
     Welcome, MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired,
-    MatchOver, Pong, ErrorMsg, Profile, Stats,
+    MatchOver, Pong, ErrorMsg, Profile, Stats, QueueStatus, Reward,
 ]
 Message = Union[ClientMessage, HostMessage]
 

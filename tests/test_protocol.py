@@ -51,6 +51,9 @@ SAMPLES = [
         recent=(p.MatchSummary(match_id=7, level_id=2, won=True, ended_at="2026-11-30T08:00:00Z"),),
         top_funcs=(p.FuncCount(name="sin", count=12), p.FuncCount(name="t", count=40)),
     ),
+    p.Profile(nickname="B", progress=(), level=3, xp=420),
+    p.QueueStatus(waiting=3, level=2, gap=1),
+    p.Reward(xp_gain=100, xp=160, level=2, prev_level=1),
 ]
 
 
@@ -190,3 +193,10 @@ def test_encode_rejects_unregistered_class():
     with pytest.raises(p.ProtocolError) as exc:
         p.encode(ShotSpec("t", "t"))  # type: ignore[arg-type]
     assert exc.value.code == "unknown_type"
+
+
+def test_profile_without_level_fields_decodes_with_defaults():
+    """옛 호스트가 level, xp 없이 보낸 profile도 읽히고 레벨 1, 경험치 0으로 본다."""
+    line = b'{"v": 1, "type": "profile", "seq": 1, "data": {"nickname": "A", "progress": []}}'
+    msg = p.decode(line)
+    assert (msg.level, msg.xp) == (1, 0)

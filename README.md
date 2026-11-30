@@ -19,9 +19,17 @@ pip은 requirements 파일을 시스템 기본 인코딩(한국어 Windows는 cp
 
 ```powershell
 python -X utf8 -I main.py local                              # 같은 PC 2인 대전
-python -X utf8 -I main.py host --port 7777 --db data/tank.db # 호스트 서버
+python -X utf8 -I main.py host --port 7777 --db data/tank.db --keep # 호스트 서버 (레벨 매칭)
 python -X utf8 -I main.py join <호스트 IP> --port 7777 --name A
+python -X utf8 -I main.py xp <닉네임> 300 --db data/tank.db   # 관리용: 경험치 더하기
 ```
+
+## 경험치와 매칭
+
+- 온라인 대전이 끝나면 경험치를 얻는다: 승리 100, 패배 40, 무승부 60 (연결을 끊고 나가면 0).
+- 레벨 기준 누적 경험치: 2레벨 150, 3레벨 400, 4레벨 750, 5레벨 1200. 레벨마다 새 함수가 열린다.
+- 호스트는 레벨 차이가 1 이하인 사람끼리 먼저 묶고, 20초 기다릴 때마다 허용 차이를 1씩 넓힌다.
+  판 레벨은 두 사람 중 낮은 레벨이다. `--level N`을 주면 모든 판을 N으로 고정한다.
 
 ## 테스트
 

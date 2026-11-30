@@ -5,10 +5,13 @@ asyncio TCP 서버. 접속, 턴과 제한 시간, Command 검증과 rules.apply,
 
 흐름:
 1. 클라이언트가 접속해 hello를 보내면 자리(Slot)를 주고 welcome {player_id, token}을 보낸다.
-2. 정원(기본 2명)이 차면 rules.new_match로 판을 만든다 (lobby).
+   자리는 먼저 매칭 대기열에 들어가고, 대기 중에는 queue 안내를 받는다.
+2. 레벨이 비슷한 사람이 판 인원(기본 2명)만큼 모이면 방(Room)을 만들고 rules.new_match로 판을 연다
+   (07 · 레벨 매칭, core/progression.pick_group). 판 레벨은 참가자 중 가장 낮은 레벨이다.
 3. 모두 ready를 보내면 rules가 match_start, turn을 낸다. 이후 Command는 rules.apply로 처리한다.
-4. 0.05초마다 rules.advance_time을 불러 턴 제한 시간과 비행 대기를 처리한다.
-5. match_over가 나오면 잠깐 기다렸다가 연결을 닫고 끝낸다 (--keep이면 새 로비를 연다).
+4. 0.05초마다 방마다 rules.advance_time을 불러 턴 제한 시간과 비행 대기를 처리한다.
+5. match_over가 나오면 DB에 남기고 경험치(reward)를 알린 뒤, 잠깐 기다렸다가 그 방의 연결을 닫는다.
+   --keep이 아니면 판 하나로 호스트가 끝나고, --keep이면 방 여러 개를 동시에 돌리며 계속 받는다.
 
 부정 방지 (07 · 연결 끊김과 부정 방지):
 - Command의 player_id는 믿지 않고 접속별 id로 덮어쓴다 (S-001).
@@ -32,7 +35,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
-from core import rules
+from core import progression, rules
 from core.protocol import (
     CLIENT_TYPES,
     Command,
@@ -51,7 +54,9 @@ from core.protocol import (
     Pong,
     Profile,
     ProtocolError,
+    QueueStatus,
     Ready,
+    Reward,
     ShotFired,
     ShotRejected,
     Stats,
@@ -73,6 +78,8 @@ MAX_BAD_MESSAGES = 20       # 형식이 틀린 메시지를 이만큼 보내면 
 LINGER_AFTER_OVER = 3.0     # match_over 뒤 연결을 닫기 전 기다리는 시간 (초)
 MAX_PROBE_PINGS = 100       # hello 전에 답해 주는 ping 수 (지연 측정 전용 접속)
 NAME_MIN, NAME_MAX = 2, 16  # 닉네임 길이 (10 데이터베이스 · players)
+MAX_WAITING = 16            # --keep 호스트의 매칭 대기열 최대 인원
+MAX_ROOMS = 8               # 동시에 돌리는 방(판) 최대 개수 (t4g.micro 한 대 기준 넉넉한 값, 추측)
 
 
 def code_version() -> str:
@@ -95,6 +102,12 @@ class NullStore:
         return None
 
     def progress(self, player_id: int) -> list[tuple[int, int, int]]:
+        return []
+
+    def player_xp(self, player_id: int) -> int:
+        return 0
+
+    def match_rewards(self, match_id: int) -> list[tuple[int, int, int, int]]:
         return []
 
     def start_match(self, seed: int, level_id: int, players: list[Any], host_version: str) -> int | None:
@@ -160,7 +173,10 @@ class Conn:
 
 @dataclass
 class Slot:
-    """플레이어 자리 하나. id는 판의 탱크 id와 같다."""
+    """플레이어 자리 하나.
+
+    대기열에 있을 때 id는 대기 순번이고, 방(Room)에 들어가면 그 판의 탱크 id가 된다.
+    """
 
     id: int
     name: str
@@ -169,6 +185,25 @@ class Slot:
     db_id: Any = None                     # Store가 준 player id (DB 없으면 None)
     pending_ready: bool = False           # 판이 만들어지기 전에 받은 ready
     disconnected_at: float | None = None  # 끊긴 시각 (monotonic)
+    xp: int = 0                           # 누적 경험치 (DB 없으면 0)
+    level: int = 1                        # xp로 계산한 레벨
+    queued_at: float = 0.0                # 대기열에 들어온 시각 (monotonic)
+    room: "Room | None" = None            # 들어간 방. 대기 중이면 None
+    last_queue_info: tuple | None = None  # 마지막으로 보낸 queue 안내 (같은 내용을 반복해 보내지 않게)
+
+
+class Room:
+    """판 하나. slots의 순서가 탱크 id다.
+
+    호스트는 방을 여러 개 동시에 돌릴 수 있다 (--keep일 때). 방마다 GameState와 DB 판 id가 따로 있다.
+    """
+
+    def __init__(self, slots: list[Slot], level_id: int):
+        self.slots = slots
+        self.level_id = level_id
+        self.state: GameState | None = None
+        self.match_id: Any = None             # Store가 준 판 id
+        self.over_at: float | None = None     # match_over를 보낸 시각
 
 
 # ---------------------------------------------------------------------------
@@ -177,22 +212,28 @@ class Slot:
 
 
 class Host:
-    """판 하나(또는 keep이면 여러 판)를 진행하는 호스트.
+    """대기열과 방(판)을 관리하는 호스트.
+
+    - 접속한 사람은 먼저 대기열에 들어간다. 매칭 규칙(core/progression.pick_group)에 맞는
+      players명이 모이면 방을 만들어 판을 시작한다.
+    - level_id를 주면 모든 판을 그 레벨로 하고 레벨 차이를 보지 않는다 (먼저 온 순서로 묶음, 시험용).
+      None이면 레벨이 비슷한 사람끼리 묶고 판 레벨은 가장 낮은 참가자 레벨이다.
+    - keep이 아니면 판 하나만 하고 끝난다 (예전 동작). keep이면 방을 여러 개 동시에 돌리고 계속 받는다.
 
     테스트에서는 port=0으로 띄우고 self.port로 실제 포트를 읽는다.
     시간 상수(reconnect_window 등)는 테스트에서 줄일 수 있게 인스턴스 속성으로 둔다.
     """
 
-    def __init__(self, port: int = 7777, bind: str = "0.0.0.0", level_id: int = 1,
+    def __init__(self, port: int = 7777, bind: str = "0.0.0.0", level_id: int | None = None,
                  seed: int | None = None, players: int = 2, store: Any = None,
                  keep: bool = False, clock: Callable[[], float] = time.monotonic):
         if players < 2:
             raise ValueError("플레이어는 2명 이상이어야 합니다")
         self.port = port
         self.bind = bind
-        self.level_id = level_id
+        self.level_id = level_id              # 고정 레벨. None이면 레벨 매칭
         self.fixed_seed = seed
-        self.capacity = players
+        self.capacity = players               # 판 하나의 인원
         self.store = store if store is not None else NullStore()
         self.keep = keep
         self.clock = clock
@@ -202,14 +243,28 @@ class Host:
         self.hello_timeout = HELLO_TIMEOUT
         self.linger = LINGER_AFTER_OVER
 
-        self.slots: list[Slot] = []
-        self.state: GameState | None = None
-        self.match_id: Any = None             # Store가 준 판 id
+        self.queue: list[Slot] = []           # 매칭 대기열 (먼저 온 순서)
+        self.rooms: list[Room] = []           # 진행 중인 방
         self.matches_played = 0
         self.done = asyncio.Event()
         self._server: asyncio.base_events.Server | None = None
         self._tasks: set[asyncio.Task] = set()
-        self._over_at: float | None = None    # match_over를 보낸 시각
+
+    # 예전 단일 판 구조와 같은 이름으로 읽기 (테스트와 로그용) -------------------------
+    @property
+    def slots(self) -> list[Slot]:
+        """대기열과 모든 방의 자리를 합친 목록."""
+        return list(self.queue) + [s for room in self.rooms for s in room.slots]
+
+    @property
+    def state(self) -> GameState | None:
+        """첫 번째 방의 상태. 방이 없으면 None."""
+        return self.rooms[0].state if self.rooms else None
+
+    @property
+    def match_id(self) -> Any:
+        """첫 번째 방의 DB 판 id."""
+        return self.rooms[0].match_id if self.rooms else None
 
     # 시작과 종료 ---------------------------------------------------------------
     async def start(self) -> None:
@@ -219,8 +274,9 @@ class Host:
         )
         self.port = self._server.sockets[0].getsockname()[1]
         self._spawn(self._tick_loop())
-        log.info("호스트 시작: %s:%d, 레벨 %d, 정원 %d명, 버전 %s",
-                 self.bind, self.port, self.level_id, self.capacity, self.version)
+        level = f"레벨 {self.level_id} 고정" if self.level_id is not None else "레벨 매칭"
+        log.info("호스트 시작: %s:%d, %s, 판당 %d명, 버전 %s",
+                 self.bind, self.port, level, self.capacity, self.version)
 
     async def serve(self) -> None:
         """start 후 판이 끝날 때까지 기다린다."""
@@ -313,7 +369,7 @@ class Host:
         return None
 
     def _accept_hello(self, conn: Conn, hello: Hello) -> bool:
-        """hello 처리. 새 자리 또는 재접속. 받아들이면 True."""
+        """hello 처리. 새 자리(대기열) 또는 재접속. 받아들이면 True."""
         if hello.token:
             slot = next((s for s in self.slots if s.token == hello.token), None)
             if slot is None:
@@ -326,31 +382,41 @@ class Host:
         if not NAME_MIN <= len(name) <= NAME_MAX:
             conn.send(ErrorMsg("bad_name", f"닉네임은 {NAME_MIN}~{NAME_MAX}자여야 합니다"))
             return False
-        if self.state is not None or len(self.slots) >= self.capacity:
+        if self.keep:
+            full = len(self.queue) >= MAX_WAITING
+        else:
+            # 한 판만 하는 호스트: 판이 만들어졌거나 대기열이 정원만큼 찼으면 받지 않는다
+            full = bool(self.rooms) or self.matches_played > 0 or len(self.queue) >= self.capacity
+        if full:
             conn.send(ErrorMsg("full", "이미 판이 시작되었거나 자리가 없습니다"))
             return False
         if any(s.name == name for s in self.slots):
             conn.send(ErrorMsg("name_taken", "같은 닉네임이 이미 있습니다"))
             return False
 
-        slot = Slot(id=len(self.slots), name=name, token=secrets.token_hex(16), conn=conn)
+        slot = Slot(id=len(self.queue), name=name, token=secrets.token_hex(16), conn=conn,
+                    queued_at=self.clock())
         conn.slot = slot
-        self.slots.append(slot)
+        self.queue.append(slot)
         slot.db_id = self._db("upsert_player", name, slot.token)
+        if slot.db_id is not None:
+            xp = self._db("player_xp", slot.db_id)
+            slot.xp = int(xp) if isinstance(xp, int) else 0
+        slot.level = progression.level_for_xp(slot.xp)
         conn.send(Welcome(slot.id, slot.token))
         self._send_profile(slot)
-        log.info("입장: %s → %d번 '%s' (%d/%d)", conn.peer, slot.id, name, len(self.slots), self.capacity)
+        log.info("입장: %s → 대기 '%s' 레벨 %d (대기 %d명)", conn.peer, name, slot.level, len(self.queue))
 
-        if len(self.slots) == self.capacity:
-            self._create_match()
+        self._try_match()
+        self._send_queue_info()
         return True
 
     def _send_profile(self, slot: Slot) -> None:
-        """welcome 직후 profile (DB의 레벨별 전적). DB가 없으면 빈 목록."""
+        """welcome 직후 profile (DB의 레벨별 전적과 경험치). DB가 없으면 빈 목록, 레벨 1."""
         progress = self._db("progress", slot.db_id) if slot.db_id is not None else None
         items = tuple(LevelProgress(int(a), int(b), int(c)) for a, b, c in (progress or []))
         if slot.conn is not None:
-            slot.conn.send(Profile(slot.name, items))
+            slot.conn.send(Profile(slot.name, items, level=slot.level, xp=slot.xp))
 
     def _reattach(self, slot: Slot, conn: Conn) -> None:
         """재접속: 같은 자리로 돌려놓고 지금 상태를 다시 보낸다."""
@@ -364,8 +430,11 @@ class Host:
         conn.send(Welcome(slot.id, slot.token))
         self._send_profile(slot)
         log.info("재접속: %s → %d번 '%s'", conn.peer, slot.id, slot.name)
-        st = self.state
+        room = slot.room
+        st = room.state if room is not None else None
         if st is None or st.phase == "lobby":
+            slot.last_queue_info = None
+            self._send_queue_info()
             return
         now = self.clock()
         conn.send(MatchStart(st.seed, st.level_id, st.tanks, st.turn_player))
@@ -377,23 +446,101 @@ class Host:
         # flying이면 비행이 끝난 뒤 오는 turn부터 받는다 (지난 포탄은 다시 재생하지 않음)
 
     def _on_disconnect(self, conn: Conn) -> None:
-        """연결이 끊겼다. 판 전이면 자리를 없애고, 판 중이면 60초 동안 자리를 남긴다."""
+        """연결이 끊겼다. 대기 중이면 자리를 없애고, 판 중이면 60초 동안 자리를 남긴다."""
         slot = conn.slot
         conn.slot = None
         if slot is None or slot.conn is not conn:
             return
         slot.conn = None
         log.info("끊김: %d번 '%s'", slot.id, slot.name)
-        if self.state is None:
-            # 판 전: 자리를 비우고 뒤 사람들의 번호를 당긴다 (바뀐 번호는 welcome으로 다시 알림)
-            self.slots.remove(slot)
-            for i, s in enumerate(self.slots):
-                if s.id != i:
-                    s.id = i
-                    if s.conn is not None:
-                        s.conn.send(Welcome(s.id, s.token))
-        elif self.state.phase != "over":
+        room = slot.room
+        if room is None:
+            # 대기 중: 자리를 비우고 뒤 사람들의 번호를 당긴다 (바뀐 번호는 welcome으로 다시 알림)
+            if slot in self.queue:
+                self.queue.remove(slot)
+            self._renumber_queue()
+            self._send_queue_info()
+        elif room.state is not None and room.state.phase == "lobby":
+            # 방은 만들었지만 아직 시작 전: 방을 풀고 남은 사람은 대기열 앞으로 돌려보낸다
+            self._dissolve(room)
+        elif room.state is not None and room.state.phase != "over":
             slot.disconnected_at = self.clock()
+
+    def _renumber_queue(self) -> None:
+        """대기열 순번을 0부터 다시 매기고, 바뀐 사람에게 welcome으로 알린다."""
+        for i, s in enumerate(self.queue):
+            if s.id != i:
+                s.id = i
+                if s.conn is not None:
+                    s.conn.send(Welcome(s.id, s.token))
+
+    def _dissolve(self, room: Room) -> None:
+        """시작 전 방을 없애고 연결된 사람을 대기열 앞으로 돌려보낸다 (먼저 보낸 ready는 유지)."""
+        if room in self.rooms:
+            self.rooms.remove(room)
+        back = [s for s in room.slots if s.conn is not None]
+        for s in back:
+            s.room = None
+            s.pending_ready = True
+            s.last_queue_info = None
+        self.queue[:0] = back
+        self._renumber_queue()
+        log.info("시작 전 방을 풉니다: %s", ", ".join(s.name for s in room.slots))
+        self._try_match()
+        self._send_queue_info()
+
+    # 매칭 ----------------------------------------------------------------------
+    def _try_match(self) -> None:
+        """대기열에서 판을 이룰 수 있는 사람들을 묶어 방을 만든다. 못 묶으면 그대로 둔다."""
+        while True:
+            if not self.keep and (self.rooms or self.matches_played > 0):
+                return   # 한 판만 하는 호스트
+            if len(self.rooms) >= MAX_ROOMS or len(self.queue) < self.capacity:
+                return
+            if self.level_id is not None:
+                group = self.queue[:self.capacity]       # 고정 레벨: 먼저 온 순서
+            else:
+                now = self.clock()
+                waiting = [progression.Waiting(i, s.level, now - s.queued_at) for i, s in enumerate(self.queue)]
+                keys = progression.pick_group(waiting, self.capacity)
+                if keys is None:
+                    return
+                group = [self.queue[i] for i in keys]
+            self._create_room(group)
+
+    def _send_queue_info(self) -> None:
+        """대기 중인 사람마다 대기 인원과 지금 허용 레벨 차이를 알린다 (바뀌었을 때만)."""
+        now = self.clock()
+        for s in self.queue:
+            gap = progression.allowed_gap(now - s.queued_at) if self.level_id is None else progression.MAX_LEVEL_GAP
+            info = (len(self.queue), s.level, gap)
+            if s.conn is not None and info != s.last_queue_info:
+                s.last_queue_info = info
+                s.conn.send(QueueStatus(*info))
+
+    def _create_room(self, group: list[Slot]) -> None:
+        """대기열에서 group을 빼서 방을 만들고 판을 연다. 미리 받은 ready를 적용한다."""
+        for s in group:
+            self.queue.remove(s)
+        level = self.level_id if self.level_id is not None else progression.match_level(s.level for s in group)
+        room = Room(group, level)
+        self.rooms.append(room)
+        for i, s in enumerate(group):
+            s.room = room
+            if s.id != i:
+                s.id = i
+                if s.conn is not None:
+                    s.conn.send(Welcome(s.id, s.token))
+        self._renumber_queue()
+        seed = self.fixed_seed if self.fixed_seed is not None else secrets.randbelow(2**31)
+        room.state, events = rules.new_match(seed, level, [s.name for s in group])
+        log.info("판 생성: seed %d, 레벨 %d, %s", seed, level,
+                 ", ".join(f"{s.name}(Lv{s.level})" for s in group))
+        self._dispatch(room, events, None)
+        for slot in group:
+            if slot.pending_ready:
+                slot.pending_ready = False
+                self._apply(room, Ready(slot.id), slot)
 
     # 메시지 처리 ---------------------------------------------------------------
     async def _read_loop(self, conn: Conn) -> None:
@@ -427,16 +574,17 @@ class Host:
             return
         # 여기부터 Command. player_id는 접속별 id로 덮어쓴다 (클라이언트 값을 믿지 않음, S-001)
         cmd: Command = replace(msg, player_id=slot.id)
-        if self.state is None:
+        room = slot.room
+        if room is None or room.state is None:
             if isinstance(cmd, Ready):
-                slot.pending_ready = True   # 판이 만들어지면 적용
+                slot.pending_ready = True   # 방이 만들어지면 적용
             else:
                 conn.send(ErrorMsg("bad_phase", "아직 판이 시작되지 않았습니다"))
             return
         if isinstance(cmd, Drive) and not self._drive_allowed(conn):
             conn.send(ErrorMsg("rate", "이동 입력이 너무 많습니다"))
             return
-        self._apply(cmd, slot)
+        self._apply(room, cmd, slot)
 
     def _drive_allowed(self, conn: Conn) -> bool:
         """drive는 최근 1초 안에 30개까지만 받는다 (07 · 부정 방지)."""
@@ -460,70 +608,78 @@ class Host:
         return Stats(recent_t, top_t)
 
     # 규칙 적용과 방송 ----------------------------------------------------------
-    def _create_match(self) -> None:
-        """정원이 찼다: 판을 만들고, 미리 받은 ready를 적용한다."""
-        seed = self.fixed_seed if self.fixed_seed is not None else secrets.randbelow(2**31)
-        self.state, events = rules.new_match(seed, self.level_id, [s.name for s in self.slots])
-        log.info("판 생성: seed %d, 레벨 %d", seed, self.level_id)
-        self._dispatch(events, None)
-        for slot in self.slots:
-            if slot.pending_ready:
-                slot.pending_ready = False
-                self._apply(Ready(slot.id), slot)
-
-    def _apply(self, cmd: Command, slot: Slot) -> None:
+    def _apply(self, room: Room, cmd: Command, slot: Slot) -> None:
         """rules.apply를 부르고 Event를 나눠 보낸다. 발사는 DB에 기록한다."""
-        assert self.state is not None
-        before = self.state
-        self.state, events = rules.apply(self.state, cmd, self.clock())
+        assert room.state is not None
+        before = room.state
+        room.state, events = rules.apply(room.state, cmd, self.clock())
         if isinstance(cmd, Fire):
-            self._record_fire(before, cmd, slot, events)
-        self._dispatch(events, slot)
+            self._record_fire(room, before, cmd, slot, events)
+        self._dispatch(room, events, slot)
 
-    def _dispatch(self, events: list[Event], sender: Slot | None) -> None:
-        """Event 분배: 오류와 발사 거부는 보낸 사람에게만, 나머지는 모두에게."""
+    def _dispatch(self, room: Room, events: list[Event], sender: Slot | None) -> None:
+        """Event 분배: 오류와 발사 거부는 보낸 사람에게만, 나머지는 방 안 모두에게."""
         for ev in events:
             if isinstance(ev, (ErrorMsg, ShotRejected)):
                 if sender is not None and sender.conn is not None:
                     sender.conn.send(ev)
                 continue
-            self._broadcast(ev)
+            self._broadcast(room, ev)
             if isinstance(ev, MatchStart):
-                self._on_match_start()
+                self._on_match_start(room)
             elif isinstance(ev, MatchOver):
-                self._on_match_over(ev.winner, "hp")
+                self._on_match_over(room, ev.winner, "hp")
 
-    def _broadcast(self, msg: Message) -> None:
-        """연결된 모든 플레이어에게 보낸다."""
-        for slot in self.slots:
+    @staticmethod
+    def _broadcast(room: Room, msg: Message) -> None:
+        """방에 연결된 모든 플레이어에게 보낸다."""
+        for slot in room.slots:
             if slot.conn is not None:
                 slot.conn.send(msg)
 
-    def _on_match_start(self) -> None:
+    def _on_match_start(self, room: Room) -> None:
         """판 시작을 DB에 남긴다."""
-        st = self.state
+        st = room.state
         assert st is not None
-        self.match_id = self._db("start_match", st.seed, st.level_id,
-                                 [s.db_id for s in self.slots], self.version)
-        log.info("판 시작: %s", ", ".join(f"{s.id}번 {s.name}" for s in self.slots))
+        room.match_id = self._db("start_match", st.seed, st.level_id,
+                                 [s.db_id for s in room.slots], self.version)
+        log.info("판 시작: %s", ", ".join(f"{s.id}번 {s.name}" for s in room.slots))
 
-    def _on_match_over(self, winner: int | None, reason: str) -> None:
-        """판 종료: DB에 남기고, 잠깐 뒤 연결을 닫는다."""
-        st = self.state
+    def _on_match_over(self, room: Room, winner: int | None, reason: str) -> None:
+        """판 종료: DB에 남기고 경험치를 알린 뒤, 잠깐 뒤 연결을 닫는다."""
+        st = room.state
         assert st is not None
-        win_db = self.slots[winner].db_id if winner is not None else None
-        final_hp = {s.db_id: st.tanks[s.id].hp for s in self.slots}
-        if self.match_id is not None:
-            self._db("end_match", self.match_id, win_db, reason, final_hp)
+        win_db = room.slots[winner].db_id if winner is not None else None
+        final_hp = {s.db_id: st.tanks[s.id].hp for s in room.slots}
+        if room.match_id is not None:
+            self._db("end_match", room.match_id, win_db, reason, final_hp)
+            self._send_rewards(room)
             self._db("backup")
-        self._over_at = self.clock()
+        room.over_at = self.clock()
         self.matches_played += 1
-        name = self.slots[winner].name if winner is not None else "없음 (무승부)"
+        name = room.slots[winner].name if winner is not None else "없음 (무승부)"
         log.info("판 종료: 승자 %s, 이유 %s", name, reason)
 
-    def _record_fire(self, before: GameState, cmd: Fire, slot: Slot, events: list[Event]) -> None:
+    def _send_rewards(self, room: Room) -> None:
+        """DB가 계산한 이번 판 경험치를 각자에게 보낸다 (match_over 뒤). DB가 없으면 보내지 않는다."""
+        rows = self._db("match_rewards", room.match_id)
+        if not rows:
+            return
+        by_db = {row[0]: row for row in rows}
+        for slot in room.slots:
+            row = by_db.get(slot.db_id)
+            if row is None:
+                continue
+            _, gain, xp, level_before = row
+            slot.xp = int(xp)
+            slot.level = progression.level_for_xp(slot.xp)
+            if slot.conn is not None:
+                slot.conn.send(Reward(int(gain), slot.xp, slot.level, int(level_before)))
+            log.info("경험치: %s +%d → %d (레벨 %d → %d)", slot.name, gain, slot.xp, level_before, slot.level)
+
+    def _record_fire(self, room: Room, before: GameState, cmd: Fire, slot: Slot, events: list[Event]) -> None:
         """발사 하나를 DB shots에 남긴다 (승인과 거부 모두)."""
-        if self.match_id is None:
+        if room.match_id is None:
             return
         fired = next((e for e in events if isinstance(e, ShotFired)), None)
         rejected = next((e for e in events if isinstance(e, ShotRejected)), None)
@@ -534,7 +690,7 @@ class Host:
             values = dict(
                 accepted=True, cost=fired.cost, canonical=_canonical(cmd, before.level_id),
                 error_codes=(), impact=fired.impact,
-                hit_player_id=self.slots[hit].db_id if hit is not None else None,
+                hit_player_id=room.slots[hit].db_id if hit is not None else None,
                 damage_total=sum(d.amount for d in fired.damages),
             )
         else:
@@ -544,57 +700,61 @@ class Host:
                 hit_player_id=None, damage_total=0,
             )
         record = _make_shot_record(values)
-        self._db("record_shot", self.match_id, before.turn_no, slot.db_id, cmd.shot, record)
+        self._db("record_shot", room.match_id, before.turn_no, slot.db_id, cmd.shot, record)
 
     # 시간 처리 -----------------------------------------------------------------
     async def _tick_loop(self) -> None:
-        """0.05초마다 제한 시간, 재접속 시간, 판 종료 후 정리를 처리한다."""
+        """0.05초마다 제한 시간, 재접속 시간, 판 종료 후 정리, 매칭 범위 넓히기를 처리한다."""
         while True:
             await asyncio.sleep(TICK_INTERVAL)
             self._tick()
 
     def _tick(self) -> None:
         now = self.clock()
-        st = self.state
-        if st is not None and st.phase in ("aim", "flying"):
-            self.state, events = rules.advance_time(st, now)
-            self._dispatch(events, None)
-            self._check_forfeit(now)
-        if self._over_at is not None and now - self._over_at >= self.linger:
-            self._over_at = None
-            self._finish()
+        for room in list(self.rooms):
+            st = room.state
+            if st is not None and st.phase in ("aim", "flying"):
+                room.state, events = rules.advance_time(st, now)
+                self._dispatch(room, events, None)
+                self._check_forfeit(room, now)
+            if room.over_at is not None and now - room.over_at >= self.linger:
+                room.over_at = None
+                self._finish(room)
+        # 기다리는 동안 허용 레벨 차이가 넓어지므로 매번 다시 묶어 본다
+        if self.queue:
+            self._try_match()
+            self._send_queue_info()
 
-    def _check_forfeit(self, now: float) -> None:
+    def _check_forfeit(self, room: Room, now: float) -> None:
         """60초 넘게 돌아오지 않은 플레이어가 있으면 판을 끝낸다 (07 · 연결 끊김)."""
-        st = self.state
+        st = room.state
         if st is None or st.phase not in ("aim", "flying"):
             return
-        gone = [s for s in self.slots
+        gone = [s for s in room.slots
                 if s.conn is None and s.disconnected_at is not None
                 and now - s.disconnected_at >= self.reconnect_window]
         if not gone:
             return
         # 남은 연결된 생존 플레이어가 하나면 그 사람이 승자, 아니면 무승부
-        present = [s.id for s in self.slots if s.conn is not None and st.tanks[s.id].hp > 0]
+        present = [s.id for s in room.slots if s.conn is not None and st.tanks[s.id].hp > 0]
         winner = present[0] if len(present) == 1 else None
-        self.state = replace(st, phase="over", winner=winner, deadline=None, flight_acks=frozenset())
+        room.state = replace(st, phase="over", winner=winner, deadline=None, flight_acks=frozenset())
         log.info("재접속 시간 초과: %s", ", ".join(s.name for s in gone))
-        over = MatchOver(winner)
-        self._broadcast(over)
-        self._on_match_over(winner, "disconnect")
+        self._broadcast(room, MatchOver(winner))
+        self._on_match_over(room, winner, "disconnect")
 
-    def _finish(self) -> None:
-        """판이 끝난 뒤: 연결을 닫고, keep이면 새 로비를 연다. 아니면 호스트를 끝낸다."""
-        for slot in self.slots:
+    def _finish(self, room: Room) -> None:
+        """판이 끝난 뒤: 방의 연결을 닫고 방을 없앤다. keep이 아니면 호스트를 끝낸다."""
+        for slot in room.slots:
+            slot.room = None
             if slot.conn is not None:
                 slot.conn.close()
-        self.slots = []
-        self.state = None
-        self.match_id = None
+        if room in self.rooms:
+            self.rooms.remove(room)
         if not self.keep:
             self.done.set()
         else:
-            log.info("새 로비를 엽니다")
+            log.info("방을 닫습니다 (남은 방 %d개, 대기 %d명)", len(self.rooms), len(self.queue))
 
 
 def _canonical(cmd: Fire, level_id: int) -> tuple[str, str, str]:
@@ -623,7 +783,7 @@ def _make_shot_record(values: dict[str, Any]) -> Any:
         return values
 
 
-def run_host(port: int, db_path: str | None, level_id: int = 1, seed: int | None = None,
+def run_host(port: int, db_path: str | None, level_id: int | None = None, seed: int | None = None,
              players: int = 2, bind: str = "0.0.0.0", keep: bool = False) -> None:
     """호스트를 띄우고 판이 끝날 때까지 돈다. db_path가 None이면 DB를 쓰지 않는다."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
