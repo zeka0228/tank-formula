@@ -18,10 +18,13 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
+import functools
 import hashlib
 import hmac
 import json
 import logging
+import math
 import queue
 import re
 import secrets
@@ -177,6 +180,7 @@ class Store:
         # 파일이 없으면 만들고 마이그레이션을 적용한다. 부모 폴더(data/)도 없으면 만든다.
         self.path = str(path)
         self.failed_writes = 0              # 큐에 넣은 쓰기 중 실패한 수 (게임은 계속 진행)
+        self.dropped_logs = 0               # log_event에서 버린 로그 수 (닫힌 뒤 호출 등)
         self._queue: queue.Queue = queue.Queue()
         self._closed = False
         if self.path != ":memory:":
@@ -199,6 +203,9 @@ class Store:
         try:
             conn = sqlite3.connect(self.path, isolation_level=None)   # 트랜잭션은 직접 연다
             conn.execute("PRAGMA journal_mode=WAL")
+            # WAL에서는 NORMAL이어도 프로그램이 죽어 DB가 깨지지 않는다. 전원이 꺼지면 마지막 몇 건만 잃을 수 있다.
+            # 쓰기마다 디스크 동기화를 하지 않아 로그 1,000건 처리가 약 0.7 s → 수 ms로 준다 (이벤트 로그 추가 때 측정)
+            conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute("PRAGMA foreign_keys=ON")
             apply_migrations(conn, migrations_dir)
         except BaseException as exc:  # 시작 실패는 생성자에게 그대로 전한다
@@ -240,14 +247,17 @@ class Store:
         assert fut is not None
         return fut.result()
 
-    async def call(self, method: str, *args: Any) -> Any:
+    async def call(self, method: str, *args: Any, **kwargs: Any) -> Any:
         """asyncio에서 값을 돌려받는 메서드를 루프를 막지 않고 부른다.
 
         예: `pid = await store.call("verify_token", nick, token)`
         """
         if method not in _ASYNC_METHODS:
             raise ValueError(f"call로 부를 수 없는 메서드입니다: {method}")
-        fut = self._submit(_ASYNC_METHODS[method], *args, wait=True)
+        fn = _ASYNC_METHODS[method]
+        if kwargs:
+            fn = functools.partial(fn, **kwargs)   # DB 스레드에서 conn을 첫 인자로 받도록 키워드만 묶는다
+        fut = self._submit(fn, *args, wait=True)
         assert fut is not None
         return await asyncio.wrap_future(fut)
 
@@ -376,6 +386,40 @@ class Store:
         player_id가 None이면 전체 플레이어 기준.
         """
         return self._call(_top_funcs, player_id, limit)
+
+    # 디버깅용 이벤트 로그 (004_event_log.sql) -----------------------------------
+
+    def log_event(self, kind: str, *, level: str = "info", player_id: int | None = None,
+                  nickname: str | None = None, match_id: int | None = None, peer: str | None = None,
+                  **data: Any) -> None:
+        """이벤트 하나를 event_log에 남긴다. 큐에 넣고 바로 돌아오며, 절대 예외를 내지 않는다.
+
+        예: store.log_event("login", nickname="cat", peer="1.2.3.4:5555", ok=False, code="wrong_password")
+        data의 값은 JSON으로 바꿀 수 없으면 문자열로 저장한다. 비밀번호, 세션, 토큰 같은 이름의
+        값은 실수로 넘겨도 "***"로 가린다 (SECRET_KEYS).
+        """
+        try:
+            # 시각은 지금 찍고, JSON 만들기는 DB 스레드에서 한다 (호출하는 쪽 시간을 줄이기 위함).
+            # 그래서 data에는 나중에 바뀌지 않는 값(새로 만든 dict, frozen dataclass)을 넘긴다
+            row = (_now_ms(), str(kind), level if level in LOG_LEVELS else "info",
+                   player_id, nickname, match_id, peer)
+            self._submit(_insert_event, row, data, wait=False)
+        except Exception:
+            # 로그 때문에 게임이 멈추면 안 된다 (닫힌 Store 등). 버린 수만 센다
+            self.dropped_logs += 1
+
+    def query_events(self, *, kind: str | None = None, nickname: str | None = None,
+                     match_id: int | None = None, player_id: int | None = None,
+                     since: str | None = None, until: str | None = None,
+                     level: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
+        """조건에 맞는 로그를 오래된 순으로 돌려준다 (각 줄은 dict, data는 풀어 둔 dict).
+
+        kind는 'match_*'처럼 끝에 *를 붙이면 앞부분이 같은 것을 모두 고른다.
+        since/until은 ISO 시각 문자열 비교 (since 이상, until 미만). limit은 1~10000.
+        """
+        return self._call(_query_events, dict(kind=kind, nickname=nickname, match_id=match_id,
+                                              player_id=player_id, since=since, until=until, level=level),
+                          limit)
 
     def stats(self, player_id: int) -> tuple[tuple[MatchSummary, ...], tuple[FuncCount, ...]]:
         """stats 메시지 한 번에 필요한 (recent 최근 10판, top_funcs 이 플레이어의 상위 5개)."""
@@ -810,6 +854,114 @@ def _top_funcs(conn: sqlite3.Connection, player_id: int | None, limit: int) -> t
     return tuple(FuncCount(name=r[0], count=r[1]) for r in rows)
 
 
+# ----------------------------------------------------------------------
+# 이벤트 로그
+# ----------------------------------------------------------------------
+
+LOG_LEVELS = ("debug", "info", "warn", "error")
+# 이 이름(소문자 비교, 부분 일치)이 들어간 data 키는 값을 가린다
+SECRET_KEYS = ("password", "session", "token", "dev_key", "secret")
+QUERY_LIMIT_MAX = 10_000
+
+
+def _now_ms() -> str:
+    """현재 시각, ISO 8601 UTC 밀리초까지 (로그 정렬용)."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def _mask_secrets(value: Any) -> Any:
+    """dict와 list 안을 돌며 비밀값 이름의 키를 '***'로 바꾼다."""
+    if isinstance(value, dict):
+        return {k: ("***" if any(w in str(k).lower() for w in SECRET_KEYS) else _mask_secrets(v))
+                for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_mask_secrets(v) for v in value]
+    return value
+
+
+def _to_jsonable(value: Any) -> Any:
+    """dataclass, 튜플, set 등을 JSON으로 바꿀 수 있는 모양으로 (못 바꾸면 문자열)."""
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return {f.name: _to_jsonable(getattr(value, f.name)) for f in dataclasses.fields(value)}
+    if isinstance(value, dict):
+        return {str(k): _to_jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        items = sorted(value, key=str) if isinstance(value, (set, frozenset)) else value
+        return [_to_jsonable(v) for v in items]
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    return str(value)
+
+
+def _log_data_json(data: dict[str, Any]) -> str:
+    """log_event의 data를 JSON 문자열로: 모양 바꾸기 → nan·inf를 문자열로 → 비밀값 가리기."""
+    return json.dumps(_mask_secrets(_strip_nan(_to_jsonable(data))), ensure_ascii=False, allow_nan=False)
+
+
+def _strip_nan(value: Any) -> Any:
+    """nan, inf는 JSON 표준에 없으므로 문자열로 바꾼다 (_to_jsonable을 거친 값을 받는다)."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {k: _strip_nan(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_strip_nan(v) for v in value]
+    return value
+
+
+def _insert_event(conn: sqlite3.Connection, row: tuple, data: dict[str, Any]) -> None:
+    conn.execute(
+        "INSERT INTO event_log (at, kind, level, player_id, nickname, match_id, peer, data)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (*row, _log_data_json(data)),
+    )
+
+
+def _event_filter(f: dict[str, Any]) -> tuple[str, list[Any]]:
+    """query_events 조건을 WHERE 절과 인자로 바꾼다. 도구 스크립트도 같이 쓴다."""
+    where: list[str] = []
+    args: list[Any] = []
+    if f.get("kind"):
+        k = f["kind"]
+        if k.endswith("*"):
+            where.append("substr(kind, 1, ?) = ?")
+            args += [len(k) - 1, k[:-1]]
+        else:
+            where.append("kind = ?")
+            args.append(k)
+    for col in ("nickname", "match_id", "player_id", "level"):
+        if f.get(col) is not None:
+            where.append(f"{col} = ?")
+            args.append(f[col])
+    if f.get("since"):
+        where.append("at >= ?")
+        args.append(f["since"])
+    if f.get("until"):
+        where.append("at < ?")
+        args.append(f["until"])
+    return (" WHERE " + " AND ".join(where)) if where else "", args
+
+
+EVENT_COLUMNS = ("id", "at", "kind", "level", "player_id", "nickname", "match_id", "peer", "data")
+
+
+def _query_events(conn: sqlite3.Connection, filters: dict[str, Any], limit: int) -> list[dict[str, Any]]:
+    limit = max(1, min(QUERY_LIMIT_MAX, int(limit)))
+    where, args = _event_filter(filters)
+    # 최근 limit개를 고른 뒤 오래된 순으로 돌려준다
+    rows = conn.execute(
+        f"SELECT * FROM (SELECT {', '.join(EVENT_COLUMNS)} FROM event_log{where} ORDER BY id DESC LIMIT ?)"
+        " ORDER BY id",
+        (*args, limit),
+    ).fetchall()
+    out = []
+    for r in rows:
+        d = dict(zip(EVENT_COLUMNS, r))
+        d["data"] = json.loads(d["data"]) if d["data"] else {}
+        out.append(d)
+    return out
+
+
 def _stats(conn: sqlite3.Connection, player_id: int) -> tuple[tuple[MatchSummary, ...], tuple[FuncCount, ...]]:
     return _recent_matches(conn, player_id, 10), _top_funcs(conn, player_id, 5)
 
@@ -843,5 +995,6 @@ _ASYNC_METHODS: dict[str, Callable[..., Any]] = {
     "recent_matches": lambda conn, pid, limit=10: _recent_matches(conn, pid, limit),
     "top_funcs": lambda conn, pid=None, limit=5: _top_funcs(conn, pid, limit),
     "stats": _stats,
+    "query_events": lambda conn, limit=200, **f: _query_events(conn, f, limit),
     "backup": _backup,
 }
