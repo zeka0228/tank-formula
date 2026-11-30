@@ -274,6 +274,8 @@ class MatchStart:
     level_id: int
     tanks: tuple[TankState, ...]
     turn_player: int
+    teams: tuple[int, ...] = ()      # 탱크별 팀 번호 (S-032). 비어 있으면 개인전 (모두 자기 팀)
+    friendly_fire: bool = True       # 아군 피해 여부 (팀전에서만 의미 있음)
 
 
 @dataclass(frozen=True)
@@ -322,10 +324,17 @@ class ShotFired:
 
 @dataclass(frozen=True)
 class MatchOver:
-    """판 종료. 무승부(동시 HP 0)면 winner는 None."""
+    """판 종료. 무승부(동시 HP 0)면 winner는 None.
+
+    팀전이면 winner는 이긴 팀의 탱크 하나(살아남은 첫 탱크), winner_team은 그 팀 번호 (S-032).
+    places는 탱크별 순위 (1이 가장 좋음, 같은 값은 공동 순위). MMR 갱신에 쓴다.
+    예전 호스트가 보내지 않아도 읽히도록 기본값을 둔다.
+    """
 
     type: ClassVar[str] = "match_over"
     winner: int | None
+    winner_team: int | None = None
+    places: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)

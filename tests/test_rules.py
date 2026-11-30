@@ -535,7 +535,7 @@ def test_hotseat_full_match_by_commands():
     s, events = run(hotseat_commands())
     assert s.phase == "over" and s.winner == 0
     assert s.tank(1).hp == 0 and s.tank(0).hp == 100
-    assert events[-1] == MatchOver(0)
+    assert events[-1] == MatchOver(0, 0, (1, 2))   # S-032: 이긴 팀(개인전은 탱크 id)과 순위
     fired = [e for e in events if isinstance(e, ShotFired)]
     assert [f.shooter for f in fired] == [0, 1, 0]
     turns = [e.turn_no for e in events if isinstance(e, Turn)]
@@ -567,7 +567,7 @@ def test_draw_when_all_destroyed():
     s, ev = rules.apply(s, Fire(0, ShotSpec("ground:1.7,0", "0"), 1), now=1)
     assert {d.id for d in ev[0].damages} == {0, 1}
     s, ev = finish_flight(s, now=4)
-    assert s.phase == "over" and s.winner is None and ev[-1] == MatchOver(None)
+    assert s.phase == "over" and s.winner is None and ev[-1] == MatchOver(None, None, (1, 1))   # S-032: 공동 순위
 
 
 def test_three_players_skip_destroyed():
@@ -614,3 +614,134 @@ def test_fire_with_real_trajectory_and_terrain(monkeypatch):
     assert fired.impact.kind == "tank" and fired.impact.tank_id == 1
     hit = {d.id: d for d in fired.damages}
     assert hit[1].amount >= rules.DIRECT_DAMAGE and s.tank(1).hp == hit[1].hp
+
+
+# ---------------------------------------------------------------------------
+# S-032: 4인 개인전, 2대2 팀전
+# ---------------------------------------------------------------------------
+
+from core.protocol import Damage   # noqa: E402
+from core.rules import placements   # noqa: E402
+
+
+def _start(names, teams=None, ff=True):
+    """lobby를 지나 첫 턴까지 진행한 상태."""
+    s, _ = rules.new_match(42, 1, names, teams, ff)
+    for i in range(len(names)):
+        s, _ = rules.apply(s, Ready(i), 0.0)
+    return s
+
+
+def _kill(s, ids, turn):
+    """ids 탱크를 turn에 격파된 것으로 만든다 (테스트 편의)."""
+    tanks = list(s.tanks)
+    out = list(s.out_turn)
+    for i in ids:
+        tanks[i] = replace(tanks[i], hp=0)
+        out[i] = turn
+    return replace(s, tanks=tuple(tanks), out_turn=tuple(out))
+
+
+def test_team_match_start_carries_teams():
+    s, _ = rules.new_match(42, 1, ["a", "b", "c", "d"], (0, 1, 0, 1), False)
+    s2, ev = s, []
+    for i in range(4):
+        s2, ev = rules.apply(s2, Ready(i), 0.0)
+    start = ev[0]
+    assert start.teams == (0, 1, 0, 1) and start.friendly_fire is False
+    assert s2.n_teams == 2 and s2.team_last == (-1, -1)
+
+
+def test_bad_teams_rejected():
+    with pytest.raises(ValueError):
+        rules.new_match(1, 1, ["a", "b"], (0, 0))          # 한 팀뿐
+    with pytest.raises(ValueError):
+        rules.new_match(1, 1, ["a", "b", "c"], (0, 2, 2))  # 번호에 빈틈
+
+
+def test_teammates_spawn_close_and_teams_apart():
+    """2대2: 같은 팀은 가깝게, 다른 팀은 멀리 시작한다."""
+    s, _ = rules.new_match(7, 1, ["a", "b", "c", "d"], (0, 1, 0, 1))
+    d = lambda i, j: math.dist((s.tanks[i].pos[0], s.tanks[i].pos[2]), (s.tanks[j].pos[0], s.tanks[j].pos[2]))
+    assert d(0, 2) < d(0, 1) and d(1, 3) < d(1, 2)
+
+
+def test_team_turns_alternate_teams_and_rotate_members():
+    """팀 턴 순서: A1 → B1 → A2 → B2 → A1, 한 명이 빠지면 그 팀 남은 사람이 연달아 맡는다."""
+    s = _start(["a1", "b1", "a2", "b2"], (0, 1, 0, 1))
+    order = [s.turn_player]
+    for _ in range(4):
+        s, _ = rules._end_turn(s, 0.0)
+        order.append(s.turn_player)
+    assert order == [0, 1, 2, 3, 0]
+    s = _kill(s, [2], 5)                                  # A팀 a2 격파
+    seq = []
+    for _ in range(4):
+        s, _ = rules._end_turn(s, 0.0)
+        seq.append(s.turn_player)
+    assert seq == [1, 0, 3, 0]                           # B, A(a1), B, A(a1)
+
+
+def test_ffa_turns_skip_dead():
+    s = _start(["a", "b", "c", "d"])
+    s = _kill(s, [1], 1)
+    s, _ = rules._end_turn(s, 0.0)
+    assert s.turn_player == 2
+
+
+def test_team_win_when_other_team_wiped():
+    s = _start(["a1", "b1", "a2", "b2"], (0, 1, 0, 1))
+    s = _kill(s, [1, 3], 3)
+    s = _kill(s, [2], 2)                                  # 이긴 팀도 한 명은 잃음
+    s, ev = rules._end_turn(s, 0.0)
+    assert s.phase == "over"
+    assert ev[-1] == MatchOver(0, 0, (1, 2, 1, 2))
+
+
+def test_team_not_over_while_member_alive():
+    s = _start(["a1", "b1", "a2", "b2"], (0, 1, 0, 1))
+    s = _kill(s, [1], 1)
+    s, _ = rules._end_turn(s, 0.0)
+    assert s.phase == "aim"
+
+
+def test_ffa_placements_by_elimination_turn():
+    """4인: 늦게 격파될수록 좋은 순위, 같은 턴이면 공동."""
+    s = _start(["a", "b", "c", "d"])
+    s = _kill(s, [3], 2)
+    s = _kill(s, [0, 1], 5)
+    assert placements(s) == (2, 2, 1, 4)
+
+
+def test_ffa_draw_all_same_turn():
+    s = _start(["a", "b", "c", "d"])
+    s = _kill(s, [0, 1, 2, 3], 4)
+    s, ev = rules._end_turn(s, 0.0)
+    assert ev[-1] == MatchOver(None, None, (1, 1, 1, 1))
+
+
+def test_friendly_fire_off_spares_team():
+    """아군 피해를 끄면 같은 팀(자기 포함)은 범위 피해를 받지 않는다."""
+    s = _start(["a1", "b1", "a2", "b2"], (0, 1, 0, 1), ff=False)
+    spared = rules._spared(s, 0)
+    assert spared == frozenset({0, 2})
+    pos = s.tanks[2].pos
+    center = (pos[0], pos[1] + trajectory.TANK_CENTER_Y, pos[2])
+    assert rules._compute_damages(s.tanks, "terrain", center, None, spared) == []
+    assert rules._compute_damages(s.tanks, "terrain", center, None)[0].id == 2   # 켜면 맞는다
+
+
+def test_fire_records_out_turn():
+    """실제 발사로 격파되면 out_turn에 그 턴이 남는다."""
+    s = _start(["a", "b", "c", "d"])
+    tanks = list(s.tanks)
+    tanks[1] = replace(tanks[1], hp=1)
+    s = replace(s, tanks=tuple(tanks))
+    target = s.tanks[1].pos
+    real = rules._compute_damages
+    try:
+        rules._compute_damages = lambda tanks, kind, pos, hit, spared=frozenset(): [Damage(1, 1, 0)]
+        s, ev = rules.apply(s, Fire(0, ShotSpec("t", "0"), s.turn_no), 0.0)
+    finally:
+        rules._compute_damages = real
+    assert s.out_turn[1] == 1 and s.tanks[1].hp == 0

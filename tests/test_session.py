@@ -109,4 +109,4 @@ def test_hotseat_match_through_session(session, clock):
         clock.now += 4
         session.send(FlightDone(1, turn_no + 1))
     assert session.state.phase == "over" and session.state.winner == 0
-    assert session.events[-1] == MatchOver(0)
+    assert session.events[-1] == MatchOver(0, 0, (1, 2))   # S-032
