@@ -1,0 +1,4 @@
+# 클라이언트 + 개발용
+ursina
+sympy
+pytest
