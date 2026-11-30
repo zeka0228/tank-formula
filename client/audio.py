@@ -17,7 +17,7 @@ from typing import Callable
 AUDIO_DIR = Path(__file__).resolve().parent.parent / "assets" / "audio"
 
 BGM = "bgm_sports_day"
-BGM_VOLUME = 0.38          # BGM은 효과음과 말소리를 가리지 않게 작게 깐다
+BGM_VOLUME = 0.52          # BGM은 효과음과 말소리를 가리지 않게 작게 깐다
 
 # 효과음 이름 → 음량 (0~1). 파일 이름은 <이름>.ogg
 SFX_VOLUME: dict[str, float] = {
