@@ -29,7 +29,7 @@ from core.terrain import Terrain
 from core.types import LevelSpec, ShotSpec, TankState, Vec3
 from session import Session
 
-from client import audio, effects, scene
+from client import audio, effects, scene, winime
 
 DRIVE_HZ = 20.0            # drive 전송 주기 (06 · 입력 규칙)
 PREVIEW_INTERVAL = 0.1     # 탱크가 움직일 때 미리보기를 다시 계산하는 최소 간격 (초)
@@ -140,6 +140,74 @@ def get_level_or_none(level_id: int) -> LevelSpec | None:
         return None
 
 
+class DevUpdatePanel(Entity):
+    """개발 모드에서만 보이는 '업데이트' 버튼 (왼쪽, 수식 패널 위). F5로도 누를 수 있다.
+
+    git 작업은 화면이 멈추지 않게 별도 스레드에서 하고, 결과는 매 프레임 확인한다.
+    새 코드가 적용되면 1.5초 뒤 같은 명령으로 새 게임을 띄우고 이 프로세스만 끝낸다.
+    """
+
+    def __init__(self, **kwargs):
+        from ursina import Button
+        from ursina.models.procedural.quad import Quad
+        from client import theme
+
+        super().__init__(parent=camera.ui, **kwargs)
+        PX = theme.PX
+        x = -window.aspect_ratio / 2 + 16 * PX
+        y = 0.5 - 650 * PX
+        self.button = Button(text="업데이트 (개발용 · F5)", parent=self, model=Quad(radius=0.3, aspect=210 / 34),
+                             position=(x + 105 * PX, y), scale=(210 * PX, 34 * PX), color=theme.rgb(255, 236, 200))
+        self.button.text_color = theme.TEXT
+        self.button.text_entity.scale *= 0.75
+        self.button.on_click = self.start
+        self.status = Text("", parent=self, position=(x + 220 * PX, y, -0.01), origin=(-0.5, 0), scale=0.6,
+                           color=theme.TEXT)
+        self._thread = None
+        self._result = None
+        self._restart_at: float | None = None
+
+    def start(self) -> None:
+        """업데이트를 시작한다. 이미 하는 중이면 무시한다."""
+        import threading
+        from client import dev_update
+
+        if self._thread is not None or self._restart_at is not None:
+            return
+        self.status.text = "최신 main 받는 중…"
+        self._result = None
+
+        def work():
+            self._result = dev_update.run_update()
+
+        self._thread = threading.Thread(target=work, daemon=True)
+        self._thread.start()
+
+    def input(self, key: str) -> None:
+        """F5: 업데이트."""
+        if key == "f5":
+            self.start()
+
+    def update(self) -> None:
+        """스레드가 끝났으면 결과를 보여 주고, 필요하면 다시 켠다."""
+        from client import dev_update
+
+        if self._thread is not None and not self._thread.is_alive():
+            self._thread = None
+            res = self._result
+            self.status.text = res.message if res else "업데이트 결과를 알 수 없습니다"
+            if res and res.restart:
+                self._restart_at = _time.monotonic() + 1.5
+        if self._restart_at is not None and _time.monotonic() >= self._restart_at:
+            self._restart_at = None
+            try:
+                dev_update.relaunch()
+            except OSError as exc:
+                self.status.text = f"다시 켜지 못했습니다: {exc} · 직접 다시 실행하세요"
+                return
+            application.quit()   # 자기 프로세스만 끝낸다
+
+
 class GameClient(Entity):
     """session과 화면 요소를 잇는 컨트롤러. 매 프레임 update에서 상태를 읽어 그린다."""
 
@@ -188,6 +256,10 @@ class GameClient(Entity):
         self.audio.start_bgm()
         self.fps_text = Text("", parent=camera.ui, position=(window.aspect_ratio / 2 - 0.3, -0.22), scale=0.6,
                              enabled=show_fps)
+
+        # 개발 모드(TANK_DEV=1)에서만 자동 업데이트 버튼
+        from client import dev_update
+        self.dev_panel = DevUpdatePanel() if dev_update.is_dev_mode() else None
 
         session.on_event(self.on_event)
         state = self._state()
@@ -437,10 +509,21 @@ class GameClient(Entity):
         else:
             self.ghost_line.clear()
 
+    def _watch_focus(self) -> None:
+        """창이 백그라운드로 가면 소리를 줄이고, 돌아오면 되살린다.
+        돌아올 때 입력기도 다시 떼어 낸다 (B-008, 다른 창에서 입력기를 바꿨을 수 있어서)."""
+        fg = window_in_foreground()
+        if fg is None:
+            return
+        if fg and self.audio.background:
+            winime.disable_ime(winime.game_window_handle())
+        self.audio.set_background(not fg)
+
     # 매 프레임 -------------------------------------------------------------------
     def update(self) -> None:
         """session 시간 처리 → 상태 읽기 → 조작 → 그리기."""
         now = _time.monotonic()
+        self._watch_focus()
         try:
             self.session.tick(now)
         except NotImplementedError:
@@ -558,11 +641,24 @@ class GameClient(Entity):
         return self.fps_text.enabled
 
 
+def window_in_foreground() -> bool | None:
+    """게임 창이 앞에 있어 키보드 포커스를 가지면 True, 아니면 False. 창 정보를 못 읽으면 None."""
+    try:
+        win = application.base.win
+        props = win.getProperties()
+        if not props.hasForeground():
+            return None
+        return bool(props.getForeground())
+    except Exception:
+        return None
+
+
 def run_app(session: Session, my_id: int | None = None, size: tuple[int, int] = (1600, 900),
             show_fps: bool = False) -> None:
     """창을 열고 session과 연결해 게임 화면을 돈다. 창을 닫으면 돌아온다."""
     app = Ursina(title="수식 탱크 대전", size=size, borderless=False, development_mode=False)
     setup_korean_font()
+    winime.disable_ime(winime.game_window_handle())   # B-008: 한/영 키 뒤에도 입력칸에 글자가 들어가게
     window.color = color.rgb32(*scene.theme.SKY_HORIZON)
     GameClient(session, my_id, show_fps=show_fps)
     app.run()

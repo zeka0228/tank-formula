@@ -133,6 +133,31 @@ def preview_mode(level_id: int) -> tuple[str, float]:
     return "none", 0.0
 
 
+# 빈 입력칸에 흐리게 보여 줄 레벨별 예시 식. 모두 그 레벨의 함수와 비용 상한 안에서 통과한다 (테스트로 확인).
+EXAMPLES: dict[int, dict[str, str]] = {
+    1: {"x": "20*t", "y": "5*t"},
+    2: {"x": "20*t", "y": "15*t - 5*t**2"},
+    3: {"x": "20*t", "y": "10*sin(t) + 3"},
+    4: {"x": "20*t", "y": "15*t - 5*t**2", "z": "5*sin(2*t)"},
+    5: {"x": "20*t", "y": "15*t if t < 2 else 30 - 5*(t - 2)", "z": "3*cos(t)"},
+}
+
+
+def example_for(level_id: int, comp: str) -> str:
+    """레벨과 성분에 맞는 예시 식. 없으면 가장 가까운 아래 레벨의 것, 그래도 없으면 ""."""
+    for lv in sorted((k for k in EXAMPLES if k <= level_id), reverse=True):
+        if comp in EXAMPLES[lv]:
+            return EXAMPLES[lv][comp]
+    return ""
+
+
+def placeholder_text(example: str, typed: str, locked: bool) -> str:
+    """입력칸이 비었고 잠기지 않았을 때만 "예: 식"을 보여 준다. 글자를 치면 사라진다."""
+    if locked or typed or not example:
+        return ""
+    return f"예: {example}"
+
+
 def allowed_hint(level: LevelSpec | None) -> str:
     """입력칸 아래 안내: 좌표 방향과 쓸 수 있는 함수."""
     base = "x는 정면, y는 위, z는 오른쪽 · 변수는 t"
@@ -203,6 +228,8 @@ class FormulaPanel(Entity):
         self.canon_texts: dict[str, Text] = {}
         self.cost_texts: dict[str, Text] = {}
         self.error_marks: dict[str, Entity] = {}
+        self.placeholders: dict[str, Text] = {}
+        self.level_id = 1
         field_w = 823
         canon_x = 107 + field_w + 12
         comp_cost_x = right - 370
@@ -222,8 +249,12 @@ class FormulaPanel(Entity):
             f.on_submit = self._submit
             f.on_value_changed = (lambda c=comp: self._changed(c))
             self.fields[comp] = f
+            # 빈 칸에 흐리게 보이는 예시 식 (입력칸 글자와 같은 자리, 입력칸보다 앞)
+            self.placeholders[comp] = Text("", parent=self, position=(ux(107 + 10), y, -0.02), origin=(-0.5, 0),
+                                           scale=0.8, color=theme.rgb(108, 126, 154, 120),
+                                           use_tags=False)   # '<'를 색 태그로 읽지 않게
             self.canon_texts[comp] = Text("", parent=self, position=(ux(canon_x), y), origin=(-0.5, 0), scale=0.75,
-                                          color=theme.CANON)
+                                          color=theme.CANON, use_tags=False)
             self.cost_texts[comp] = Text("", parent=self, position=(ux(comp_cost_x), y), origin=(0.5, 0), scale=0.75,
                                          color=theme.TEXT)
             # 오류 위치 밑줄: 입력칸 커서와 같은 좌표계(글자 한 칸 = 1)에 둔다
@@ -267,6 +298,7 @@ class FormulaPanel(Entity):
     def set_level(self, level: LevelSpec | None, level_id: int) -> None:
         """레벨을 바꾼다. z 잠금, 안내 문구, 전체 재검사를 반영한다."""
         self.level = level
+        self.level_id = level_id
         z_open = bool(level and level.allow_z) or (level is None and level_id >= 4)
         zf = self.fields["z"]
         zf.ignore_input = not z_open
@@ -400,6 +432,9 @@ class FormulaPanel(Entity):
             if comp == "z" and not self.z_open():
                 continue
             f.color = theme.FIELD_ACTIVE if f.active else FIELD_COLOR
+        for comp, ph in self.placeholders.items():
+            locked = comp == "z" and not self.z_open()
+            ph.text = placeholder_text(example_for(self.level_id, comp), self.fields[comp].text, locked)
         due = self.debouncer.due(self.clock)
         if due:
             self._run_checks(due)

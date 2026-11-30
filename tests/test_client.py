@@ -543,3 +543,64 @@ def test_shake_amplitude_decays():
     assert camera.shake_offset_amplitude(1.0, 0.5, 0.5) == 1.0
     assert camera.shake_offset_amplitude(1.0, 0.25, 0.5) == pytest.approx(0.25)
     assert camera.shake_offset_amplitude(1.0, 0.0, 0.5) == 0.0
+
+
+class FakeImm32:
+    """imm32.dll 흉내: 불린 인자를 기록한다."""
+
+    def __init__(self, result=1):
+        self.calls = []
+        self.result = result
+
+    def ImmAssociateContextEx(self, hwnd, himc, flags):
+        self.calls.append((hwnd, himc, flags))
+        return self.result
+
+
+def test_disable_ime_detaches_context_from_game_window():
+    """B-008: 게임 창(과 자식 창)에서 입력기 컨텍스트를 떼어 낸다 (hIMC=NULL, IACE_CHILDREN)."""
+    from client import winime
+
+    imm = FakeImm32()
+    assert winime.disable_ime(1234, imm32=imm) is True
+    assert imm.calls == [(1234, None, 0x0001)]
+
+
+def test_disable_ime_safe_without_window_or_on_failure():
+    """창 핸들이 없거나 API가 실패해도 예외 없이 False. Windows가 아니면 아무것도 안 한다."""
+    import os
+
+    from client import winime
+
+    imm = FakeImm32(result=0)
+    assert winime.disable_ime(0, imm32=imm) is False and imm.calls == []
+    assert winime.disable_ime(5, imm32=imm) is False
+    if os.name != "nt":
+        assert winime.disable_ime(5) is False
+
+
+def test_level_examples_pass_their_level():
+    """빈 칸 예시 식은 그 레벨에서 오류 없이 통과하고, 합이 비용 상한 안이다. z 예시는 z가 열린 레벨에만."""
+    from core import formula, levels
+
+    for lv in range(1, 6):
+        level = levels.get_level(lv)
+        total = 0
+        for comp in ("x", "y", "z"):
+            src = input_panel.example_for(lv, comp)
+            if comp == "z" and not level.allow_z:
+                assert "z" not in input_panel.EXAMPLES[lv]
+                continue
+            assert src, (lv, comp)
+            cost, _canon, errors = formula.check_component(src, comp, level)
+            assert errors == [], (lv, comp, src)
+            total += cost
+        assert total <= level.cost_cap, lv
+
+
+def test_placeholder_shows_only_when_empty_and_open():
+    """예시는 빈 칸에서만 보이고, 글자를 치거나 잠긴 칸이면 사라진다."""
+    assert input_panel.placeholder_text("20*t", "", False) == "예: 20*t"
+    assert input_panel.placeholder_text("20*t", "3", False) == ""
+    assert input_panel.placeholder_text("5*sin(2*t)", "", True) == ""
+    assert input_panel.example_for(9, "x") == input_panel.EXAMPLES[5]["x"]   # 없는 레벨은 가까운 아래 레벨

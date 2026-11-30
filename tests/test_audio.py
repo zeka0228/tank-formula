@@ -127,3 +127,43 @@ def test_starts_muted_and_survives_broken_loader():
     bad.set_loop("engine", True)
     bad.set_loop("engine", False)
     assert bad.toggle_mute() is True
+
+
+def test_background_silences_and_restores_without_restart():
+    """창이 백그라운드로 가면 BGM과 반복 소리 음량이 0이 되고 효과음은 나지 않는다.
+    돌아오면 원래 음량으로 되살리고, BGM을 처음부터 다시 틀지 않는다."""
+    player, loaded = make_player()
+    player.start_bgm()
+    loop_name = next(iter(audio.LOOP_VOLUME))
+    player.set_loop(loop_name, True)
+    bgm = loaded[audio.BGM]
+    player.set_background(True)
+    assert bgm.volume == 0.0 and loaded[loop_name].volume == 0.0
+    assert bgm.calls == ["play"]                 # 멈추지 않는다
+    sfx = next(iter(audio.SFX_VOLUME))
+    player.play(sfx)
+    assert sfx not in loaded                     # 백그라운드에서는 효과음을 내지 않는다
+    player.set_background(False)
+    assert bgm.volume == audio.BGM_VOLUME and loaded[loop_name].volume == audio.LOOP_VOLUME[loop_name]
+    assert bgm.calls == ["play"]
+
+
+def test_background_keeps_user_mute():
+    """M으로 끈 상태에서는 포커스가 돌아와도 소리가 켜지지 않는다."""
+    player, loaded = make_player()
+    player.start_bgm()
+    player.toggle_mute()
+    player.set_background(True)
+    player.set_background(False)
+    assert loaded[audio.BGM].playing is False
+
+
+def test_loop_started_in_background_is_silent():
+    """백그라운드 중에 켜진 반복 소리는 음량 0으로 시작하고, 돌아오면 들린다."""
+    player, loaded = make_player()
+    player.set_background(True)
+    loop_name = next(iter(audio.LOOP_VOLUME))
+    player.set_loop(loop_name, True)
+    assert loaded[loop_name].volume == 0.0
+    player.set_background(False)
+    assert loaded[loop_name].volume == audio.LOOP_VOLUME[loop_name]
