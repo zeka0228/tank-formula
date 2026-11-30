@@ -322,7 +322,13 @@ class AxisArrows(Entity):
 
 
 class TankView(Entity):
-    """탱크 한 대: 차체, 포탑, 포신, (내 탱크면) 좌표축, (상대면) 머리 위 이름표."""
+    """탱크 한 대. 고양이를 닮은 둥글둥글한 2등신 모형이다.
+
+    빵처럼 둥근 차체, 큰 돔 포탑(머리)에 귀와 얼굴, 짧고 통통한 포신, 큼직한 바퀴, 뒤에서 살랑거리는 꼬리.
+    내 탱크는 주로 뒤에서 보게 되므로 귀와 꼬리처럼 뒤에서도 보이는 부분으로 표정을 낸다.
+    모양만 바뀐 것이고 충돌 크기(core.trajectory.TANK_RADIUS)와 포신 끝 위치는 그대로다.
+    (내 탱크면) 좌표축, (상대면) 머리 위 이름표도 여기서 맡는다.
+    """
 
     def __init__(self, tank_id: int, name: str, index: int, **kwargs):
         super().__init__(**kwargs)
@@ -331,38 +337,74 @@ class TankView(Entity):
         main = theme.rgb(*theme.TANK_MAIN[k])
         light = theme.rgb(*theme.TANK_LIGHT[k])
         dark = theme.rgb(*theme.TANK_DARK[k])
+        white = theme.rgb(255, 255, 255)
         w, h, l = HULL_SIZE
-        # 아래 차체 (진한 색) 와 위 갑판 (밝은 색): 두 겹으로 셀 셰이딩 느낌을 낸다
-        toon_part(self, "cube", main, position=(0, 0.25 + h / 2, 0), scale=(w, h, l))
-        toon_part(self, "cube", light, position=(0, 0.25 + h + 0.06, -0.1), scale=(w - 0.3, 0.12, l - 0.5), outline=0.04)
-        # 옆면 흰 줄무늬
+        # 숨 쉬듯 살짝 부풀었다 줄어드는 부분은 body 아래에 모은다 (포신, 이름표, 좌표축은 따로)
+        self.body = Entity(parent=self)
+        body = self.body
+
+        # 궤도: 양옆의 길고 둥근 덩어리 + 큼직한 바퀴 세 개씩
         for side in (-1, 1):
-            Entity(parent=self, model="cube", color=theme.rgb(255, 255, 255), unlit=True,
-                   position=(side * (w / 2 + 0.01), 0.25 + h * 0.55, 0.2), scale=(0.02, 0.12, l * 0.6))
-        # 궤도와 바퀴
+            toon_part(body, "sphere", dark, position=(side * (w / 2 + 0.05), 0.5, 0), scale=(0.75, 1.0, l + 0.5))
+            for zz in (-1.05, 0.0, 1.05):
+                Entity(parent=body, model="sphere", color=light, unlit=True,
+                       position=(side * (w / 2 + 0.36), 0.5, zz), scale=(0.16, 0.72, 0.72))
+                Entity(parent=body, model="sphere", color=main, unlit=True,
+                       position=(side * (w / 2 + 0.43), 0.5, zz), scale=(0.1, 0.26, 0.26))
+        # 차체: 빵처럼 둥근 몸통, 배 쪽은 밝은 색으로 한 겹 더
+        toon_part(body, "sphere", main, position=(0, 0.85, -0.05), scale=(w + 0.25, 1.35, l + 0.35))
+        Entity(parent=body, model="sphere", color=light, unlit=True, position=(0, 0.62, 0.35), scale=(w - 0.1, 0.9, l - 0.2))
+        # 옆구리의 흰 동그라미 무늬
         for side in (-1, 1):
-            toon_part(self, "cube", dark, position=(side * (w / 2 + 0.12), 0.38, 0), scale=(0.4, 0.66, l + 0.3))
-            for zz in (-1.1, -0.37, 0.37, 1.1):
-                Entity(parent=self, model="sphere", color=light, unlit=True,
-                       position=(side * (w / 2 + 0.34), 0.36, zz), scale=(0.08, 0.42, 0.42))
-        # 포탑 돔과 밝은 뚜껑
-        toon_part(self, "sphere", main, position=(0, TURRET_HEIGHT, 0.2), scale=(1.5, 0.9, 1.7))
-        Entity(parent=self, model="sphere", color=light, unlit=True, position=(0, TURRET_HEIGHT + 0.36, 0.05),
-               scale=(0.7, 0.22, 0.7))
+            Entity(parent=body, model="sphere", color=white, unlit=True,
+                   position=(side * (w / 2 + 0.05), 1.05, -0.75), scale=(0.12, 0.34, 0.34))
+
+        # 머리(포탑): 큰 돔과 밝은 정수리
+        head_y, head_z = TURRET_HEIGHT + 0.25, 0.1
+        toon_part(body, "sphere", main, position=(0, head_y, head_z), scale=(2.0, 1.6, 2.0))
+        Entity(parent=body, model="sphere", color=light, unlit=True, position=(0, head_y + 0.5, head_z - 0.1),
+               scale=(1.25, 0.62, 1.25))
+        # 귀: 세모난 큰 귀. 뒤는 몸 색, 앞은 분홍 속귀. 살짝 바깥으로 기울인다
+        # 외곽선은 toon_part와 같은 방식 (조금 큰 원뿔의 뒷면만 그림). 원뿔 메시는 엔티티마다 따로 만든다
+        for side in (-1, 1):
+            ear = Entity(parent=body, position=(side * 0.72, head_y + 0.5, head_z - 0.05), rotation=(0, 0, side * 24))
+            shell = Entity(parent=ear, model=Cone(12, radius=0.6, height=1.22), color=theme.OUTLINE, unlit=True,
+                           scale=(1.0, 1.0, 0.6), position=(0, -0.04, 0))
+            shell.setAttrib(CullFaceAttrib.makeReverse())
+            Entity(parent=ear, model=Cone(12, radius=0.52, height=1.08), color=main, unlit=True, scale=(1.0, 1.0, 0.5))
+            Entity(parent=ear, model=Cone(12, radius=0.34, height=0.74), color=theme.rgb(255, 170, 190), unlit=True,
+                   scale=(1.0, 1.0, 0.4), position=(0, 0.06, 0.13))
+        # 얼굴 (앞쪽): 큰 눈과 눈빛, 볼 터치. 포신이 코 자리에서 나온다
+        for side in (-1, 1):
+            Entity(parent=body, model="sphere", color=theme.OUTLINE, unlit=True,
+                   position=(side * 0.5, head_y + 0.12, head_z + 0.84), scale=(0.3, 0.42, 0.2))
+            Entity(parent=body, model="sphere", color=white, unlit=True,
+                   position=(side * 0.5 + 0.06, head_y + 0.24, head_z + 0.93), scale=(0.12, 0.15, 0.08))
+            Entity(parent=body, model="sphere", color=theme.rgb(255, 150, 175), unlit=True,
+                   position=(side * 0.78, head_y - 0.16, head_z + 0.6), scale=(0.3, 0.17, 0.16))
+        # 꼬리: 뒤에서 위로 말려 올라가는 구슬 줄, 끝은 흰색. update에서 좌우로 살랑거린다
+        self.tail = Entity(parent=body, position=(0, 0.95, -l / 2 - 0.05))
+        tail_points = [((0, 0.0, -0.12), 0.46), ((0, 0.26, -0.36), 0.42), ((0, 0.6, -0.5), 0.4), ((0, 0.96, -0.5), 0.38)]
+        for pos, size in tail_points:
+            toon_part(self.tail, "sphere", main, position=pos, scale=(size, size, size), outline=0.045)
+        toon_part(self.tail, "sphere", white, position=(0, 1.3, -0.4), scale=(0.44, 0.44, 0.44), outline=0.045)
+
         # 차례 표시: 머리 위에서 천천히 돌며 떠 있는 하늘색 마름모
         self.marker = Entity(parent=self, y=4.2, enabled=False)
         for flip in (0, 180):
             Entity(parent=self.marker, model=Cone(4, radius=0.38, height=0.55, add_bottom=False),
                    color=theme.ACCENT, rotation=(flip, 0, 0), unlit=True)
-        self._clock = 0.0
+        self._clock = tank_id * 1.3     # 탱크마다 움직임이 어긋나게 시작 시각을 다르게 둔다
         # 포신: 포신 끝(MUZZLE_LOCAL)을 회전 중심으로 두고 뒤로 뻗는다.
         # turret.rotation_y로 좌우, barrel.rotation_x로 앙각 (Ursina는 rotation_x가 +면 앞이 아래로 숙는다)
         self.turret = Entity(parent=self, position=MUZZLE_LOCAL)
         self.barrel = Entity(parent=self.turret)
-        toon_part(self.barrel, "cube", theme.rgb(250, 252, 255), position=(0, 0, -BARREL_LENGTH / 2),
-                  scale=(0.22, 0.22, BARREL_LENGTH), outline=0.04)
-        # 포구 끝 색 띠
-        Entity(parent=self.barrel, model="cube", color=main, unlit=True, position=(0, 0, -0.12), scale=(0.27, 0.27, 0.22))
+        # 짧고 통통한 흰 포신 + 나팔처럼 벌어진 포구 (몸 색 띠)
+        toon_part(self.barrel, "sphere", theme.rgb(250, 252, 255), position=(0, 0, -BARREL_LENGTH / 2 - 0.1),
+                  scale=(0.42, 0.42, BARREL_LENGTH + 0.3), outline=0.045)
+        toon_part(self.barrel, "sphere", main, position=(0, 0, -0.18), scale=(0.56, 0.56, 0.42), outline=0.045)
+        Entity(parent=self.barrel, model="sphere", color=theme.OUTLINE, unlit=True, position=(0, 0, 0.0),
+               scale=(0.34, 0.34, 0.16))
         self.set_aim(0.0, DEFAULT_BARREL_PITCH)
         self.axes: AxisArrows | None = None
         self.label: Entity | None = None
@@ -384,9 +426,14 @@ class TankView(Entity):
         self.marker.enabled = visible
 
     def update(self) -> None:
-        """차례 표시 마름모를 돌리고 위아래로 살짝 띄운다."""
+        """숨 쉬듯 몸을 살짝 부풀리고 꼬리를 흔든다. 차례 표시 마름모는 돌리며 위아래로 띄운다."""
+        self._clock += time.dt
+        breath = math.sin(self._clock * 3.2)
+        # 위로 늘어날 때 옆으로는 조금 줄어들게 해서 말랑한 느낌을 낸다
+        self.body.scale = (1 - 0.012 * breath, 1 + 0.025 * breath, 1 - 0.012 * breath)
+        self.tail.rotation_y = 18 * math.sin(self._clock * 2.4)
+        self.tail.rotation_x = 6 * math.sin(self._clock * 1.7)
         if self.marker.enabled:
-            self._clock += time.dt
             self.marker.rotation_y = self._clock * 90
             self.marker.y = 4.2 + 0.18 * math.sin(self._clock * 3)
 
