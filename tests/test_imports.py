@@ -49,8 +49,25 @@ def test_net_dependency_rule(path):
     assert not (_imported_roots(path) & {"ursina", "client"})
 
 
-def test_main_local_prints_not_implemented(capsys):
-    """python main.py local은 아직 구현 안 됨을 출력하고 0으로 끝난다."""
+def test_main_local_opens_client_with_local_session(monkeypatch, capsys):
+    """python main.py local은 LocalSession을 만들어 client.app.run_app에 넘긴다 (통합, 에이전트 C).
+
+    실제 창은 열지 않도록 run_app을 가짜로 바꾼다. (test_local_match.py에 화면 없는 실제 실행 테스트가 있다)
+    """
+    pytest.importorskip("ursina")
+    import client.app
     import main
-    assert main.main(["local"]) == 0
-    assert "아직 구현 안 됨" in capsys.readouterr().out
+    from session import LocalSession
+
+    opened = []
+    monkeypatch.setattr(client.app, "run_app", lambda session, **kw: opened.append(session))
+    assert main.main(["local", "--seed", "7", "--level", "2"]) == 0
+    assert len(opened) == 1 and isinstance(opened[0], LocalSession)
+    assert (opened[0].seed, opened[0].level_id) == (7, 2)
+    assert "seed 7" in capsys.readouterr().out
+
+
+def test_main_local_bad_level(capsys):
+    """범위 밖 레벨이면 창을 열지 않고 종료 코드 2."""
+    import main
+    assert main.main(["local", "--level", "9"]) == 2
