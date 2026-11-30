@@ -38,8 +38,9 @@ def test_modes_do_not_mix(host_factory, sessions):
     assert pump([duel] + ffas, lambda: all(s.queue_status is not None for s in [duel] + ffas))
     time.sleep(0.3)
     assert h.call(lambda: len(h.host.rooms)) == 0
+    assert pump(ffas, lambda: ffas[0].queue_status.waiting == 3)
     assert duel.queue_status.mode == "duel" and duel.queue_status.waiting == 1
-    assert ffas[0].queue_status.waiting == 3 and ffas[0].queue_status.mmr == 1500
+    assert ffas[0].queue_status.mmr == 1500
     assert ffas[0].queue_status.mmr_gap > 0
 
 
