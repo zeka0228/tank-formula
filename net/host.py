@@ -431,7 +431,7 @@ class Host:
             self._log("reconnect", slot=slot, conn=conn)
             return
         room = slot.room
-        self._log("queue_join", slot=slot, conn=conn, version=hello.version, level=slot.level, xp=slot.xp,
+        self._log("queue_join", slot=slot, conn=conn, version=hello.version, player_level=slot.level, xp=slot.xp,
                   logged_in=bool(hello.session), queue_size=len(self.queue), mode=slot.mode,
                   mmr=round(slot.mu), sigma=round(slot.sigma), custom_code=slot.lobby.code if slot.lobby else None,
                   matched_now=room is not None)

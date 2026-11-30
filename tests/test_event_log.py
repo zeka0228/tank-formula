@@ -85,6 +85,7 @@ def test_odd_values_do_not_break(store):
     (kind, level, *_rest, data), = _raw_rows(store.path)
     d = json.loads(data)
     assert level == "info"                      # 모르는 수준은 info로
+    assert d["level"] == "nope"                 # 버리지 않고 data에 남긴다 (B-012)
     assert d["f"] == "nan" and d["g"] == "inf" and d["s"] == [1, 3] and isinstance(d["o"], str)
 
 
@@ -213,6 +214,10 @@ def test_host_logs_whole_flow(host_factory, sessions, tmp_path):  # noqa: F811
     order = [kinds.index(k) for k in ("signup", "queue_join", "match_found", "match_start", "fire",
                                       "shot_fired", "match_over", "match_end", "xp_change")]
     assert order == sorted(order)
+
+    # queue_join에 플레이어 레벨이 data로 남는다 (B-012: 로그 수준 인자와 이름이 겹쳤음)
+    qj = first("queue_join")
+    assert qj["level"] == "info" and qj["data"]["player_level"] >= 1 and "xp" in qj["data"]
 
     found = first("match_found")
     assert [p["nickname"] for p in found["data"]["players"]] == ["alpha", "bravo"]
