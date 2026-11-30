@@ -158,6 +158,37 @@ def placeholder_text(example: str, typed: str, locked: bool) -> str:
     return f"예: {example}"
 
 
+# 키보드 단추 이름 → 글자 (미국식 배열). (shift 없음, shift 있음). B-014: 글자 이벤트가 안 올 때 대신 쓴다
+_RAW_CHARS: dict[str, tuple[str, str]] = {
+    **{c: (c, c.upper()) for c in "abcdefghijklmnopqrstuvwxyz"},
+    **{d: (d, s) for d, s in zip("1234567890", "!@#$%^&*()")},
+    "-": ("-", "_"), "=": ("=", "+"), ",": (",", "<"), ".": (".", ">"), "/": ("/", "?"), "space": (" ", " "),
+}
+
+
+def raw_key_char(key: str, shift: bool, control: bool = False, alt: bool = False) -> str | None:
+    """눌린 키보드 단추 이름을 입력될 글자로 바꾼다. 글자 키가 아니거나 Ctrl, Alt 조합이면 None."""
+    if control or alt or key not in _RAW_CHARS:
+        return None
+    return _RAW_CHARS[key][1 if shift else 0]
+
+
+def missing_chars(raw: list[str], typed: list[str]) -> list[str]:
+    """한 프레임에 눌린 글자 키(raw) 중 글자 이벤트(typed)가 오지 않은 것. 같은 글자는 하나씩 짝짓는다.
+
+    Windows에서 입력기 상태에 따라 글자 이벤트(WM_CHAR)가 오지 않아 입력칸에 아무것도 안 들어가는 일이 있었다 (B-008, B-014).
+    키 단추 이벤트는 그때도 오므로, 짝이 없는 글자만 직접 넣는다. 둘 다 오면 아무것도 더하지 않는다.
+    """
+    left = list(typed)
+    out = []
+    for c in raw:
+        if c in left:
+            left.remove(c)
+        else:
+            out.append(c)
+    return out
+
+
 def tab_action(typed: str, example: str, locked: bool) -> str:
     """입력칸에서 Tab을 누르면 할 일. 빈 칸에 회색 예시가 보이면 "fill"(예시를 그대로 채움), 아니면 "next"(다음 칸)."""
     return "fill" if placeholder_text(example, typed, locked) else "next"
@@ -241,6 +272,8 @@ class FormulaPanel(Entity):
         self.error_marks: dict[str, Entity] = {}
         self.placeholders: dict[str, Text] = {}
         self._tab_frame = -1   # 마지막으로 Tab을 처리한 프레임 번호
+        # 프레임 번호 → (입력칸, 눌린 글자 키들, 실제로 들어온 글자들). B-014 대체 입력용
+        self._keys: dict[int, tuple[str, list[str], list[str]]] = {}
         self.level_id = 1
         field_w = 823
         canon_x = 107 + field_w + 12
@@ -264,6 +297,7 @@ class FormulaPanel(Entity):
             f.text_field.shortcuts["indent"] = ()
             f.text_field.shortcuts["dedent"] = ()
             f.input = self._field_input(f, comp)
+            f.text_field.text_input = self._field_text_input(f, comp)
             self.fields[comp] = f
             # 빈 칸에 흐리게 보이는 예시 식 (입력칸 글자와 같은 자리, 입력칸보다 앞)
             self.placeholders[comp] = Text("", parent=self, position=(ux(107 + 10), y, -0.02), origin=(-0.5, 0),
@@ -386,9 +420,61 @@ class FormulaPanel(Entity):
                     self._tab_frame = frame
                     self.press_tab(comp)
                 return True
+            if field.active:
+                from ursina import held_keys
+                ch = raw_key_char(key, bool(held_keys["shift"]), bool(held_keys["control"]), bool(held_keys["alt"]))
+                if ch is not None:
+                    self._keys.setdefault(self._frame(), (comp, [], []))[1].append(ch)
             return original(key)
 
         return handler
+
+    def _field_text_input(self, field: InputField, comp: str):
+        """입력칸의 글자 입력을 감싼다.
+
+        - 들어온 글자를 기록해 둔다 (대체 입력과 겹치지 않게, B-014).
+        - Ursina가 "("를 치면 ")"를 저절로 붙이는 것을 끈다. 사용자가 ")"까지 치면 "sin(t))"가 되었다.
+        """
+        tf = field.text_field
+        original = tf.text_input
+
+        def handler(key: str):
+            if not tf.active:
+                return
+            self._keys.setdefault(self._frame(), (comp, [], []))[2].append(key)
+            self._insert(field, key, original)
+
+        return handler
+
+    @staticmethod
+    def _insert(field: InputField, key: str, original) -> None:
+        """글자 하나를 커서 자리에 넣는다. 괄호를 자동으로 닫지 않는다."""
+        tf = field.text_field
+        original(key)
+        if key in "([{":
+            closer = {"(": ")", "[": "]", "{": "}"}[key]
+            x, y = int(tf.cursor.x), int(tf.cursor.y)
+            lines = tf.text.split("\n")
+            if y < len(lines) and lines[y][x:x + 1] == closer:
+                lines[y] = lines[y][:x] + lines[y][x + 1:]
+                field.text = "\n".join(lines)
+                tf.cursor.x, tf.cursor.y = x, y
+
+    def _flush_missing_keys(self) -> None:
+        """지난 프레임들에서 키는 눌렸는데 글자 이벤트가 안 온 글자를 직접 넣는다 (B-014)."""
+        now = self._frame()
+        for frame in [f for f in self._keys if f < now]:
+            comp, raw, typed = self._keys.pop(frame)
+            field = self.fields[comp]
+            if not field.active or field.ignore_input:
+                continue
+            lost = missing_chars(raw, typed)
+            if lost:
+                # 실제 PC에서 이 대체 입력이 쓰였는지 로그로 확인할 수 있게 남긴다
+                import logging
+                logging.getLogger(__name__).info("글자 이벤트 없이 키로 넣음: %r", "".join(lost))
+            for ch in lost:
+                self._insert(field, ch, field.text_field.__class__.text_input.__get__(field.text_field))
 
     @staticmethod
     def _frame() -> int:
@@ -481,6 +567,7 @@ class FormulaPanel(Entity):
         """매 프레임: 디바운스가 끝난 성분을 검사하고 표시를 갱신한다."""
         from ursina import time
         self.clock += time.dt
+        self._flush_missing_keys()
         # 포커스 칸은 파란 테두리 대신 밝은 배경으로 표시한다
         for comp, f in self.fields.items():
             if comp == "z" and not self.z_open():
