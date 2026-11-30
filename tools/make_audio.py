@@ -16,6 +16,7 @@ BGM "맑은 날 운동회" (가제): D장조, 164 BPM, 44마디(약 64초) 반�
   빌드업은 스네어 연타 두 마디 뒤, 응원 박수 "짝 짝 / 짝짝짝 / 짝짝짝 짝 / (쉬고) 짝 짝"만 남는 두 마디
   (누구나 쓰는 응원 리듬, `CHEER`. 곡에서 여기에만 나온다), 짧은 정적, 그리고 드롭.
 BGM 2 "방과 후 소다" (가제): F장조, 138 BPM, 40마디(약 70초) 반복. 엇박 베이스의 하우스풍 (bgm2)
+BGM 3 "한밤의 불꽃놀이" (가제): G단조, 128 BPM, 44마디(82.5초) 반복. 조용한 구간과 드롭의 낙차가 큰 빅룸 하우스풍 (bgm3)
 """
 
 from __future__ import annotations
@@ -1091,6 +1092,260 @@ def render_bgm2() -> np.ndarray:
     out = out - bandpass(out, 600, 1800) * 0.3 + bandpass(out, 2200, 5500) * 0.6 + highpass(out, 6000) * 1.5
     return master(out, peak_db=-5.0, drive=1.15)
 
+
+# ---------------------------------------------------------------------------
+# 세 번째 BGM "한밤의 불꽃놀이"
+# ---------------------------------------------------------------------------
+# 빅룸 하우스풍: G단조, 128 BPM. 조용한 쉬어 가는 구간 → 길게 조이는 빌드업 → 한 박 정적 →
+# 묵직한 킥과 굵은 리드 한 줄이 치고 나오는 드롭. 앞의 두 곡과 겹치지 않게 종소리 가락, 응원 박수,
+# 3-3-2 화음 끊기는 쓰지 않았다. 가락은 직접 지었다 (G 자연 단음계: 솔 라 시♭ 도 레 미♭ 파).
+
+B3_BPM = 128
+B3_CH = {
+    "Gm": (31, [55, 58, 62, 65]),     # Gm7
+    "Eb": (27, [55, 58, 63, 67]),     # Eb
+    "Bb": (34, [53, 58, 62, 65]),     # Bb
+    "F": (29, [53, 57, 60, 65]),      # F
+    "Dm": (26, [53, 57, 62, 65]),     # Dm
+}
+B3_SECTIONS = [
+    ("intro", ["Gm", "Gm", "Eb", "F"]),
+    ("break", ["Eb", "Bb", "F", "Gm", "Eb", "Bb", "F", "Dm"]),
+    ("build", ["Eb", "Eb", "F", "F"]),
+    ("drop", ["Gm", "Gm", "Eb", "F", "Gm", "Gm", "Eb", "F"]),
+    ("groove", ["Gm", "Gm", "Eb", "F"]),
+    ("break2", ["Eb", "Bb", "F", "Dm"]),
+    ("build", ["Eb", "Eb", "F", "F"]),
+    ("drop2", ["Gm", "Gm", "Eb", "F", "Gm", "Gm", "Eb", "F"]),
+]
+# 드롭 가락: 8분음표 셋을 또박또박 찍고 엇박으로 받는다. 음은 몇 개만 쓰고 낮게, 굵게.
+B3_DROP_MELODY = [
+    [(0, 2, 67), (2, 2, 67), (4, 2, 70), (7, 3, 72), (10, 2, 70), (12, 4, 67)],
+    [(0, 2, 65), (2, 2, 65), (4, 2, 67), (7, 3, 70), (10, 2, 67), (12, 4, 65)],
+    [(0, 2, 67), (2, 2, 67), (4, 2, 70), (7, 3, 72), (10, 2, 74), (12, 4, 75)],
+    [(0, 2, 74), (2, 2, 72), (4, 2, 70), (7, 3, 72), (10, 2, 69), (12, 4, 65)],
+    [(0, 2, 67), (2, 2, 67), (4, 2, 70), (7, 3, 72), (10, 2, 74), (12, 4, 77)],
+    [(0, 2, 79), (2, 2, 77), (4, 2, 74), (7, 3, 72), (10, 2, 70), (12, 4, 74)],
+    [(0, 2, 75), (2, 2, 74), (4, 2, 70), (7, 3, 72), (10, 2, 70), (12, 4, 67)],
+    [(0, 2, 65), (2, 2, 69), (4, 2, 72), (7, 5, 69), (12, 4, 67)],
+]
+# 쉬어 가는 구간 가락: 높은 데서 천천히 노래하듯. 둘째 줄에서 한 번 더 올라간다.
+B3_BREAK_MELODY = [
+    [(0, 4, 79), (4, 2, 82), (6, 6, 86), (12, 4, 84)],
+    [(0, 6, 82), (6, 2, 77), (8, 4, 79), (12, 4, 82)],
+    [(0, 4, 81), (4, 2, 79), (6, 6, 77), (12, 4, 81)],
+    [(0, 6, 82), (6, 2, 81), (8, 8, 79)],
+    [(0, 4, 79), (4, 2, 82), (6, 6, 86), (12, 2, 87), (14, 2, 86)],
+    [(0, 6, 89), (6, 2, 86), (8, 4, 82), (12, 4, 86)],
+    [(0, 4, 84), (4, 2, 81), (6, 6, 84), (12, 4, 86)],
+    [(0, 6, 86), (6, 2, 84), (8, 8, 81)],
+]
+B3_ARP = [0, 1, 2, 3, 2, 3, 1, 2]
+
+
+def big_kick(length: float = 0.44) -> np.ndarray:
+    """빅룸 킥: 단단한 타격 뒤로 49 Hz(솔) 저음이 한 박 가까이 길게 끌린다. 드롭의 저음을 혼자 채운다."""
+    n = int(length * SR)
+    t = np.arange(n) / SR
+    f = 49 + 190 * np.exp(-t / 0.022)
+    body = sine(f, n) * (0.55 * decay(n, 0.05) + 0.6 * decay(n, 0.2))
+    click = highpass(noise(n), 2500) * decay(n, 0.005) * 0.4
+    return fade_edges(np.tanh((body + click) * 2.2), 3)
+
+
+def bigroom_lead(midi: float, length: float) -> np.ndarray:
+    """빅룸 리드 (스테레오): 넓게 펼친 톱니파 + 한 옥타브 아래 사각파. 음 머리가 위에서 툭 떨어지며 붙는다."""
+    n = int(length * SR)
+    t = np.arange(n) / SR
+    f = hz(midi + 0.9 * np.exp(-t / 0.018))
+    x = unison_saw(f, n, 7, 0.32) + unison_saw(f * 2, n, 3, 0.2) * 0.3
+    low = (square(f / 2, n, 0.45) * 0.5 + sine(f / 2, n) * 0.4)[:, None]
+    x = lowpass(x + low, 7500)
+    x = np.tanh(x * 1.5) / np.tanh(1.5)
+    return x * fade_edges(adsr(n, 0.004, 0.09, 0.7, 0.05), 1)[:, None]
+
+
+def render_bgm3() -> np.ndarray:
+    """세 번째 BGM을 합성해 반복 가능한 스테레오 배열로 돌려준다."""
+    beat = 60 / B3_BPM
+    s16 = beat / 4
+    bar = beat * 4
+    bars = [(name, i, chord) for name, chords in B3_SECTIONS for i, chord in enumerate(chords)]
+    total = len(bars) * bar
+    drums, bassbus, music, wet, lead = Mix(total), Mix(total), Mix(total), Mix(total), Mix(total)
+    bk_snd, k_snd, c_snd, h_snd, oh_snd = big_kick(), kick(), clap(), hat(), hat(True)
+
+    for b, (sec, idx, chord) in enumerate(bars):
+        t0 = b * bar
+        root, tones = B3_CH[chord]
+        drop = sec in ("drop", "drop2")
+        brk = sec in ("break", "break2")
+        build = sec == "build"
+        hush = build and idx == 3          # 빌드업 마지막 마디: 끝 한 박을 비운다
+        steps = 12 if hush else 16
+
+        # 드럼 ---------------------------------------------------------------
+        for bt in range(4):
+            tb = t0 + bt * beat
+            if hush and bt == 3:
+                continue
+            if drop:
+                drums.add(tb, bk_snd, 1.0)
+            elif sec in ("groove", "intro") or (build and idx < 2):
+                drums.add(tb, k_snd, 0.85 if sec == "groove" else 0.7)
+            if bt in (1, 3) and (drop or sec == "groove"):
+                drums.add(tb, c_snd, 0.62 if drop else 0.45)
+                wet.add(tb, c_snd, 0.3)
+            if sec == "break" and idx >= 4 and bt == 2:
+                # 쉬어 가는 구간 둘째 줄: 셋째 박에만 멀리서 울리는 손뼉
+                wet.add(tb, c_snd, 0.3)
+            if drop or sec == "groove" or (sec == "intro" and idx >= 2):
+                drums.add(tb + beat / 2, oh_snd, 0.34 if drop else 0.22, pan=0.2)
+        if sec == "drop2" or sec == "groove":
+            for s in range(16):
+                drums.add(t0 + s * s16, h_snd, 0.15 if s % 4 == 0 else (0.1 if s % 2 == 0 else 0.06), pan=-0.25)
+        if drop and idx % 4 == 3:
+            # 넷째 마디 끝: 스네어 연타로 다음 줄로 넘긴다
+            for j, s in enumerate((12, 13, 14, 15)):
+                drums.add(t0 + s * s16, roll_snare(0.5 + 0.12 * j), 0.3 + 0.1 * j)
+        if build:
+            # 스네어 연타: 4분 → 8분 → 16분으로 빨라지며 커진다
+            hits = {0: [0, 4, 8, 12], 1: range(0, 16, 2), 2: range(0, 16), 3: range(0, 12)}[idx]
+            for h16 in hits:
+                k = (idx * 16 + h16) / 60
+                sn = roll_snare(k)
+                drums.add(t0 + h16 * s16, sn, 0.25 + 0.6 * k, pan=0.15 * np.sin(h16))
+                wet.add(t0 + h16 * s16, sn, 0.08 + 0.15 * k)
+        if idx == 0 and drop:
+            drums.add(t0, crash(3.0), 0.6)
+            drums.add(t0, drop_impact(), 1.2)
+            music.add(t0, downlifter(1.8), 0.45)
+        if idx == 4 and drop:
+            drums.add(t0, crash(), 0.35)
+        if idx == 0 and brk:
+            # 쉬어 가는 구간 첫 박: 멀리서 '쿵' 하고 가라앉는다
+            wet.add(t0, k_snd, 0.8)
+            music.add(t0, downlifter(2.4), 0.3)
+
+        # 베이스 -------------------------------------------------------------
+        if drop:
+            # 박 머리는 킥의 긴 저음이 맡고, 엇박에만 베이스가 받쳐 "쿵-웅 쿵-웅" 출렁이게 한다
+            for bt in range(4):
+                bassbus.add(t0 + bt * beat + beat / 2, synth_bass(root + 12, beat / 2 * 0.9), 0.6)
+        elif sec == "groove":
+            for bt in range(4):
+                bassbus.add(t0 + bt * beat + beat / 2, synth_bass(root + 12 + (12 if bt == 3 else 0), beat / 2 * 0.7), 0.5)
+        elif brk:
+            bassbus.add(t0, synth_bass(root + 12, bar * 0.95), 0.3)
+        elif build and not hush:
+            for e in range(8):
+                bassbus.add(t0 + e * beat / 2, synth_bass(root + 12, beat / 2 * 0.8), 0.3 + 0.04 * idx)
+        elif sec == "intro" and idx >= 2:
+            for bt in range(4):
+                bassbus.add(t0 + bt * beat + beat / 2, synth_bass(root + 12, beat / 2 * 0.7), 0.4)
+
+        # 화음 ---------------------------------------------------------------
+        if brk:
+            # 넓은 패드 위에, 둘째 줄부터 박마다 출렁이는 신스 화음이 점점 밝아진다
+            music.add_stereo(t0, pad_chord(tones + [tones[0] + 12], bar * 1.02), 0.5)
+            if sec == "break2" or idx >= 4:
+                k = (idx % 4) / 4
+                music.add_stereo(t0, synth_chord([m + 12 for m in tones], bar, bright=0.15 + 0.3 * k)
+                                 * gate_wobble(int(bar * SR), beat, 0.2)[:, None], 0.26 + 0.1 * k)
+        elif build:
+            for e in range(steps // 2):
+                k = (idx * 8 + e) / 32
+                music.add_stereo(t0 + e * beat / 2, synth_chord([m + 12 for m in tones], beat / 2 * 0.8, bright=0.2 + 0.8 * k), 0.26 + 0.3 * k)
+        elif drop:
+            # 드롭은 화음을 거의 비운다: 엇박에만 짧은 화음을 찍어 리드 뒤를 받친다
+            for bt in range(4):
+                music.add_stereo(t0 + bt * beat + beat / 2, synth_chord([m + 12 for m in tones[:3]], beat / 2 * 0.55, bright=0.7), 0.2)
+        elif sec == "groove":
+            for bt in range(4):
+                music.add_stereo(t0 + bt * beat + beat / 2, synth_chord([m + 12 for m in tones], beat / 2 * 0.5, bright=0.45), 0.3)
+
+        # 플럭 ---------------------------------------------------------------
+        if brk:
+            # 8분음표로 화음 구성음을 오르내리는 플럭 (피아노 반주 자리)
+            for e in range(8):
+                m = tones[B3_ARP[e]] + 12
+                p = pluck(m, 0.3, bright=0.55)
+                music.add(t0 + e * beat / 2, p, 0.22, 0.4 if e % 2 else -0.4)
+                wet.add(t0 + e * beat / 2, p, 0.14)
+        if sec in ("intro", "groove"):
+            # 드롭 가락을 한 옥타브 위 플럭으로 미리(또는 다시) 들려준다. 전주에서는 점점 밝아진다
+            for s, ln, m in B3_DROP_MELODY[idx]:
+                p = pluck(m + 12, 0.26, bright=(0.25 + 0.2 * idx) if sec == "intro" else 0.9)
+                music.add(t0 + s * s16, p, 0.4 if sec == "intro" else 0.34, 0.0)
+                music.add(t0 + (s + 3) * s16, p, 0.1, 0.6)
+                wet.add(t0 + s * s16, p, 0.16)
+
+        # 선율 ---------------------------------------------------------------
+        if drop:
+            for s, ln, m in B3_DROP_MELODY[idx]:
+                # 굵은 리드 한 줄: 잔향을 넉넉히 줘서 큰 공연장처럼 울리게 한다
+                note = bigroom_lead(m, ln * s16 * 0.86)
+                lead.add_stereo(t0 + s * s16, note, 0.42)
+                wet.add_stereo(t0 + s * s16, note, 0.3)
+                if sec == "drop2":
+                    lead.add_stereo(t0 + s * s16, synth_lead(m + 12, ln * s16 * 0.86, None, bite=0.5), 0.1)
+        elif brk:
+            mel = B3_BREAK_MELODY[idx + (4 if sec == "break2" else 0)]
+            prev = None
+            for s, ln, m in mel:
+                note = synth_lead(m - 12, ln * s16 * 0.95, prev, bite=0.15)
+                lead.add_stereo(t0 + s * s16, note, 0.2)
+                wet.add_stereo(t0 + s * s16, note, 0.2)
+                sp = sparkle(m, max(0.3, ln * s16))
+                lead.add(t0 + s * s16, sp, 0.1, 0.2)
+                wet.add(t0 + s * s16, sp, 0.1)
+                prev = m - 12
+        elif build:
+            # 드롭 가락의 첫 음(솔)을 8분 → 16분으로 두드리며 한 옥타브씩 올라간다
+            div = 2 if idx < 2 else 1
+            for s in range(0, steps, div):
+                k = (idx * 16 + s) / 60
+                note = bigroom_lead(67 + (12 if idx >= 2 else 0), s16 * div * 0.7)
+                lead.add_stereo(t0 + s * s16, note * (0.3 + 0.7 * k), 0.26)
+
+    # 빌드업마다 올라가는 잡음과 올라가는 음, 끝 한 박은 비운다
+    t = 0.0
+    for name, chords in B3_SECTIONS:
+        if name == "build":
+            cut = 4 * bar - beat
+            music.add(t, fade_edges(riser(cut), 6), 0.5)
+            lead.add(t + 2 * bar, fade_edges(pitch_riser(cut - 2 * bar), 6), 0.14)
+        if name in ("break", "break2"):
+            music.add(t + (len(chords) - 1) * bar, riser(bar), 0.16)
+        t += len(chords) * bar
+    music.add(3 * bar, riser(bar), 0.16)
+
+    # 킥에 맞춘 펌핑 (한 박 주기). 킥이 없는 쉬어 가는 구간은 뺀다
+    n = drums.n
+    tt = (np.arange(n) / SR) % beat
+    duck = 1 - 0.85 * np.clip(1 - tt / 0.26, 0, 1) ** 2
+    for b, (sec, idx, _) in enumerate(bars):
+        if sec in ("break", "break2") or (sec == "build" and idx >= 2):
+            duck[int(b * bar * SR):int((b + 1) * bar * SR)] = 1.0
+    duck = duck[:, None]
+    body = (bassbus.looped() * 0.42 * (duck ** 1.3) + music.looped() * 1.3 * (0.25 + 0.75 * duck)
+            + lead.looped() * 1.6 * (0.55 + 0.45 * duck))
+    rv = reverb(wet.looped(), 2.2, 6000)
+    rv_loop = rv[:n].copy()
+    rv_loop[: len(rv) - n] += rv[n:]
+    out = drums.looped() * 1.1 + body + rv_loop * 1.2 * (0.45 + 0.55 * duck)
+    # 구간별 음량: 쉬어 가는 구간은 확 낮추고 드롭을 가득 채워 낙차를 크게 둔다 (악기가 적은 전주와 중간 구간은 올려 맞춘다)
+    level = {"intro": 1.15, "break": 0.5, "break2": 0.52, "build": 1.0, "groove": 1.5, "drop": 1.0, "drop2": 1.0}
+    env = np.concatenate([np.full(int(round((b + 1) * bar * SR)) - int(round(b * bar * SR)), level[sec])
+                          for b, (sec, _, _) in enumerate(bars)])[:n]
+    env = np.pad(env, (0, n - len(env)), mode="edge")
+    smooth = int(0.02 * SR)
+    env = np.convolve(np.pad(env, smooth, mode="wrap"), np.ones(smooth) / smooth, mode="same")[smooth:-smooth]
+    out = out * env[:, None]
+    # 음색 균형: 참고한 빅룸 곡처럼 저음이 절반을 차지하게, 고음은 앞의 두 곡보다 덜 올린다
+    out = out - bandpass(out, 170, 520) * 0.35 - bandpass(out, 600, 1800) * 0.2 + bandpass(out, 2200, 5500) * 1.1 + highpass(out, 6000) * 1.5
+    return master(out, peak_db=-5.0, drive=1.15)
+
 # ---------------------------------------------------------------------------
 
 
@@ -1238,6 +1493,8 @@ def main(argv: list[str]) -> int:
         save_ogg("bgm_sports_day", render_bgm(), quality=5)
     if what in ("all", "bgm2"):
         save_ogg("bgm_after_school", render_bgm2(), quality=5)
+    if what in ("all", "bgm3"):
+        save_ogg("bgm_fireworks", render_bgm3(), quality=5)
     if what in ("all", "sfx"):
         for name, make in SFX.items():
             x = make()
