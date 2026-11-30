@@ -21,6 +21,7 @@ AUDIO_DIR = Path(__file__).resolve().parent.parent / "assets" / "audio"
 BGM_TRACKS: list[tuple[str, str]] = [
     ("bgm_sports_day", "맑은 날 운동회"),
     ("bgm_after_school", "방과 후 소다"),
+    ("bgm_fireworks", "한밤의 불꽃놀이"),
 ]
 BGM = BGM_TRACKS[0][0]     # 기본 곡
 BGM_VOLUME = 0.52          # BGM은 효과음과 말소리를 가리지 않게 작게 깐다

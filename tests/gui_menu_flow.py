@@ -217,7 +217,9 @@ def main() -> int:
     assert shell.audio.bgm == second and orig_load(cfg_path).bgm_track == second
     assert m.settings_values["track"].text == audio_mod.bgm_title(second)
     shot("08_settings_track")
-    m._toggle("track")
+    # 남은 곡을 끝까지 넘기면 첫 곡으로 돌아온다
+    for _ in range(len(audio_mod.bgm_names()) - 1):
+        m._toggle("track")
     assert shell.audio.bgm == first and orig_load(cfg_path).bgm_track == first
     m.input("escape")
     step(2)
