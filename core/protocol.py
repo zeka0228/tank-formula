@@ -1,0 +1,531 @@
+"""네트워크 메시지 계약 (07 네트워크 · 메시지 형식, 10 데이터베이스 · 네트워크 메시지 추가).
+
+모든 메시지는 한 줄에 JSON 하나이고 같은 봉투를 쓴다.
+
+    {"v": 1, "type": "fire", "seq": 17, "data": {...}}
+
+- 메시지 type 하나 = 데이터클래스 하나. 클래스 속성 ``type``에 이름이 들어 있다.
+- ``encode(msg, seq)``는 봉투를 씌워 ``\\n``으로 끝나는 UTF-8 bytes를 만든다.
+- ``decode(line)``은 봉투와 필드를 엄격하게 검사하고, 어긋나면 ``ProtocolError``를 던진다.
+  (알 수 없는 type, 필드 누락, 모르는 필드, 타입이 다른 값, 버전 불일치, 16 KB 초과)
+
+로컬 대전에서도 같은 데이터클래스를 쓴다. rules.apply는 Command를 받아 Event를 돌려주고,
+LocalSession은 직렬화 없이 그대로 전달한다. 온라인에서는 net/이 이 모듈로 직렬화한다.
+
+이 파일을 바꾸려면 계약 에이전트의 검토가 필요하다.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import types
+import typing
+from dataclasses import MISSING, dataclass, fields, is_dataclass
+from typing import Any, ClassVar, Literal, Union
+
+from core.types import FormulaError, Impact, ShotSpec, TankState, Vec3
+
+# 프로토콜 버전. 봉투의 v가 이것과 다르면 호스트가 error {code: "version"}을 보내고 끊는다.
+PROTOCOL_VERSION = 1
+
+# 한 줄 최대 크기 (줄바꿈 문자 제외, UTF-8 bytes 기준)
+MAX_LINE_BYTES = 16 * 1024
+
+
+class ProtocolError(Exception):
+    """메시지가 형식에 맞지 않을 때 던지는 예외.
+
+    code 값:
+    - ``too_long``: 한 줄이 16 KB를 넘음
+    - ``json``: JSON이 아니거나 UTF-8이 아님
+    - ``envelope``: 봉투(v, type, seq, data) 구조가 틀림
+    - ``version``: 프로토콜 버전이 다름
+    - ``unknown_type``: 등록되지 않은 type
+    - ``missing_field``: 필수 필드 누락
+    - ``unknown_field``: 정의되지 않은 필드
+    - ``bad_value``: 필드 값의 타입이나 범위가 틀림 (nan, inf 포함)
+    """
+
+    def __init__(self, code: str, message: str):
+        super().__init__(f"{code}: {message}")
+        self.code = code
+        self.message = message
+
+
+# ---------------------------------------------------------------------------
+# 보조 데이터 (메시지 안에 들어가는 작은 구조)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Damage:
+    """발사 한 번으로 탱크 하나가 받은 피해."""
+
+    id: int          # 탱크 id
+    amount: int      # 받은 피해량
+    hp: int          # 피해를 받은 뒤 남은 HP
+
+
+@dataclass(frozen=True)
+class LevelProgress:
+    """플레이어의 레벨별 전적 (profile 메시지용)."""
+
+    level: int
+    wins: int
+    losses: int
+
+
+@dataclass(frozen=True)
+class MatchSummary:
+    """최근 판 한 줄 요약 (stats 메시지용)."""
+
+    match_id: int
+    level_id: int
+    won: bool
+    ended_at: str    # ISO 8601 UTC
+
+
+@dataclass(frozen=True)
+class FuncCount:
+    """자주 쓴 함수와 사용 횟수 (stats 메시지용)."""
+
+    name: str
+    count: int
+
+
+# ---------------------------------------------------------------------------
+# 클라이언트 → 호스트
+# ---------------------------------------------------------------------------
+# Ready, Drive, Aim, Fire, FlightDone은 rules.apply가 받는 Command이기도 하다.
+# 모든 Command는 player_id를 가진다. 온라인에서는 클라이언트가 welcome에서 받은
+# 자기 id를 넣어 보내지만, 호스트는 이 값을 믿지 않고 접속별 id로 덮어쓴다.
+
+
+@dataclass(frozen=True)
+class Hello:
+    """접속 직후 첫 메시지. 재접속이면 token을 넣는다."""
+
+    type: ClassVar[str] = "hello"
+    name: str
+    version: str                 # 클라이언트 코드 버전 (git 커밋 앞 7자리 등)
+    token: str | None = None     # 재접속 때만
+
+
+@dataclass(frozen=True)
+class Ready:
+    """로비에서 준비 완료."""
+
+    type: ClassVar[str] = "ready"
+    player_id: int
+
+
+@dataclass(frozen=True)
+class Drive:
+    """차체 이동과 회전. 20 Hz로 보낸다."""
+
+    type: ClassVar[str] = "drive"
+    player_id: int
+    throttle: float              # -1 ~ 1 (전진 +)
+    steer: float                 # -1 ~ 1 (반시계 +)
+    dt: float                    # 초, 0.1 이하만 유효
+    seq: int                     # 예측 보정용 입력 번호 (tank_state.ack_seq와 짝)
+
+
+@dataclass(frozen=True)
+class Aim:
+    """차체 방향만 따로 바꿀 때 (연료 소모 없음)."""
+
+    type: ClassVar[str] = "aim"
+    player_id: int
+    yaw: float                   # 도(degree)
+
+
+@dataclass(frozen=True)
+class Fire:
+    """수식 발사. turn_no가 현재 턴과 다르면 중복 발사로 보고 무시한다."""
+
+    type: ClassVar[str] = "fire"
+    player_id: int
+    shot: ShotSpec
+    turn_no: int
+
+
+@dataclass(frozen=True)
+class FlightDone:
+    """클라이언트의 비행 애니메이션이 끝났음을 알림."""
+
+    type: ClassVar[str] = "flight_done"
+    player_id: int
+    turn_no: int
+
+
+@dataclass(frozen=True)
+class Ping:
+    """왕복 지연 측정."""
+
+    type: ClassVar[str] = "ping"
+    client_time: float
+
+
+@dataclass(frozen=True)
+class StatsRequest:
+    """내 통계 요청 (DB)."""
+
+    type: ClassVar[str] = "stats_request"
+
+
+# ---------------------------------------------------------------------------
+# 호스트 → 클라이언트
+# ---------------------------------------------------------------------------
+# MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired, MatchOver, ErrorMsg는
+# rules.apply가 돌려주는 Event이기도 하다.
+
+
+@dataclass(frozen=True)
+class Welcome:
+    """hello에 대한 응답. token은 재접속용으로 클라이언트가 보관한다."""
+
+    type: ClassVar[str] = "welcome"
+    player_id: int
+    token: str
+
+
+@dataclass(frozen=True)
+class MatchStart:
+    """판 시작 (재접속 때도 현재 상태로 다시 보낸다)."""
+
+    type: ClassVar[str] = "match_start"
+    seed: int
+    level_id: int
+    tanks: tuple[TankState, ...]
+    turn_player: int
+
+
+@dataclass(frozen=True)
+class TankStateUpdate:
+    """움직이는 탱크의 위치 방송 (20 Hz). 메시지 type 이름은 tank_state."""
+
+    type: ClassVar[str] = "tank_state"
+    id: int
+    pos: Vec3
+    yaw: float
+    fuel: float
+    ack_seq: int                 # 호스트가 마지막으로 반영한 drive.seq
+
+
+@dataclass(frozen=True)
+class Turn:
+    """새 턴 시작."""
+
+    type: ClassVar[str] = "turn"
+    player: int                  # 차례인 탱크 id
+    turn_no: int
+    deadline: float              # 남은 초 (호스트 시각 기준)
+
+
+@dataclass(frozen=True)
+class ShotRejected:
+    """수식 오류나 비용 초과로 발사를 거부함."""
+
+    type: ClassVar[str] = "shot_rejected"
+    errors: tuple[FormulaError, ...]
+
+
+@dataclass(frozen=True)
+class ShotFired:
+    """발사 승인과 호스트가 계산한 결과. 클라이언트는 impact.t에서 재생을 멈춘다."""
+
+    type: ClassVar[str] = "shot_fired"
+    shooter: int
+    shot: ShotSpec
+    yaw: float
+    muzzle: Vec3
+    cost: int
+    impact: Impact
+    damages: tuple[Damage, ...]
+
+
+@dataclass(frozen=True)
+class MatchOver:
+    """판 종료. 무승부(동시 HP 0)면 winner는 None."""
+
+    type: ClassVar[str] = "match_over"
+    winner: int | None
+
+
+@dataclass(frozen=True)
+class Pong:
+    """ping 응답."""
+
+    type: ClassVar[str] = "pong"
+    client_time: float
+    host_time: float
+
+
+@dataclass(frozen=True)
+class ErrorMsg:
+    """일반 오류 (버전 불일치, 차례 아님 등). 메시지 type 이름은 error."""
+
+    type: ClassVar[str] = "error"
+    code: str
+    message: str                 # 한국어 안내 문구
+
+
+@dataclass(frozen=True)
+class Profile:
+    """welcome 직후 보내는 내 정보 (DB)."""
+
+    type: ClassVar[str] = "profile"
+    nickname: str
+    progress: tuple[LevelProgress, ...]
+
+
+@dataclass(frozen=True)
+class Stats:
+    """stats_request 응답: 최근 10판 요약, 자주 쓴 함수 상위 5개 (DB)."""
+
+    type: ClassVar[str] = "stats"
+    recent: tuple[MatchSummary, ...]
+    top_funcs: tuple[FuncCount, ...]
+
+
+# ---------------------------------------------------------------------------
+# 묶음 타입과 등록표
+# ---------------------------------------------------------------------------
+
+# rules.apply가 받는 입력
+Command = Union[Ready, Drive, Aim, Fire, FlightDone]
+
+# rules.apply가 돌려주는 출력
+Event = Union[MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired, MatchOver, ErrorMsg]
+
+ClientMessage = Union[Hello, Ready, Drive, Aim, Fire, FlightDone, Ping, StatsRequest]
+HostMessage = Union[
+    Welcome, MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired,
+    MatchOver, Pong, ErrorMsg, Profile, Stats,
+]
+Message = Union[ClientMessage, HostMessage]
+
+_CLIENT_CLASSES: tuple[type, ...] = typing.get_args(ClientMessage)
+_HOST_CLASSES: tuple[type, ...] = typing.get_args(HostMessage)
+
+# type 이름 → 클래스
+MESSAGE_TYPES: dict[str, type] = {cls.type: cls for cls in _CLIENT_CLASSES + _HOST_CLASSES}
+
+# 방향별 type 이름. 호스트는 CLIENT_TYPES 밖의 메시지를 받으면 거부한다.
+CLIENT_TYPES: frozenset[str] = frozenset(cls.type for cls in _CLIENT_CLASSES)
+HOST_TYPES: frozenset[str] = frozenset(cls.type for cls in _HOST_CLASSES)
+
+assert len(MESSAGE_TYPES) == len(_CLIENT_CLASSES) + len(_HOST_CLASSES), "type 이름 중복"
+
+
+# ---------------------------------------------------------------------------
+# 타입 힌트 기반 변환기
+# ---------------------------------------------------------------------------
+# 데이터클래스의 타입 힌트를 읽어 JSON 값과 오간다. 지원하는 힌트:
+# int, float, str, bool, None, X | None, Literal[...], tuple[X, ...], tuple[A, B, C],
+# list[X], 그리고 데이터클래스. 그 밖의 힌트는 계약 작성 실수이므로 TypeError.
+
+_HINT_CACHE: dict[type, dict[str, Any]] = {}
+
+
+def _hints(cls: type) -> dict[str, Any]:
+    """데이터클래스 필드의 실제 타입 힌트 (문자열 주석을 풀어서) 를 캐시해 돌려준다."""
+    if cls not in _HINT_CACHE:
+        _HINT_CACHE[cls] = typing.get_type_hints(cls)
+    return _HINT_CACHE[cls]
+
+
+def _to_json(value: Any, hint: Any) -> Any:
+    """파이썬 값을 JSON에 넣을 수 있는 값으로 바꾼다. 타입이 맞는지도 같이 확인한다."""
+    origin = typing.get_origin(hint)
+
+    # X | None, Union[...]: 맞는 쪽을 찾아 변환
+    if origin in (Union, types.UnionType):
+        for arg in typing.get_args(hint):
+            try:
+                return _to_json(value, arg)
+            except (ProtocolError, TypeError):
+                continue
+        raise ProtocolError("bad_value", f"{value!r}는 {hint}에 맞지 않습니다")
+    if hint is type(None):
+        if value is not None:
+            raise ProtocolError("bad_value", f"{value!r}는 None이어야 합니다")
+        return None
+    if origin is Literal:
+        if value not in typing.get_args(hint):
+            raise ProtocolError("bad_value", f"{value!r}는 {typing.get_args(hint)} 중 하나여야 합니다")
+        return value
+    if origin in (tuple, list):
+        if not isinstance(value, (tuple, list)):
+            raise ProtocolError("bad_value", f"{value!r}는 목록이어야 합니다")
+        return [_to_json(v, h) for v, h in zip(value, _item_hints(hint, len(value)))]
+    if is_dataclass(hint):
+        if not isinstance(value, hint):
+            raise ProtocolError("bad_value", f"{value!r}는 {hint.__name__}이어야 합니다")
+        return _dataclass_to_json(value)
+    return _check_scalar(value, hint)
+
+
+def _from_json(obj: Any, hint: Any, path: str) -> Any:
+    """JSON 값을 타입 힌트에 맞는 파이썬 값으로 되돌린다. 목록은 tuple로 만든다."""
+    origin = typing.get_origin(hint)
+
+    if origin in (Union, types.UnionType):
+        for arg in typing.get_args(hint):
+            try:
+                return _from_json(obj, arg, path)
+            except ProtocolError:
+                continue
+        raise ProtocolError("bad_value", f"{path}: {obj!r}는 {hint}에 맞지 않습니다")
+    if hint is type(None):
+        if obj is not None:
+            raise ProtocolError("bad_value", f"{path}: null이어야 합니다")
+        return None
+    if origin is Literal:
+        if obj not in typing.get_args(hint) or isinstance(obj, bool):
+            raise ProtocolError("bad_value", f"{path}: {obj!r}는 {typing.get_args(hint)} 중 하나여야 합니다")
+        return obj
+    if origin in (tuple, list):
+        if not isinstance(obj, list):
+            raise ProtocolError("bad_value", f"{path}: 목록이어야 합니다")
+        items = [
+            _from_json(v, h, f"{path}[{i}]")
+            for i, (v, h) in enumerate(zip(obj, _item_hints(hint, len(obj), path)))
+        ]
+        return items if origin is list else tuple(items)
+    if is_dataclass(hint):
+        if not isinstance(obj, dict):
+            raise ProtocolError("bad_value", f"{path}: 객체여야 합니다")
+        return _dataclass_from_json(hint, obj, path)
+    try:
+        return _check_scalar(obj, hint)
+    except ProtocolError as exc:
+        raise ProtocolError(exc.code, f"{path}: {exc.message}") from None
+
+
+def _item_hints(hint: Any, n: int, path: str = "") -> list[Any]:
+    """tuple[X, ...], tuple[A, B, C], list[X]의 원소별 힌트 목록을 만든다.
+
+    고정 길이 tuple은 길이가 다르면 ProtocolError.
+    """
+    args = typing.get_args(hint)
+    if typing.get_origin(hint) is list or (len(args) == 2 and args[1] is Ellipsis):
+        return [args[0]] * n
+    if len(args) != n:
+        raise ProtocolError("bad_value", f"{path}: 원소가 {len(args)}개여야 합니다 (받은 것 {n}개)")
+    return list(args)
+
+
+def _check_scalar(value: Any, hint: Any) -> Any:
+    """int, float, str, bool 값을 검사한다.
+
+    - bool은 int의 하위 클래스라서 int/float 자리에 True가 들어오지 않게 따로 막는다.
+    - float 자리에는 int도 받고 float로 바꾼다 (JSON에서 1.0이 1로 올 수 있음).
+    - nan, inf는 JSON 표준이 아니고 시뮬레이션을 망가뜨리므로 거부한다.
+    """
+    if hint is bool:
+        if isinstance(value, bool):
+            return value
+    elif hint is int:
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    elif hint is float:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            if not math.isfinite(value):
+                raise ProtocolError("bad_value", f"{value!r}: 유한한 수여야 합니다")
+            return float(value)
+    elif hint is str:
+        if isinstance(value, str):
+            return value
+    else:
+        raise TypeError(f"protocol이 지원하지 않는 타입 힌트: {hint!r}")
+    raise ProtocolError("bad_value", f"{value!r}는 {hint.__name__}이어야 합니다")
+
+
+def _dataclass_to_json(obj: Any) -> dict[str, Any]:
+    """데이터클래스 인스턴스를 dict로 바꾼다 (필드 순서 유지)."""
+    hints = _hints(type(obj))
+    return {f.name: _to_json(getattr(obj, f.name), hints[f.name]) for f in fields(obj)}
+
+
+def _dataclass_from_json(cls: type, obj: dict[str, Any], path: str) -> Any:
+    """dict를 데이터클래스로 되돌린다. 모르는 필드와 빠진 필수 필드를 거부한다."""
+    hints = _hints(cls)
+    known = {f.name for f in fields(cls)}
+    extra = set(obj) - known
+    if extra:
+        raise ProtocolError("unknown_field", f"{path}: 정의되지 않은 필드 {sorted(extra)}")
+    kwargs: dict[str, Any] = {}
+    for f in fields(cls):
+        if f.name in obj:
+            kwargs[f.name] = _from_json(obj[f.name], hints[f.name], f"{path}.{f.name}")
+        elif f.default is MISSING and f.default_factory is MISSING:
+            raise ProtocolError("missing_field", f"{path}: 필수 필드 '{f.name}'가 없습니다")
+    return cls(**kwargs)
+
+
+# ---------------------------------------------------------------------------
+# 공개 함수
+# ---------------------------------------------------------------------------
+
+
+def encode(msg: Message, seq: int = 0) -> bytes:
+    """메시지를 봉투에 넣어 한 줄 JSON bytes (끝에 \\n) 로 만든다.
+
+    seq는 보내는 쪽이 메시지마다 1씩 올리는 번호다 (중복 처리용).
+    16 KB를 넘거나 필드 값이 타입과 맞지 않으면 ProtocolError.
+    """
+    cls = type(msg)
+    if MESSAGE_TYPES.get(getattr(cls, "type", None)) is not cls:
+        raise ProtocolError("unknown_type", f"등록되지 않은 메시지 클래스: {cls.__name__}")
+    if not isinstance(seq, int) or isinstance(seq, bool) or seq < 0:
+        raise ProtocolError("envelope", f"seq는 0 이상의 정수여야 합니다: {seq!r}")
+    envelope = {"v": PROTOCOL_VERSION, "type": cls.type, "seq": seq, "data": _dataclass_to_json(msg)}
+    # ensure_ascii=False: 한글 이름을 그대로 UTF-8로 보낸다.
+    # allow_nan=False: 혹시 남은 nan이 있으면 여기서 ValueError가 난다.
+    text = json.dumps(envelope, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    raw = text.encode("utf-8")
+    if len(raw) > MAX_LINE_BYTES:
+        raise ProtocolError("too_long", f"메시지가 {len(raw)} bytes로 한도 {MAX_LINE_BYTES}를 넘습니다")
+    return raw + b"\n"
+
+
+def decode_envelope(line: bytes | str) -> tuple[int, Message]:
+    """한 줄을 읽어 (seq, 메시지)를 돌려준다. 형식이 틀리면 ProtocolError."""
+    if isinstance(line, str):
+        line = line.encode("utf-8")
+    # 줄 끝의 \n, \r\n은 떼고 검사한다.
+    line = line.rstrip(b"\r\n")
+    if len(line) > MAX_LINE_BYTES:
+        raise ProtocolError("too_long", f"한 줄이 {len(line)} bytes로 한도 {MAX_LINE_BYTES}를 넘습니다")
+    try:
+        # nan, Infinity 같은 비표준 상수는 받지 않는다.
+        env = json.loads(line.decode("utf-8"), parse_constant=_reject_constant)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ProtocolError("json", f"JSON이 아닙니다: {exc}") from None
+
+    if not isinstance(env, dict) or set(env) != {"v", "type", "seq", "data"}:
+        raise ProtocolError("envelope", "봉투는 v, type, seq, data 네 필드여야 합니다")
+    if env["v"] != PROTOCOL_VERSION or isinstance(env["v"], bool):
+        raise ProtocolError("version", f"프로토콜 버전이 다릅니다 (받은 것 {env['v']!r}, 기대 {PROTOCOL_VERSION})")
+    seq = env["seq"]
+    if not isinstance(seq, int) or isinstance(seq, bool) or seq < 0:
+        raise ProtocolError("envelope", f"seq는 0 이상의 정수여야 합니다: {seq!r}")
+    cls = MESSAGE_TYPES.get(env["type"]) if isinstance(env["type"], str) else None
+    if cls is None:
+        raise ProtocolError("unknown_type", f"알 수 없는 메시지 type: {env['type']!r}")
+    if not isinstance(env["data"], dict):
+        raise ProtocolError("envelope", "data는 객체여야 합니다")
+    return seq, _dataclass_from_json(cls, env["data"], cls.type)
+
+
+def decode(line: bytes | str) -> Message:
+    """한 줄을 읽어 메시지 데이터클래스로 되돌린다. 형식이 틀리면 ProtocolError."""
+    return decode_envelope(line)[1]
+
+
+def _reject_constant(name: str) -> Any:
+    """json.loads가 NaN, Infinity, -Infinity를 만나면 부른다. 전부 거부한다."""
+    raise ProtocolError("bad_value", f"JSON 비표준 상수 {name}는 쓸 수 없습니다")

@@ -1,0 +1,56 @@
+"""실행 진입점.
+
+    python main.py local                         # 같은 PC 2인 핫시트
+    python main.py host --port 7777 --db data/tank.db
+    python main.py join <ip> --port 7777 --name A
+
+local은 에이전트 C(통합)와 D, host/join은 에이전트 E가 채운다.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+# `python -X utf8 -I main.py`로 실행하면 -I 때문에 스크립트 폴더가 import 경로에 들어가지 않는다.
+# core, net, client, session을 import할 수 있도록 저장소 루트를 직접 넣는다.
+_ROOT = str(Path(__file__).resolve().parent)
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+DEFAULT_PORT = 7777
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """실행 인자 파서를 만든다. 테스트에서도 쓰도록 함수로 분리한다."""
+    parser = argparse.ArgumentParser(prog="main.py", description="수식 탱크 대전")
+    sub = parser.add_subparsers(dest="mode", required=True)
+
+    local = sub.add_parser("local", help="같은 PC에서 2인 대전")
+    local.add_argument("--seed", type=int, default=None, help="지형 시드 (없으면 무작위)")
+    local.add_argument("--level", type=int, default=1, help="레벨 번호 (1~5)")
+
+    host = sub.add_parser("host", help="화면 없는 호스트 서버")
+    host.add_argument("--port", type=int, default=DEFAULT_PORT)
+    host.add_argument("--db", default=None, help="SQLite 파일 경로 (예: data/tank.db)")
+    host.add_argument("--level", type=int, default=1)
+    host.add_argument("--seed", type=int, default=None)
+
+    join = sub.add_parser("join", help="호스트에 접속")
+    join.add_argument("ip", help="호스트 주소")
+    join.add_argument("--port", type=int, default=DEFAULT_PORT)
+    join.add_argument("--name", default="플레이어", help="닉네임 (2~16자)")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """인자를 읽어 모드별로 실행한다. 종료 코드를 돌려준다."""
+    args = build_parser().parse_args(argv)
+    # 아직 각 모드가 구현되지 않았다. 에이전트들이 여기에 실행 코드를 연결한다.
+    print(f"'{args.mode}' 모드는 아직 구현 안 됨")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
