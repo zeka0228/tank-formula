@@ -1,15 +1,527 @@
 """Ursina 앱 생성, session 연결, Event 분배 (06 렌더링과 UI). 담당: 에이전트 D.
 
-ursina는 client/ 안에서만 import한다. 테스트가 ursina 없이도 돌도록
-지금 골격에서는 import하지 않는다.
-stub: 에이전트 D가 구현한다.
+클라이언트는 session.state(GameState)와 Event를 그리기만 하고, 플레이어 입력은 전부
+Command로 바꿔 session.send()로 보낸다 (02 아키텍처 · 의존 규칙).
+
+- my_id가 None이면 핫시트(같은 PC 2인): 지금 차례인 탱크를 조작하고, 각자의 수식을 따로 기억한다.
+- my_id가 있으면 온라인: 그 탱크만 조작하고 카메라도 그 탱크를 따라간다.
+
+실행 예 (main.py local 연결은 통합 담당이 한다):
+
+    from session import LocalSession
+    from client.app import run_app
+    run_app(LocalSession(seed=7, level_id=1, names=["A", "B"]))
 """
 
 from __future__ import annotations
 
+import math
+import time as _time
+from typing import Sequence
+
+from core import formula, levels, trajectory
+from core.protocol import (
+    Drive, ErrorMsg, Fire, FlightDone, MatchOver, MatchStart, Ready, ShotFired, ShotRejected,
+    TankStateUpdate, Turn,
+)
+from core.rules import FUEL_PER_TURN, MAX_HP, GameState
+from core.terrain import Terrain
+from core.types import LevelSpec, ShotSpec, TankState, Vec3
 from session import Session
 
+from client import scene
 
-def run_app(session: Session) -> None:
-    """창을 열고 session과 연결해 게임 화면을 돈다."""
-    raise NotImplementedError("에이전트 D가 구현할 예정")
+DRIVE_HZ = 20.0            # drive 전송 주기 (06 · 입력 규칙)
+PREVIEW_INTERVAL = 0.1     # 탱크가 움직일 때 미리보기를 다시 계산하는 최소 간격 (초)
+
+
+# ---------------------------------------------------------------------------
+# 순수 계산 (ursina 없이 테스트)
+# ---------------------------------------------------------------------------
+
+
+class FlightPlayback:
+    """shot_fired 한 번의 재생 상태 (06 · 비행 연출).
+
+    샘플을 실제 시간에 맞춰 보간하며 진행하고, 호스트가 알려 준 impact.t에서 멈춘다.
+    """
+
+    def __init__(self, samples: Sequence[tuple[float, Vec3]], impact_t: float, impact_pos: Vec3):
+        self.impact_t = max(0.0, impact_t)
+        self.impact_pos = impact_pos
+        clipped = scene.clip_samples(list(samples), self.impact_t) if samples else []
+        # 마지막 점은 호스트의 착탄 위치로 맞춘다 (로컬 재계산과 아주 조금 달라도 결과는 호스트 기준)
+        if clipped:
+            clipped[-1] = (self.impact_t, impact_pos)
+        else:
+            clipped = [(0.0, impact_pos), (self.impact_t, impact_pos)]
+        self.samples = clipped
+        self.t = 0.0
+        self.done = False
+
+    def step(self, dt: float) -> Vec3:
+        """dt초 진행하고 포탄 위치를 돌려준다. impact_t에 닿으면 done이 True가 된다."""
+        self.t = min(self.impact_t, self.t + max(0.0, dt))
+        if self.t >= self.impact_t:
+            self.done = True
+            return self.impact_pos
+        return scene.sample_at(self.samples, self.t)
+
+
+def playback_samples(ev: ShotFired, level: LevelSpec | None, terrain: Terrain,
+                     tanks: Sequence[TankState]) -> list[tuple[float, Vec3]]:
+    """shot_fired와 같은 ShotSpec으로 로컬에서 simulate_shot을 돌려 재생 샘플을 만든다.
+
+    수식 모듈이 아직 없거나 로컬 계산이 실패하면 출발점에서 착탄점까지 직선으로 대신한다.
+    피해와 착탄 위치는 항상 Event(호스트) 값을 쓰므로 재생 모양만 달라진다.
+    """
+    try:
+        if level is None:
+            raise NotImplementedError
+        compiled = formula.compile_shot(ev.shot, level)
+        if isinstance(compiled, list):
+            raise ValueError("수식 오류")
+        result = trajectory.simulate_shot(compiled, ev.muzzle, ev.yaw, terrain, list(tanks), ev.shooter)
+        return list(result.samples)
+    except Exception:
+        return scene.straight_samples(ev.muzzle, ev.impact.pos, ev.impact.t)
+
+
+def drive_axes(held: dict) -> tuple[float, float]:
+    """눌린 키로 (throttle, steer)를 구한다. W 전진 +, A 왼쪽(반시계) +."""
+    throttle = float(held.get("w", 0)) - float(held.get("s", 0))
+    steer = float(held.get("a", 0)) - float(held.get("d", 0))
+    return throttle, steer
+
+
+def drive_chunks(elapsed: float, max_dt: float = 0.1, max_total: float = 0.5) -> list[float]:
+    """지난 drive 전송 뒤 흐른 시간을 규칙이 받는 dt(0.1초 이하) 조각들로 나눈다.
+
+    프레임이 길게 멈췄을 때(예: 창을 끌 때) 이동을 잃지 않으려고 나누되,
+    한 번에 max_total초까지만 보내서 갑자기 멀리 튀지 않게 한다.
+    """
+    total = min(max(0.0, elapsed), max_total)
+    if total <= 0:
+        return []
+    n = math.ceil(total / max_dt - 1e-9)
+    return [total / n] * n
+
+
+def impact_message(kind: str, hit_name: str | None) -> str:
+    """착탄 결과 한 줄 안내."""
+    return {
+        "tank": f"명중! {hit_name or ''}".strip(),
+        "terrain": "지형에 맞았습니다",
+        "out": "지도 밖으로 나갔습니다",
+        "timeout": "10초 동안 아무것도 맞히지 못했습니다",
+        "broken": "궤적이 끊겼습니다 (값이 너무 급하게 변함)",
+        "fizzle": "수식 값이 계산되지 않아 불발입니다",
+    }.get(kind, kind)
+
+
+# ---------------------------------------------------------------------------
+# Ursina 화면
+# ---------------------------------------------------------------------------
+
+from ursina import Entity, Text, Ursina, Vec3 as UVec3, application, camera, color, held_keys, time, window  # noqa: E402
+from ursina import Sky  # noqa: E402
+
+from client.camera import CameraRig  # noqa: E402
+from client.fonts import setup_korean_font  # noqa: E402
+from client.hud import Banner, FuelPanel, TopHud, level_line  # noqa: E402
+from client.input_panel import FormulaPanel, preview_mode  # noqa: E402
+from client.minimap import Minimap, distance_line  # noqa: E402
+
+
+def get_level_or_none(level_id: int) -> LevelSpec | None:
+    """levels.get_level을 부르되, 수식 모듈(에이전트 A)이 아직 없으면 None."""
+    try:
+        return levels.get_level(level_id)
+    except NotImplementedError:
+        return None
+
+
+class GameClient(Entity):
+    """session과 화면 요소를 잇는 컨트롤러. 매 프레임 update에서 상태를 읽어 그린다."""
+
+    def __init__(self, session: Session, my_id: int | None = None, show_fps: bool = False):
+        super().__init__()
+        self.session = session
+        self.my_id = my_id
+        self.seed: int | None = None
+        self.level: LevelSpec | None = None
+        self.level_id = 1
+        self.terrain: Terrain | None = None
+        self.terrain_view: Entity | None = None
+        self.tank_views: dict[int, scene.TankView] = {}
+        self.shown_hp: dict[int, int] = {}          # 화면에 보이는 HP (비행 중에는 착탄 전 값 유지)
+        self.formulas: dict[int, dict[str, str]] = {}  # 핫시트: 플레이어별 입력해 둔 식
+        self.ghosts: dict[int, list[Vec3]] = {}     # 플레이어별 지난 발 궤적
+        self.flight: FlightPlayback | None = None
+        self.flight_event: ShotFired | None = None
+        self.shell: scene.ShellView | None = None
+        self.preview_on = True
+        self.preview_points: list[Vec3] = []
+        self.compiled = None                        # 지금 입력된 식의 CompiledShot (포신 방향, 미리보기용)
+        self._preview_dirty = True
+        self._preview_clock = 0.0
+        self._last_pose: tuple | None = None
+        self._drive_accum = 0.0
+        self._drive_seq = 0
+        self._turn_end: float | None = None         # 이번 턴이 끝나는 시각 (time.monotonic 기준)
+        self._last_turn_player: int | None = None
+        self.message: str | None = None
+
+        # 화면 요소
+        self.cam = CameraRig()
+        self.hud = TopHud()
+        self.fuel = FuelPanel()
+        self.minimap = Minimap()
+        self.panel = FormulaPanel(check=formula.check_component)
+        self.panel.on_fire = self.fire
+        self.panel.on_preview_toggle = self.toggle_preview
+        self.panel.on_formula_changed = self._formula_changed
+        self.preview_line = scene.PathLine(scene.PREVIEW_COLOR)
+        self.ghost_line = scene.PathLine(scene.GHOST_COLOR, spacing=1.0, thickness=3)
+        self.banner = Banner(y=0.12)
+        self.fps_text = Text("", parent=camera.ui, position=(window.aspect_ratio / 2 - 0.3, -0.22), scale=0.6,
+                             enabled=show_fps)
+
+        session.on_event(self.on_event)
+        state = self._state()
+        if state is not None:
+            self._ensure_world(state)
+            self.cam.snap()
+
+    # session 읽기 -------------------------------------------------------------
+    def _state(self) -> GameState | None:
+        """session.state를 읽는다. 규칙 모듈이 아직 없으면 None과 안내 문구."""
+        try:
+            return self.session.state
+        except NotImplementedError:
+            self.message = "게임 규칙 모듈이 아직 준비되지 않았습니다"
+            return None
+
+    def control_id(self, state: GameState) -> int:
+        """지금 이 화면이 조작하는 탱크 id. 핫시트면 차례인 탱크."""
+        return self.my_id if self.my_id is not None else state.turn_player
+
+    def is_my_turn(self, state: GameState) -> bool:
+        """이 화면이 지금 조작할 수 있는 차례이면 True."""
+        return state.phase == "aim" and self.control_id(state) == state.turn_player
+
+    # 판 준비 ------------------------------------------------------------------
+    def _ensure_world(self, state: GameState) -> None:
+        """seed가 바뀌었으면 지형, 탱크, 미니맵을 새로 만든다. 판 시작 때 한 번만 무겁다."""
+        if self.seed == state.seed and self.terrain is not None:
+            return
+        self.seed = state.seed
+        self.level_id = state.level_id
+        self.level = get_level_or_none(state.level_id)
+        self.terrain = Terrain.for_level(state.seed, state.level_id)
+        grid = self.terrain.grid()
+        if self.terrain_view is not None:
+            from ursina import destroy
+            destroy(self.terrain_view)
+        self.terrain_view = scene.TerrainView(grid, self.terrain.size)
+        self.minimap.set_terrain(grid, self.terrain.size)
+        for view in self.tank_views.values():
+            from ursina import destroy
+            destroy(view)
+        self.tank_views = {
+            t.id: scene.TankView(t.id, t.name, k) for k, t in enumerate(state.tanks)
+        }
+        self.shown_hp = {t.id: t.hp for t in state.tanks}
+        self.panel.set_level(self.level, state.level_id)
+        self._preview_dirty = True
+
+    # Event 처리 ----------------------------------------------------------------
+    def on_event(self, ev) -> None:
+        """session이 넘겨주는 Event를 종류별로 처리한다."""
+        state = self._state()
+        if isinstance(ev, MatchStart):
+            if state is not None:
+                self._ensure_world(state)
+            self.shown_hp = {t.id: t.hp for t in ev.tanks}
+            self.message = None
+        elif isinstance(ev, Turn):
+            self._turn_end = _time.monotonic() + ev.deadline
+            self._switch_turn(ev.player)
+        elif isinstance(ev, ShotRejected):
+            first = ev.errors[0] if ev.errors else None
+            self.panel.flash(f"발사 거부: {first.message}" if first else "발사가 거부되었습니다")
+        elif isinstance(ev, ErrorMsg):
+            self.panel.flash(ev.message)
+        elif isinstance(ev, ShotFired):
+            self._start_flight(ev, state)
+        elif isinstance(ev, MatchOver):
+            self._finish_match(ev, state)
+        elif isinstance(ev, TankStateUpdate):
+            self._preview_dirty = True
+
+    def _switch_turn(self, player: int) -> None:
+        """차례가 바뀌면 핫시트에서는 각자의 식으로 입력칸을 바꾼다."""
+        if self.my_id is None and self._last_turn_player is not None and self._last_turn_player != player:
+            self.formulas[self._last_turn_player] = self.panel.texts()
+            self.panel.set_texts(self.formulas.get(player, {}))
+        self._last_turn_player = player
+        self._preview_dirty = True
+
+    def _start_flight(self, ev: ShotFired, state: GameState | None) -> None:
+        """포탄 재생을 시작한다. 피해는 착탄 순간까지 화면에 반영하지 않는다."""
+        tanks = state.tanks if state is not None else ()
+        samples = playback_samples(ev, self.level, self.terrain, tanks)
+        self.flight = FlightPlayback(samples, ev.impact.t, ev.impact.pos)
+        self.flight_event = ev
+        if self.shell is not None:
+            self.shell.remove()
+        self.shell = scene.ShellView(position=scene.to_u(ev.muzzle))
+        self.preview_line.clear()
+        self.panel.blur()
+
+    def _impact(self) -> None:
+        """착탄: 폭발, HP 반영, 유령 궤적 저장, flight_done 전송."""
+        ev = self.flight_event
+        assert ev is not None and self.flight is not None
+        exploding = ev.impact.kind in ("tank", "terrain", "timeout", "broken")
+        if exploding:
+            scene.Explosion(ev.impact.pos, big=ev.impact.kind == "tank")
+        for d in ev.damages:
+            self.shown_hp[d.id] = d.hp
+        self.ghosts[ev.shooter] = scene.make_points(self.flight.samples)
+        hit_name = None
+        state = self._state()
+        if state is not None and ev.impact.tank_id is not None:
+            hit_name = state.tanks[ev.impact.tank_id].name
+        self.panel.flash(impact_message(ev.impact.kind, hit_name))
+        self.cam.hold(ev.impact.pos)
+        if self.shell is not None:
+            self.shell.remove()
+            self.shell = None
+        self.flight = None
+        self.flight_event = None
+        # 비행 연출 끝 알림. 핫시트는 LocalSession이 모든 플레이어 몫으로 처리한다.
+        pid = self.my_id if self.my_id is not None else ev.shooter
+        turn_no = state.turn_no if state is not None else 0
+        self.session.send(FlightDone(pid, turn_no))
+
+    def _finish_match(self, ev: MatchOver, state: GameState | None) -> None:
+        """판 종료 안내."""
+        if ev.winner is None:
+            self.message = "무승부"
+        elif state is not None:
+            self.message = f"{state.tanks[ev.winner].name} 승리!"
+        else:
+            self.message = "판이 끝났습니다"
+
+    # 조작 ----------------------------------------------------------------------
+    def fire(self) -> None:
+        """입력한 식으로 발사 Command를 보낸다."""
+        state = self._state()
+        if state is None or not self.is_my_turn(state) or self.flight is not None:
+            return
+        texts = self.panel.texts()
+        shot = ShotSpec(texts["x"] or "0", texts["y"] or "0", texts["z"] or "0")
+        self.session.send(Fire(self.control_id(state), shot, state.turn_no))
+
+    def toggle_preview(self) -> None:
+        """P: 미리보기 켜고 끄기."""
+        self.preview_on = not self.preview_on
+        self._preview_dirty = True
+
+    def _formula_changed(self) -> None:
+        """수식 패널이 새로 검사했다: 포신 방향과 미리보기를 다시 계산한다."""
+        self._preview_dirty = True
+
+    def input(self, key: str) -> None:
+        """단축키. 입력칸에 포커스가 있으면 글자 키는 조작으로 쓰지 않는다."""
+        typing = self.panel.any_active()
+        state = self._state()
+        if key == "space" and not typing and state is not None and state.phase == "lobby":
+            ids = [t.id for t in state.tanks] if self.my_id is None else [self.my_id]
+            for pid in ids:
+                self.session.send(Ready(pid))
+        elif key == "p" and not typing:
+            self.toggle_preview()
+        elif key == "enter" and not typing:
+            self.panel._submit()
+        elif key == "tab" and not typing:
+            self.panel.focus("x")
+        elif key == "escape":
+            self.panel.blur()
+
+    def _drive(self, state: GameState) -> None:
+        """WASD를 20 Hz drive Command로 보낸다. 입력칸 포커스 중에는 무시한다."""
+        self._drive_accum += time.dt
+        if self._drive_accum < 1.0 / DRIVE_HZ:
+            return
+        elapsed = self._drive_accum
+        self._drive_accum = 0.0
+        if self.panel.any_active() or not self.is_my_turn(state) or self.flight is not None:
+            return
+        throttle, steer = drive_axes({k: held_keys[k] for k in "wasd"})
+        if throttle == 0 and steer == 0:
+            return
+        for dt in drive_chunks(elapsed):
+            self._drive_seq += 1
+            self.session.send(Drive(self.control_id(state), throttle, steer, dt, self._drive_seq))
+        self._preview_dirty = True
+
+    # 미리보기 ------------------------------------------------------------------
+    def _recompute_preview(self, state: GameState, tank: TankState) -> None:
+        """지금 식을 컴파일해 포신 방향과 미리보기 궤적을 다시 구한다."""
+        self.compiled = None
+        self.preview_points = []
+        if self.level is None:
+            return
+        texts = self.panel.texts()
+        try:
+            compiled = formula.compile_shot(ShotSpec(texts["x"] or "0", texts["y"] or "0", texts["z"] or "0"),
+                                            self.level)
+        except NotImplementedError:
+            return
+        if isinstance(compiled, list):
+            return
+        self.compiled = compiled
+        if not self.preview_on or preview_mode(self.level_id)[0] == "none":
+            return
+        result = trajectory.simulate_shot(compiled, trajectory.muzzle_position(tank), tank.yaw,
+                                          self.terrain, list(state.tanks), tank.id)
+        self.preview_points = scene.make_points(result.samples)
+
+    def _draw_preview(self, tank: TankState) -> None:
+        """미리보기 점선과 유령 궤적을 레벨 규칙에 맞게 그린다."""
+        mode, ratio = preview_mode(self.level_id)
+        show = self.preview_on and self.preview_points and self.flight is None
+        if show and mode in ("full", "partial"):
+            self.preview_line.set_points(self.preview_points, bright_ratio=ratio)
+        else:
+            self.preview_line.clear()
+        self.minimap.set_preview(self.preview_points if show and mode != "none" else None)
+        ghost = self.ghosts.get(tank.id)
+        if ghost and self.flight is None:
+            self.ghost_line.set_points(ghost, mark_end=True)
+        else:
+            self.ghost_line.clear()
+
+    # 매 프레임 -------------------------------------------------------------------
+    def update(self) -> None:
+        """session 시간 처리 → 상태 읽기 → 조작 → 그리기."""
+        now = _time.monotonic()
+        try:
+            self.session.tick(now)
+        except NotImplementedError:
+            pass
+        state = self._state()
+        if self.show_fps_enabled():
+            self.fps_text.text = f"{1 / time.dt_unscaled:.0f} FPS" if time.dt_unscaled > 0 else ""
+        if state is None:
+            self.banner.show(self.message or "상대를 기다리는 중…")
+            return
+        self._ensure_world(state)
+        if self._last_turn_player is None:
+            self._last_turn_player = state.turn_player
+
+        # 탱크 위치
+        for t in state.tanks:
+            view = self.tank_views.get(t.id)
+            if view is not None:
+                view.set_pose(t.pos, t.yaw)
+                view.enabled = t.hp > 0 or self.shown_hp.get(t.id, 0) > 0
+        if self.flight is None:
+            # 비행이 아닐 때는 상태의 HP를 그대로 보여 준다
+            self.shown_hp = {t.id: t.hp for t in state.tanks}
+
+        me = state.tank(self.control_id(state))
+        if state.phase == "aim":
+            self._drive(state)
+
+        # 미리보기와 포신 방향 (식이 바뀌었거나 탱크가 움직였을 때만, 최대 10 Hz)
+        self._preview_clock += time.dt
+        pose = (me.pos, me.yaw, state.turn_player)
+        if pose != self._last_pose:
+            self._preview_dirty = True
+            self._last_pose = pose
+        if self._preview_dirty and self._preview_clock >= PREVIEW_INTERVAL and not self.panel.debouncer.waiting:
+            self._preview_dirty = False
+            self._preview_clock = 0.0
+            self._recompute_preview(state, me)
+        self._draw_preview(me)
+        self._aim_barrels(state, me)
+
+        # 비행 재생
+        if self.flight is not None:
+            pos = self.flight.step(time.dt)
+            if self.shell is not None:
+                self.shell.move_to(pos)
+            self.cam.chase(pos)
+            if self.flight.done:
+                self._impact()
+        elif self.cam.mode != "hold":
+            self.cam.mode = "follow"
+        self.cam.follow(me.pos, me.yaw)
+
+        # 좌표축과 이름표
+        for t in state.tanks:
+            view = self.tank_views[t.id]
+            view.show_axes(t.id == me.id and state.phase == "aim")
+            if t.id != me.id:
+                dist = math.hypot(t.pos[0] - me.pos[0], t.pos[2] - me.pos[2])
+                view.set_label(f"{t.name} · {round(dist)} m", self.shown_hp.get(t.id, t.hp) / MAX_HP)
+            else:
+                view.set_label(None)
+
+        # HUD
+        remaining = None
+        if state.phase == "aim" and self._turn_end is not None:
+            remaining = max(0.0, self._turn_end - now)
+        turn_name = state.tank(state.turn_player).name
+        self.hud.set_values([(t.id, t.name, self.shown_hp.get(t.id, t.hp)) for t in state.tanks], MAX_HP,
+                            state.turn_no, turn_name, remaining,
+                            level_line(state.level_id, self.level.name if self.level else None,
+                                       self.level.cost_cap if self.level else None),
+                            self.my_id)
+        self.fuel.set_values(me.fuel, FUEL_PER_TURN, me.pos, me.yaw)
+        self.panel.set_enabled_input(self.is_my_turn(state) and self.flight is None)
+
+        # 미니맵
+        self.minimap.set_tanks([(t.id, k, t.pos, t.yaw) for k, t in enumerate(state.tanks)])
+        self.minimap.set_view(me.pos, self.cam.view_yaw_world)
+        others = [t for t in state.tanks if t.id != me.id and t.hp > 0]
+        self.minimap.set_footer(distance_line(me.pos, others[0].pos, others[0].name) if others else "")
+
+        # 가운데 안내
+        if state.phase == "lobby":
+            self.banner.show("Space를 누르면 시작합니다")
+        elif state.phase == "over":
+            self.banner.show(self.message or "판이 끝났습니다")
+        else:
+            self.banner.show(None)
+
+    def _aim_barrels(self, state: GameState, me: TankState) -> None:
+        """차례인 탱크의 포신을 지금 식의 t = 0 접선 방향으로 돌린다 (06 · 화면 구성)."""
+        view = self.tank_views.get(me.id)
+        if view is None:
+            return
+        if self.compiled is not None:
+            d = scene.tangent_at_zero(self.compiled.fx, self.compiled.fy, self.compiled.fz)
+            if d is not None:
+                turret, pitch = scene.aim_angles(d)
+                view.set_aim(turret, pitch)
+                return
+        view.set_aim(0.0, scene.DEFAULT_BARREL_PITCH)
+
+    def show_fps_enabled(self) -> bool:
+        """FPS 표시가 켜져 있으면 True."""
+        return self.fps_text.enabled
+
+
+def run_app(session: Session, my_id: int | None = None, size: tuple[int, int] = (1600, 900),
+            show_fps: bool = False) -> None:
+    """창을 열고 session과 연결해 게임 화면을 돈다. 창을 닫으면 돌아온다."""
+    app = Ursina(title="수식 탱크 대전", size=size, borderless=False, development_mode=False)
+    setup_korean_font()
+    window.color = color.rgb32(150, 185, 220)
+    Sky(color=color.rgb32(150, 190, 230))
+    GameClient(session, my_id, show_fps=show_fps)
+    app.run()
