@@ -1,0 +1,429 @@
+"""클라이언트의 계산 부분 테스트 (06 렌더링과 UI). 담당: 에이전트 D.
+
+창을 띄우지 않고 검증할 수 있는 것만 다룬다: 좌표 변환, 지형 메시, 점선, 재생 보간,
+카메라 위치, HUD 문구, 미니맵 좌표, 디바운스와 비용 표시 규칙, 비행 재생.
+화면에 실제로 어떻게 보이는지는 수동 확인(스크린숏)으로 본다.
+"""
+
+import math
+import random
+
+import pytest
+
+from core import trajectory
+from core.protocol import ShotFired
+from core.terrain import Terrain
+from core.types import FormulaError, Impact, LevelSpec, ShotSpec
+
+from client import app, camera, fonts, hud, input_panel, minimap, scene
+
+
+def close(a, b, tol=1e-9):
+    """두 벡터(튜플)가 tol 안에서 같은지."""
+    return all(abs(x - y) <= tol for x, y in zip(a, b))
+
+
+# ---------------------------------------------------------------------------
+# fonts
+# ---------------------------------------------------------------------------
+
+
+def test_nanum_font_is_bundled_with_license():
+    """나눔고딕과 OFL 라이선스 파일이 assets/fonts에 같이 있다."""
+    assert (fonts.FONT_DIR / fonts.NANUM_FILE).is_file()
+    assert "SIL OPEN FONT LICENSE" in (fonts.FONT_DIR / "OFL.txt").read_text(encoding="utf-8")
+
+
+def test_find_korean_font_prefers_nanum(tmp_path):
+    """나눔고딕이 있으면 대체 폰트보다 먼저 고른다."""
+    (tmp_path / fonts.NANUM_FILE).write_bytes(b"x")
+    fallback = tmp_path / "malgun.ttf"
+    fallback.write_bytes(b"x")
+    assert fonts.find_korean_font(tmp_path, fallback) == tmp_path / fonts.NANUM_FILE
+
+
+def test_find_korean_font_fallback_and_none(tmp_path):
+    """나눔고딕이 없으면 대체 폰트, 둘 다 없으면 None."""
+    fallback = tmp_path / "malgun.ttf"
+    assert fonts.find_korean_font(tmp_path, fallback) is None
+    fallback.write_bytes(b"x")
+    assert fonts.find_korean_font(tmp_path, fallback) == fallback
+
+
+# ---------------------------------------------------------------------------
+# scene: 좌표
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("yaw", [0, 30, 90, 135, 180, 270, 333.3, -45])
+def test_basis_matches_trajectory(yaw):
+    """정면, 오른쪽 벡터가 포탄 계산(core.trajectory.basis)과 같다."""
+    f, r = trajectory.basis(yaw)
+    assert close(scene.forward_vec(yaw), f)
+    assert close(scene.right_vec(yaw), r)
+
+
+@pytest.mark.parametrize("yaw", [0, 45, 90, 200, 300])
+def test_rotation_y_points_model_forward(yaw):
+    """Ursina rotation_y = θ일 때 모형의 정면 (sin θ, 0, cos θ)이 게임 정면과 같다."""
+    th = math.radians(scene.yaw_to_rotation_y(yaw))
+    assert close((math.sin(th), 0.0, math.cos(th)), scene.forward_vec(yaw), 1e-9)
+
+
+def test_formula_to_world_axes():
+    """수식 x는 정면, y는 위, z는 오른쪽으로 옮겨진다 (yaw 90 = 북쪽(+z)을 봄)."""
+    m = (1.0, 2.0, 3.0)
+    assert close(scene.formula_to_world(m, 90, (5, 0, 0)), (1.0, 2.0, 8.0), 1e-9)
+    assert close(scene.formula_to_world(m, 90, (0, 4, 0)), (1.0, 6.0, 3.0), 1e-9)
+    # 북쪽을 볼 때 오른쪽은 동쪽(+x)
+    assert close(scene.formula_to_world(m, 90, (0, 0, 2)), (3.0, 2.0, 3.0), 1e-9)
+
+
+def test_tangent_and_aim_angles():
+    """t = 0 접선: x = 10t, y = 10t는 정면 위 45도, z가 있으면 포탑이 오른쪽으로 돈다."""
+    d = scene.tangent_at_zero(lambda t: 10 * t, lambda t: 10 * t, lambda t: 0.0)
+    turret, pitch = scene.aim_angles(d)
+    assert turret == pytest.approx(0.0, abs=1e-6)
+    assert pitch == pytest.approx(45.0, abs=1e-3)
+    d = scene.tangent_at_zero(lambda t: 10 * t, lambda t: 0.0, lambda t: 10 * t)
+    turret, pitch = scene.aim_angles(d)
+    assert turret == pytest.approx(45.0, abs=1e-3)
+    assert pitch == pytest.approx(0.0, abs=1e-6)
+
+
+def test_tangent_zero_speed_and_failure():
+    """출발 속도가 0이어도 조금 뒤 변위로 방향을 잡고, 계산이 안 되면 None."""
+    d = scene.tangent_at_zero(lambda t: t * t, lambda t: 0.0, lambda t: 0.0)
+    assert d is not None and d[0] == pytest.approx(1.0)
+    assert scene.tangent_at_zero(lambda t: 0.0, lambda t: 0.0, lambda t: 0.0) is None
+    assert scene.tangent_at_zero(lambda t: 1 / 0, lambda t: 0.0, lambda t: 0.0) is None
+    assert scene.tangent_at_zero(lambda t: float("nan"), lambda t: 0.0, lambda t: 0.0) is None
+
+
+# ---------------------------------------------------------------------------
+# scene: 지형 메시
+# ---------------------------------------------------------------------------
+
+
+def test_terrain_mesh_counts():
+    """121 × 121 격자면 정점 14641개, 삼각형 28800개, 정점 색 14641개."""
+    t = Terrain.for_level(7, 3)
+    v, tri, col = scene.terrain_mesh_data(t.grid(), t.size)
+    assert len(v) == 121 * 121
+    assert len(tri) == 120 * 120 * 2
+    assert len(col) == len(v)
+    assert all(0.0 <= c <= 1.0 for rgba in col for c in rgba)
+
+
+def _mesh_height(vertices, triangles, x, z):
+    """메시 삼각형 중 (x, z)를 품는 것을 찾아 무게중심 보간으로 높이를 구한다."""
+    for a, b, c in triangles:
+        (x1, y1, z1), (x2, y2, z2), (x3, y3, z3) = vertices[a], vertices[b], vertices[c]
+        det = (z2 - z3) * (x1 - x3) + (x3 - x2) * (z1 - z3)
+        l1 = ((z2 - z3) * (x - x3) + (x3 - x2) * (z - z3)) / det
+        l2 = ((z3 - z1) * (x - x3) + (x1 - x3) * (z - z3)) / det
+        l3 = 1 - l1 - l2
+        if min(l1, l2, l3) >= -1e-9:
+            return l1 * y1 + l2 * y2 + l3 * y3
+    raise AssertionError("삼각형을 찾지 못함")
+
+
+def test_terrain_mesh_matches_height_function():
+    """보이는 땅(메시)과 판정하는 땅(Terrain.height)이 같다: 대각선 분할이 일치해야 한다."""
+    terrain = Terrain(11, size=6.0, resolution=7)
+    v, tri, _ = scene.terrain_mesh_data(terrain.grid(), terrain.size)
+    rng = random.Random(3)
+    for _ in range(200):
+        x, z = rng.uniform(-3, 3), rng.uniform(-3, 3)
+        assert _mesh_height(v, tri, x, z) == pytest.approx(terrain.height(x, z), abs=1e-6)
+
+
+def test_terrain_mesh_vertex_positions():
+    """격자 점 (i, j)의 월드 좌표는 x = -60 + i, z = -60 + j (간격 1 m)."""
+    t = Terrain.for_level(1, 1)
+    v, _, _ = scene.terrain_mesh_data(t.grid(), t.size)
+    assert v[0][0] == pytest.approx(-60) and v[0][2] == pytest.approx(-60)
+    i, j = 5, 9
+    assert v[i * 121 + j][0] == pytest.approx(-55) and v[i * 121 + j][2] == pytest.approx(-51)
+    assert v[i * 121 + j][1] == pytest.approx(t.grid()[i][j])
+
+
+def test_terrain_mesh_rejects_tiny_grid():
+    """점이 하나뿐인 격자는 메시를 만들 수 없다."""
+    with pytest.raises(ValueError):
+        scene.terrain_mesh_data([[0.0]], 1.0)
+
+
+# ---------------------------------------------------------------------------
+# scene: 점선, 재생 보간
+# ---------------------------------------------------------------------------
+
+
+def test_dash_segments_pairs():
+    """점선: 선분 2개 그리고 1개 건너뜀. 정점은 항상 짝수 개."""
+    pts = [(float(k), 0.0, 0.0) for k in range(7)]
+    segs = scene.dash_segments(pts, dash=2, gap=1)
+    assert len(segs) % 2 == 0
+    assert segs == [pts[0], pts[1], pts[1], pts[2], pts[3], pts[4], pts[4], pts[5]]
+    assert scene.dash_segments(pts[:1]) == []
+
+
+def test_resample_path_even_spacing():
+    """다시 나눈 점들의 간격이 일정하고 양 끝은 그대로다."""
+    pts = [(0.0, 0.0, 0.0), (3.0, 0.0, 0.0), (3.0, 4.0, 0.0)]
+    out = scene.resample_path(pts, 0.5)
+    assert out[0] == pts[0] and out[-1] == pts[-1]
+    gaps = [math.dist(a, b) for a, b in zip(out, out[1:])]
+    assert all(g == pytest.approx(0.5, abs=1e-9) for g in gaps[:-1])
+    assert len(out) == 15
+
+
+def test_sample_at_interpolates_and_clamps():
+    """샘플 사이는 선형 보간, 범위 밖은 양 끝 값."""
+    s = [(0.0, (0.0, 0.0, 0.0)), (1.0, (10.0, 0.0, 0.0)), (3.0, (10.0, 20.0, 0.0))]
+    assert scene.sample_at(s, 0.5) == pytest.approx((5.0, 0.0, 0.0))
+    assert scene.sample_at(s, 2.0) == pytest.approx((10.0, 10.0, 0.0))
+    assert scene.sample_at(s, -1) == s[0][1]
+    assert scene.sample_at(s, 9) == s[-1][1]
+    with pytest.raises(ValueError):
+        scene.sample_at([], 0.0)
+
+
+def test_clip_and_straight_samples():
+    """착탄 시각에서 자르면 마지막 점이 그 시각의 위치이고, 대체 직선은 양 끝을 잇는다."""
+    s = scene.straight_samples((0, 0, 0), (10, 0, 0), 2.0, count=4)
+    assert s[0] == (0.0, (0, 0, 0)) and s[-1][0] == pytest.approx(2.0)
+    clipped = scene.clip_samples(s, 1.0)
+    assert clipped[-1][0] == 1.0 and clipped[-1][1] == pytest.approx((5.0, 0.0, 0.0))
+    assert all(t <= 1.0 for t, _ in clipped)
+
+
+# ---------------------------------------------------------------------------
+# camera
+# ---------------------------------------------------------------------------
+
+
+def test_follow_pose_behind_left_above():
+    """기본 시점: 탱크 뒤 12 m(수평), 위 5 m 근처, 왼쪽으로 비켜 서고, 탱크 앞을 본다."""
+    tank = (0.0, 0.0, 0.0)
+    pos, look = camera.follow_pose(tank, 0.0, camera.Orbit())   # 정면 = +x
+    assert pos[0] == pytest.approx(-camera.BACK_DISTANCE, abs=1e-6)
+    assert pos[1] == pytest.approx(camera.HEIGHT + 1.0, abs=1e-6)
+    # yaw 0일 때 오른쪽은 -z이므로 왼쪽은 +z
+    assert pos[2] == pytest.approx(camera.SHOULDER)
+    assert look[0] > 0
+
+
+def test_orbit_rotate_zoom_reset():
+    """마우스 회전은 각도 범위 안으로 자르고, 휠 배율도 범위 안, 리셋하면 기본값."""
+    o = camera.Orbit()
+    o.rotate(0.0, -10.0)
+    assert o.pitch == camera.PITCH_MAX
+    for _ in range(50):
+        o.zoom_by(1)
+    assert o.zoom == camera.ZOOM_MIN
+    o.rotate(0.1, 0.0)
+    assert o.view_yaw != 0
+    o.reset()
+    assert (o.view_yaw, o.zoom) == (0.0, 1.0)
+    assert o.pitch == pytest.approx(math.degrees(math.atan2(camera.HEIGHT, camera.BACK_DISTANCE)))
+
+
+def test_view_yaw_rotates_camera_around_tank():
+    """view_yaw 180이면 카메라가 탱크 앞쪽으로 돌아간다."""
+    o = camera.Orbit(view_yaw=180.0)
+    pos, _ = camera.follow_pose((0.0, 0.0, 0.0), 0.0, o)
+    assert pos[0] > 0
+
+
+@pytest.mark.parametrize("target", [(10, 0, 0), (0, 0, 10), (-5, -5, 0), (3, 4, -12)])
+def test_look_rotation_faces_target(target):
+    """look_rotation 결과로 만든 정면 벡터가 목표 방향과 같다 (Ursina 회전 규칙)."""
+    rx, ry = camera.look_rotation((0, 0, 0), target)
+    p, y = math.radians(rx), math.radians(ry)
+    fwd = (math.sin(y) * math.cos(p), -math.sin(p), math.cos(y) * math.cos(p))
+    n = math.sqrt(sum(c * c for c in target))
+    assert close(fwd, tuple(c / n for c in target), 1e-9)
+
+
+def test_chase_pose_and_smooth():
+    """포탄 추적: 진행 방향 뒤쪽 위에서 포탄을 본다. 보간 계수는 0~1."""
+    pos, look = camera.chase_pose((10.0, 5.0, 0.0), (9.0, 5.0, 0.0))
+    assert pos[0] < 10 and pos[1] > 5 and look == (10.0, 5.0, 0.0)
+    pos, _ = camera.chase_pose((0.0, 5.0, 0.0), (0.0, 4.0, 0.0))   # 수직 이동
+    assert pos[1] > 5
+    assert 0 < camera.smooth_factor(1 / 60) < 1
+    assert camera.smooth_factor(0) == 0
+
+
+# ---------------------------------------------------------------------------
+# hud
+# ---------------------------------------------------------------------------
+
+
+def test_hud_texts():
+    """상단 HUD와 연료 패널 문구가 목업 형식을 따른다."""
+    assert hud.turn_line(7, "A") == "턴 7 · A의 차례"
+    assert hud.seconds_text(41.2) == "42초"
+    assert hud.seconds_text(-3) == "0초"
+    assert hud.seconds_text(None) == ""
+    assert hud.level_line(3, "삼각함수", 22) == "레벨 3 · 삼각함수 · 비용 한도 22"
+    assert hud.level_line(2, None, None) == "레벨 2"
+    assert hud.fuel_line(9.5, 15, (-18.2, 4.4, 21.6), 392) == "9.5 / 15 m · 위치 (-18, 4, 22)\n방향 32°"
+    assert hud.hp_ratio(62, 100) == 0.62
+    assert hud.hp_ratio(-5, 100) == 0.0
+    assert hud.timer_color_key(8) == "red" and hud.timer_color_key(30) == "orange"
+
+
+# ---------------------------------------------------------------------------
+# minimap
+# ---------------------------------------------------------------------------
+
+
+def test_minimap_coordinates_north_up():
+    """미니맵은 북쪽(+z) 고정: 동쪽 끝은 오른쪽, 북쪽 끝은 위쪽."""
+    assert minimap.world_to_map(60, 0, 120) == (0.5, 0.0)
+    assert minimap.world_to_map(0, 60, 120) == (0.0, 0.5)
+    assert minimap.heading_rotation(90) == 0      # 북쪽을 보면 회전 없음
+    assert minimap.heading_rotation(0) == 90      # 동쪽은 시계 방향 90도
+
+
+def test_minimap_distance_line():
+    """상대까지 수평 거리와 높이차 문구."""
+    assert minimap.distance_line((0, 0, 0), (30, 6, 40), "B") == "적 B까지 50 m · 높이차 +6 m"
+    assert minimap.distance_line((0, 5, 0), (3, 2, 4), "A") == "적 A까지 5 m · 높이차 -3 m"
+
+
+def test_minimap_wedge_and_contour():
+    """시야 부채꼴은 중심 + 호, 등고선 이미지는 240 × 240 RGBA."""
+    pts = minimap.wedge_points((0, 0, 0), 90, 120, steps=4)
+    assert len(pts) == 6 and pts[0] == (0.0, 0.0)
+    mid = pts[3]
+    assert mid[0] == pytest.approx(0, abs=1e-9) and mid[1] > 0   # 북쪽을 보면 부채꼴 가운데가 위
+    t = Terrain.for_level(5, 2)
+    data = minimap.contour_rgba(t.grid())
+    assert len(data) == minimap.MAP_PX * minimap.MAP_PX * 4
+    flat = minimap.contour_rgba([[0.0] * 3 for _ in range(3)], px=4)
+    assert len(set(flat[k:k + 4] for k in range(0, len(flat), 4))) == 1   # 평지는 한 색
+
+
+# ---------------------------------------------------------------------------
+# input_panel
+# ---------------------------------------------------------------------------
+
+LEVEL = LevelSpec(3, "삼각함수", frozenset({"sin", "cos"}), True, False, False, None, 22)
+
+
+def test_debouncer_waits_and_restarts():
+    """0.2초 안에 다시 입력하면 기다림이 다시 시작되고, 지나면 한 번만 처리된다."""
+    d = input_panel.Debouncer(0.2)
+    d.touch("x", 0.0)
+    assert d.due(0.1) == []
+    d.touch("x", 0.15)
+    assert d.due(0.3) == []
+    assert d.waiting
+    assert d.due(0.36) == ["x"]
+    assert d.due(1.0) == []
+    assert not d.waiting
+
+
+def test_safe_check_handles_missing_module():
+    """수식 모듈이 없거나 레벨을 모르면 None, 있으면 결과를 감싼다."""
+    def missing(src, comp, level):
+        raise NotImplementedError
+
+    def ok(src, comp, level):
+        return 4, "4*t", []
+
+    assert input_panel.safe_check(missing, "4*t", "x", LEVEL) is None
+    assert input_panel.safe_check(ok, "4*t", "x", None) is None
+    r = input_panel.safe_check(ok, "4*t", "x", LEVEL)
+    assert (r.cost, r.canonical, r.errors) == (4, "4*t", [])
+
+
+def test_cost_level_colors():
+    """비용 막대: 80% 미만 초록, 이상 노랑, 초과 빨강."""
+    assert input_panel.cost_level(10, 22) == "ok"
+    assert input_panel.cost_level(19, 22) == "warn"
+    assert input_panel.cost_level(23, 22) == "over"
+    assert input_panel.cost_level(None, 22) == "unknown"
+
+
+def test_status_line_rules():
+    """상태 줄: 모듈 없음 → 발사 허용, 오류 → 첫 오류와 발사 불가, 초과 → 불가, 정상 → 가능."""
+    R = input_panel.ComponentResult
+    ok = {"x": R(4, "4*t"), "y": R(15, "..."), "z": R(0, "0")}
+    assert input_panel.status_line(ok, 22, True) == ("발사 가능 · 남은 비용 3", True)
+    over = {"x": R(10), "y": R(15), "z": R(0)}
+    assert input_panel.status_line(over, 22, True) == ("비용 한도를 3 넘었습니다", False)
+    err = FormulaError("y", "unknown_name", "알 수 없는 이름: x", 2)
+    bad = {"x": R(4), "y": R(None, "", [err]), "z": R(0)}
+    assert input_panel.status_line(bad, 22, True) == ("y(t): 알 수 없는 이름: x", False)
+    text, can = input_panel.status_line(ok, None, False)
+    assert can and "아직" in text
+    assert input_panel.status_line(ok, 22, True, waiting=True)[1] is False
+
+
+def test_preview_mode_by_level():
+    """대전 미리보기: 1~2 전체, 3 앞 30%, 4 위에서 본 모습, 5 없음 (09 게임성 제안)."""
+    assert input_panel.preview_mode(1) == ("full", 1.0)
+    assert input_panel.preview_mode(3) == ("partial", 0.3)
+    assert input_panel.preview_mode(4)[0] == "topdown"
+    assert input_panel.preview_mode(5) == ("none", 0.0)
+
+
+def test_allowed_hint():
+    """안내 문구에 좌표 방향과 허용 함수가 들어간다."""
+    assert "x는 정면" in input_panel.allowed_hint(None)
+    hint = input_panel.allowed_hint(LEVEL)
+    assert "cos sin" in hint and "**" in hint and "조건식" not in hint
+
+
+# ---------------------------------------------------------------------------
+# app: 비행 재생
+# ---------------------------------------------------------------------------
+
+
+def test_flight_playback_stops_at_host_impact():
+    """재생은 호스트의 impact.t에서 멈추고 마지막 위치는 호스트의 impact.pos다."""
+    samples = [(k * 0.1, (k * 1.0, 0.0, 0.0)) for k in range(31)]   # 3초, 초속 10 m
+    fp = app.FlightPlayback(samples, 2.0, (19.5, 0.0, 0.0))
+    p = fp.step(1.0)
+    assert p == pytest.approx((10.0, 0.0, 0.0)) and not fp.done
+    p = fp.step(5.0)
+    assert fp.done and p == (19.5, 0.0, 0.0)
+    assert fp.samples[-1] == (2.0, (19.5, 0.0, 0.0))
+
+
+def test_flight_playback_without_samples():
+    """샘플이 없어도 착탄점에서 끝난다."""
+    fp = app.FlightPlayback([], 0.0, (1.0, 2.0, 3.0))
+    assert fp.step(0.016) == (1.0, 2.0, 3.0) and fp.done
+
+
+def test_playback_samples_falls_back_to_straight_line():
+    """레벨 정보가 없으면(수식 모듈 미구현) 출발점과 착탄점을 잇는 직선으로 재생한다."""
+    ev = ShotFired(0, ShotSpec("10*t", "0"), 0.0, (0.0, 1.0, 0.0), 1,
+                   Impact("terrain", 2.0, (20.0, 1.0, 0.0)), ())
+    s = app.playback_samples(ev, None, Terrain.for_level(1, 1), [])
+    assert s[0][1] == (0.0, 1.0, 0.0) and s[-1][1] == pytest.approx((20.0, 1.0, 0.0))
+
+
+def test_drive_axes_and_messages():
+    """W/S가 throttle, A/D가 steer (A = 반시계 +). 착탄 문구는 종류별."""
+    assert app.drive_axes({"w": 1}) == (1.0, 0.0)
+    assert app.drive_axes({"s": 1, "a": 1}) == (-1.0, 1.0)
+    assert app.drive_axes({"d": 1}) == (0.0, -1.0)
+    assert app.drive_axes({}) == (0.0, 0.0)
+    assert app.impact_message("tank", "B") == "명중! B"
+    assert "불발" in app.impact_message("fizzle", None)
+
+
+def test_drive_chunks_respect_rule_limit():
+    """긴 프레임은 0.1초 이하 조각으로 나누고, 0.5초를 넘는 멈춤은 잘라 낸다."""
+    assert app.drive_chunks(0.05) == [0.05]
+    chunks = app.drive_chunks(0.25)
+    assert len(chunks) == 3 and sum(chunks) == pytest.approx(0.25) and max(chunks) <= 0.1
+    assert sum(app.drive_chunks(3.0)) == pytest.approx(0.5)
+    assert all(c <= 0.1 + 1e-12 for c in app.drive_chunks(3.0))
+    assert app.drive_chunks(0) == []
