@@ -44,10 +44,42 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def make_local_session(seed: int | None, level_id: int, names: list[str] | None = None):
+    """로컬 핫시트용 LocalSession을 만든다. seed가 없으면 무작위로 정해 화면에 알려 준다.
+
+    ursina 없이도 부를 수 있게 분리했다 (테스트에서 사용).
+    """
+    import random
+
+    from core import levels
+    from session import LocalSession
+
+    if seed is None:
+        seed = random.randrange(1_000_000)
+    levels.get_level(level_id)   # 범위 밖 레벨이면 ValueError
+    return LocalSession(seed=seed, level_id=level_id, names=names or ["A", "B"])
+
+
+def run_local(args: argparse.Namespace) -> int:
+    """같은 PC 2인 핫시트: LocalSession을 만들고 Ursina 창을 연다 (통합: 에이전트 C)."""
+    try:
+        session = make_local_session(args.seed, args.level)
+    except ValueError as exc:
+        print(f"시작할 수 없습니다: {exc}")
+        return 2
+    print(f"로컬 대전 시작: seed {session.seed}, 레벨 {session.level_id}")
+    from client.app import run_app   # ursina는 여기서만 불러온다 (host 모드는 ursina 없이 동작)
+
+    run_app(session)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """인자를 읽어 모드별로 실행한다. 종료 코드를 돌려준다."""
     args = build_parser().parse_args(argv)
-    # 아직 각 모드가 구현되지 않았다. 에이전트들이 여기에 실행 코드를 연결한다.
+    if args.mode == "local":
+        return run_local(args)
+    # host, join은 에이전트 E가 연결한다.
     print(f"'{args.mode}' 모드는 아직 구현 안 됨")
     return 0
 
