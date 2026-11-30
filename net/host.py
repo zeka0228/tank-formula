@@ -45,6 +45,8 @@ from core.protocol import (
     Fire,
     FuncCount,
     Hello,
+    History,
+    HistoryRequest,
     LevelProgress,
     MatchOver,
     MatchStart,
@@ -348,7 +350,7 @@ class Host:
             conn.close()
 
     async def _wait_hello(self, conn: Conn) -> Message | None:
-        """첫 메시지를 기다린다. hello 전에 온 ping에는 pong으로 답한다 (main.py ping의 지연 측정용).
+        """첫 메시지를 기다린다. hello 전에 온 ping에는 pong, history_request에는 history로 답한다 (조회 전용 연결).
 
         자리를 차지하지 않고 왕복 지연만 재는 접속을 허용하기 위함이다. ping은 MAX_PROBE_PINGS개까지.
         시간 초과나 형식 오류면 오류를 보내고 None.
@@ -362,6 +364,10 @@ class Host:
             except ProtocolError as exc:
                 conn.send(ErrorMsg(exc.code, f"잘못된 메시지: {exc.message}"))
                 return None
+            if isinstance(msg, HistoryRequest):
+                # 메인 화면의 프로필, 대전 기록 조회: 자리를 차지하지 않고 답만 한다
+                conn.send(self._history(msg))
+                continue
             if not isinstance(msg, Ping):
                 return msg
             conn.send(Pong(msg.client_time, self.clock()))
@@ -572,6 +578,9 @@ class Host:
         if isinstance(msg, StatsRequest):
             conn.send(self._stats(slot))
             return
+        if isinstance(msg, HistoryRequest):
+            conn.send(self._history(msg))
+            return
         # 여기부터 Command. player_id는 접속별 id로 덮어쓴다 (클라이언트 값을 믿지 않음, S-001)
         cmd: Command = replace(msg, player_id=slot.id)
         room = slot.room
@@ -596,6 +605,13 @@ class Host:
             return False
         q.append(now)
         return True
+
+    def _history(self, req: HistoryRequest) -> History:
+        """history_request 응답. DB가 없거나 실패하면 found=False인 빈 기록."""
+        res = self._db("history", req.nickname.strip(), req.limit)
+        if isinstance(res, History):
+            return res
+        return History(req.nickname, False, 1, 0, 0, 0, 0, 0, 0, "", (), ())
 
     def _stats(self, slot: Slot) -> Stats:
         """stats_request 응답. Store에 stats(player_id)가 있으면 쓰고 없으면 빈 값."""

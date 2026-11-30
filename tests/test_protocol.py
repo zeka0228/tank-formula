@@ -54,6 +54,13 @@ SAMPLES = [
     p.Profile(nickname="B", progress=(), level=3, xp=420),
     p.QueueStatus(waiting=3, level=2, gap=1),
     p.Reward(xp_gain=100, xp=160, level=2, prev_level=1),
+    p.HistoryRequest(nickname="alpha", limit=10),
+    p.History(
+        nickname="alpha", found=True, level=2, xp=200, wins=1, losses=1, draws=0, shots=6, hits=2,
+        created_at="2026-11-30T08:00:00Z", top_funcs=(p.FuncCount(name="sin", count=2),),
+        matches=(p.MatchRecord(match_id=3, ended_at="2026-11-30T09:00:00Z", level_id=1, result="win",
+                               reason="hp", opponents=("bravo",), xp_gain=100, shots=3, hits=2, damage=70),),
+    ),
 ]
 
 

@@ -816,3 +816,41 @@ def test_main_xp_command(tmp_path, capsys):
 def test_main_host_level_defaults_to_matching():
     import main
     assert main.build_parser().parse_args(["host"]).level is None
+
+
+# ---------------------------------------------------------------------------
+# 프로필과 대전 기록 조회 (S-029)
+# ---------------------------------------------------------------------------
+
+
+def test_history_lookup_without_taking_seat(host_factory, sessions, tmp_path):
+    """한 판 끝난 뒤 hello 없이 history_request로 기록을 받는다. 대기열에 들어가지 않는다."""
+    from net.client import fetch_history
+    store = _store_with_xp(tmp_path)
+    try:
+        h, a, b = joined_pair(host_factory, sessions, store=store, keep=True)
+        assert play_until_over(a, b)
+        assert pump([a, b], lambda: a.reward is not None)
+        winner = a.state.winner
+        hist = asyncio.run(fetch_history("127.0.0.1", h.port, "에이"))
+        assert hist.found and hist.nickname == "에이"
+        assert (hist.wins, hist.losses, hist.draws) == ((1, 0, 0) if winner == 0 else (0, 1, 0))
+        assert hist.xp == (100 if winner == 0 else 40)
+        assert len(hist.matches) == 1
+        m = hist.matches[0]
+        assert m.opponents == ("비이",) and m.result == ("win" if winner == 0 else "loss")
+        assert m.reason == "hp" and m.level_id == LEVEL and m.xp_gain == hist.xp
+        assert m.shots >= 1 and m.hits == m.shots          # aim_shot은 모두 직격
+        assert hist.shots == m.shots and hist.hits == m.hits
+        none = asyncio.run(fetch_history("127.0.0.1", h.port, "없는사람"))
+        assert not none.found and none.matches == ()
+        assert h.call(lambda: len(h.host.queue)) == 0
+    finally:
+        store.close()
+
+
+def test_history_without_db_is_empty(host_factory):
+    from net.client import fetch_history
+    h = host_factory()
+    hist = asyncio.run(fetch_history("127.0.0.1", h.port, "에이"))
+    assert not hist.found and hist.level == 1

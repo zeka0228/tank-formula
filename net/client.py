@@ -244,3 +244,24 @@ async def measure_rtt(host: str, port: int, count: int = 20, interval: float = 0
         writer.close()
     return rtts
 
+
+async def fetch_history(host: str, port: int, nickname: str, limit: int = 20,
+                        timeout: float = CONNECT_TIMEOUT) -> "History":
+    """hello 없이 history_request만 보내 프로필과 대전 기록을 받는다 (매칭 대기열에 들어가지 않음).
+
+    메인 화면의 프로필, 대전 기록 화면이 별도 스레드에서 asyncio.run으로 부른다.
+    접속 실패나 시간 초과는 예외(OSError, asyncio.TimeoutError, ConnectionError)로 올린다.
+    """
+    from core.protocol import History, HistoryRequest
+
+    reader, writer = await asyncio.wait_for(
+        asyncio.open_connection(host, port, limit=STREAM_LIMIT), timeout,
+    )
+    try:
+        await write_message(writer, HistoryRequest(nickname, limit), 1)
+        while True:
+            _, msg = await asyncio.wait_for(read_message(reader), timeout)
+            if isinstance(msg, History):
+                return msg
+    finally:
+        writer.close()

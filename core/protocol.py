@@ -87,6 +87,22 @@ class MatchSummary:
 
 
 @dataclass(frozen=True)
+class MatchRecord:
+    """대전 기록 한 줄 (history 메시지용). 결과는 이 플레이어 입장."""
+
+    match_id: int
+    ended_at: str                # ISO 8601 UTC
+    level_id: int
+    result: str                  # 'win', 'loss', 'draw'
+    reason: str                  # 'hp', 'forfeit', 'disconnect'
+    opponents: tuple[str, ...]   # 상대 닉네임
+    xp_gain: int
+    shots: int                   # 승인된 발사 수
+    hits: int                    # 그중 탱크에 맞은 수
+    damage: int                  # 준 피해 합
+
+
+@dataclass(frozen=True)
 class FuncCount:
     """자주 쓴 함수와 사용 횟수 (stats 메시지용)."""
 
@@ -173,6 +189,18 @@ class StatsRequest:
     """내 통계 요청 (DB)."""
 
     type: ClassVar[str] = "stats_request"
+
+
+@dataclass(frozen=True)
+class HistoryRequest:
+    """닉네임의 프로필과 대전 기록 요청 (메인 화면의 프로필, 대전 기록).
+
+    hello 없이 보낼 수 있어 매칭 대기열에 들어가지 않는다 (ping처럼 조회만 하는 연결).
+    """
+
+    type: ClassVar[str] = "history_request"
+    nickname: str
+    limit: int = 20
 
 
 # ---------------------------------------------------------------------------
@@ -296,6 +324,25 @@ class Stats:
 
 
 @dataclass(frozen=True)
+class History:
+    """history_request 응답: 프로필 합계와 최근 대전 기록 (DB). 없는 닉네임이면 found=False."""
+
+    type: ClassVar[str] = "history"
+    nickname: str
+    found: bool
+    level: int
+    xp: int
+    wins: int
+    losses: int
+    draws: int
+    shots: int                   # 승인된 발사 수 (전체)
+    hits: int                    # 탱크 명중 수 (전체)
+    created_at: str              # 처음 접속한 시각, 없으면 ""
+    top_funcs: tuple[FuncCount, ...]
+    matches: tuple[MatchRecord, ...]
+
+
+@dataclass(frozen=True)
 class QueueStatus:
     """매칭 대기 중 안내 (07 · 레벨 매칭). 대기열이나 허용 레벨 차이가 바뀔 때 보낸다.
 
@@ -329,10 +376,10 @@ Command = Union[Ready, Drive, Aim, Fire, FlightDone]
 # rules.apply가 돌려주는 출력
 Event = Union[MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired, MatchOver, ErrorMsg]
 
-ClientMessage = Union[Hello, Ready, Drive, Aim, Fire, FlightDone, Ping, StatsRequest]
+ClientMessage = Union[Hello, Ready, Drive, Aim, Fire, FlightDone, Ping, StatsRequest, HistoryRequest]
 HostMessage = Union[
     Welcome, MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired,
-    MatchOver, Pong, ErrorMsg, Profile, Stats, QueueStatus, Reward,
+    MatchOver, Pong, ErrorMsg, Profile, Stats, QueueStatus, Reward, History,
 ]
 Message = Union[ClientMessage, HostMessage]
 
