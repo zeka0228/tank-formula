@@ -1,0 +1,129 @@
+"""소리 모듈 테스트 (client/audio.py). 실제 소리 장치 없이 가짜 소리 객체로 확인한다."""
+
+from __future__ import annotations
+
+import pytest
+
+from client import audio
+
+
+class FakeSound:
+    """Panda3D AudioSound 흉내: 불린 일을 기록한다."""
+
+    def __init__(self, path):
+        self.path = path
+        self.calls: list = []
+        self.playing = False
+        self.loop = False
+        self.volume = 1.0
+
+    def play(self):
+        self.calls.append("play")
+        self.playing = True
+
+    def stop(self):
+        self.calls.append("stop")
+        self.playing = False
+
+    def setVolume(self, v):
+        self.volume = v
+
+    def setLoop(self, on):
+        self.loop = on
+
+
+def make_player(muted=False):
+    """가짜 loader를 끼운 AudioPlayer와, 읽은 소리 목록."""
+    loaded: dict[str, FakeSound] = {}
+
+    def load(path):
+        loaded[path.stem] = FakeSound(path)
+        return loaded[path.stem]
+
+    return audio.AudioPlayer(load_sfx=load, load_music=load, muted=muted), loaded
+
+
+def test_all_sound_files_exist_and_are_ogg():
+    """표에 있는 모든 소리의 파일이 저장소에 있고 OGG 형식이다."""
+    names = [audio.BGM, *audio.SFX_VOLUME, *audio.LOOP_VOLUME]
+    for name in names:
+        path = audio.sound_path(name)
+        assert path.exists(), name
+        assert path.read_bytes()[:4] == b"OggS", name
+    assert all(0 < v <= 1 for v in [audio.BGM_VOLUME, *audio.SFX_VOLUME.values(), *audio.LOOP_VOLUME.values()])
+
+
+@pytest.mark.parametrize("kind, expected", [
+    ("tank", ["explosion_big", "hit"]),
+    ("terrain", ["explosion"]),
+    ("timeout", ["explosion"]),
+    ("broken", ["explosion"]),
+    ("out", ["fizzle"]),
+    ("fizzle", ["fizzle"]),
+])
+def test_impact_sounds(kind, expected):
+    """착탄 종류마다 정해진 효과음이 난다. 폭발하는 종류는 app의 폭발 효과와 같다."""
+    assert audio.impact_sounds(kind) == expected
+
+
+def test_muted_by_env():
+    """TANK_MUTE가 비었거나 0이면 소리 켬, 그 밖의 값이면 끔."""
+    assert not audio.muted_by_env({})
+    assert not audio.muted_by_env({"TANK_MUTE": "0"})
+    assert audio.muted_by_env({"TANK_MUTE": "1"})
+
+
+def test_play_uses_table_volume_and_caches():
+    """효과음은 표의 음량으로 재생되고, 같은 소리는 한 번만 읽는다. 모르는 이름은 무시."""
+    player, loaded = make_player()
+    player.play("fire")
+    player.play("fire", 0.5)
+    assert loaded["fire"].calls == ["play", "play"]
+    assert loaded["fire"].volume == pytest.approx(audio.SFX_VOLUME["fire"] * 0.5)
+    player.play("no_such_sound")
+    assert "no_such_sound" not in loaded
+
+
+def test_loop_only_changes_on_state_change():
+    """반복 소리는 매 프레임 불러도 켜질 때 한 번, 꺼질 때 한 번만 동작한다."""
+    player, loaded = make_player()
+    for _ in range(3):
+        player.set_loop("engine", True)
+    assert loaded["engine"].calls == ["play"] and loaded["engine"].loop
+    for _ in range(3):
+        player.set_loop("engine", False)
+    assert loaded["engine"].calls == ["play", "stop"]
+
+
+def test_bgm_and_mute_toggle():
+    """BGM은 한 번만 시작한다. 음소거하면 BGM과 반복 소리가 멈추고, 풀면 다시 난다."""
+    player, loaded = make_player()
+    player.start_bgm()
+    player.start_bgm()
+    bgm = loaded[audio.BGM]
+    assert bgm.calls == ["play"] and bgm.loop and bgm.volume == pytest.approx(audio.BGM_VOLUME)
+    player.set_loop("shell_fly", True)
+    assert player.toggle_mute() is True
+    assert not bgm.playing and not loaded["shell_fly"].playing
+    player.play("fire")
+    assert "fire" not in loaded            # 음소거 중에는 효과음을 읽지도 않는다
+    assert player.toggle_mute() is False
+    assert bgm.playing and loaded["shell_fly"].playing
+
+
+def test_starts_muted_and_survives_broken_loader():
+    """처음부터 음소거면 아무것도 재생하지 않는다. 소리를 못 읽어도 예외가 밖으로 나오지 않는다."""
+    player, loaded = make_player(muted=True)
+    player.start_bgm()
+    player.play("fire")
+    assert loaded == {}
+
+    def broken(path):
+        raise OSError("소리 장치 없음")
+
+    bad = audio.AudioPlayer(load_sfx=broken, load_music=broken, muted=False)
+    bad.start_bgm()
+    bad.play("fire")
+    bad.set_loop("engine", True)
+    bad.set_loop("engine", False)
+    assert bad.toggle_mute() is True

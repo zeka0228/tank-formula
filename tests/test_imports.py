@@ -15,6 +15,7 @@ MODULES = [
     "net.framing", "net.host", "net.client", "net.db",
     "client.app", "client.scene", "client.camera", "client.hud",
     "client.minimap", "client.input_panel", "client.fonts",
+    "client.effects", "client.audio",
 ]
 
 
