@@ -47,6 +47,26 @@ $env:TANK_DEV=1; $env:TANK_DEV_KEY="열쇠"; python -X utf8 -I main.py
 - 호스트는 레벨 차이가 1 이하인 사람끼리 먼저 묶고, 20초 기다릴 때마다 허용 차이를 1씩 넓힌다.
   판 레벨은 두 사람 중 낮은 레벨이다. `--level N`을 주면 모든 판을 N으로 고정한다.
 
+## 디버그 창 (개발용)
+
+로그, DB 현황, 네트워크 현황을 브라우저 창 하나에서 1~3초마다 새로 본다. 게임 루프는 기다리지 않는다
+(네트워크 현황은 메모리 값만 읽고, DB와 로그는 DB 전용 스레드에서 읽는다).
+
+```powershell
+python -X utf8 -I main.py host --port 7777 --db data/tank.db --keep --debug-port 7780   # 호스트와 함께 연다
+python -X utf8 -I main.py debug                          # 브라우저로 http://127.0.0.1:7780 열기
+python -X utf8 -I main.py debug --db data/tank.db        # 호스트 없이 DB 파일만 보기 (읽기 전용, 포트 7781)
+python -X utf8 -I tools/event_log.py data/tank.db --match 3 --limit 0   # 로그를 터미널에서 보기
+python -X utf8 -I tools/event_log.py data/tank.db --format csv --out out/log.csv   # 엑셀용 내보내기
+```
+
+- 탭: **네트워크** (연결, 왕복 지연, 초당 메시지, 루프 지연, 진행 중인 방, 모드별 대기열, 커스텀 방),
+  **DB** (테이블별 줄 수, 최근 판, MMR 순 플레이어, 로그 종류별 수), **로그** (종류, 닉네임, 판, 수준으로 거르기, 실시간).
+- 디버그 창은 기본으로 127.0.0.1에만 열린다. EC2 호스트는 SSH 터널로 본다:
+  `ssh -L 7780:127.0.0.1:7780 ec2-user@<IP>` 뒤 `main.py debug`. 보안 그룹에 7780을 열지 않는다.
+- 다른 주소로 열려면(`--debug-bind 0.0.0.0`) `--dev-key`가 꼭 있어야 하고, 주소 끝에 `?key=열쇠`를 붙여 연다.
+- 왕복 지연(TCP)은 Linux 호스트에서만 나온다. Windows 호스트에서는 `-`로 보인다.
+
 ## 테스트
 
 ```powershell
