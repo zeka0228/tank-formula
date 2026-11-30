@@ -437,15 +437,22 @@ class Store:
     def query_events(self, *, kind: str | None = None, nickname: str | None = None,
                      match_id: int | None = None, player_id: int | None = None,
                      since: str | None = None, until: str | None = None,
-                     level: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
+                     level: str | None = None, after_id: int | None = None,
+                     limit: int = 200) -> list[dict[str, Any]]:
         """조건에 맞는 로그를 오래된 순으로 돌려준다 (각 줄은 dict, data는 풀어 둔 dict).
 
         kind는 'match_*'처럼 끝에 *를 붙이면 앞부분이 같은 것을 모두 고른다.
         since/until은 ISO 시각 문자열 비교 (since 이상, until 미만). limit은 1~10000.
         """
         return self._call(_query_events, dict(kind=kind, nickname=nickname, match_id=match_id,
-                                              player_id=player_id, since=since, until=until, level=level),
+                                              player_id=player_id, since=since, until=until, level=level,
+                                              after_id=after_id),
                           limit)
+
+    def debug_summary(self) -> dict[str, Any]:
+        """디버그 창의 DB 현황: 파일 크기, 테이블별 줄 수, 최근 판, MMR 상위 플레이어, 로그 종류별 수,
+        그리고 이 Store의 큐 길이와 실패 수. DB 스레드에서 읽으므로 게임 루프를 막지 않는다 (call로 부를 때)."""
+        return self._call(_store_debug_summary, self)
 
     def stats(self, player_id: int) -> tuple[tuple[MatchSummary, ...], tuple[FuncCount, ...]]:
         """stats 메시지 한 번에 필요한 (recent 최근 10판, top_funcs 이 플레이어의 상위 5개)."""
@@ -1063,6 +1070,9 @@ def _event_filter(f: dict[str, Any]) -> tuple[str, list[Any]]:
     if f.get("until"):
         where.append("at < ?")
         args.append(f["until"])
+    if f.get("after_id") is not None:
+        where.append("id > ?")            # 디버그 창이 마지막으로 받은 줄 다음부터 이어 받을 때
+        args.append(int(f["after_id"]))
     return (" WHERE " + " AND ".join(where)) if where else "", args
 
 
@@ -1072,17 +1082,109 @@ EVENT_COLUMNS = ("id", "at", "kind", "level", "player_id", "nickname", "match_id
 def _query_events(conn: sqlite3.Connection, filters: dict[str, Any], limit: int) -> list[dict[str, Any]]:
     limit = max(1, min(QUERY_LIMIT_MAX, int(limit)))
     where, args = _event_filter(filters)
-    # 최근 limit개를 고른 뒤 오래된 순으로 돌려준다
-    rows = conn.execute(
-        f"SELECT * FROM (SELECT {', '.join(EVENT_COLUMNS)} FROM event_log{where} ORDER BY id DESC LIMIT ?)"
-        " ORDER BY id",
-        (*args, limit),
-    ).fetchall()
+    cols = ", ".join(EVENT_COLUMNS)
+    if filters.get("after_id") is not None:
+        # 이어 받기: after_id 다음 줄부터 오래된 순으로 limit개 (빠지는 줄 없이)
+        sql = f"SELECT {cols} FROM event_log{where} ORDER BY id LIMIT ?"
+    else:
+        # 최근 limit개를 고른 뒤 오래된 순으로 돌려준다
+        sql = f"SELECT * FROM (SELECT {cols} FROM event_log{where} ORDER BY id DESC LIMIT ?) ORDER BY id"
+    rows = conn.execute(sql, (*args, limit)).fetchall()
     out = []
     for r in rows:
         d = dict(zip(EVENT_COLUMNS, r))
         d["data"] = json.loads(d["data"]) if d["data"] else {}
         out.append(d)
+    return out
+
+
+# ----------------------------------------------------------------------
+# 디버그 창용 DB 현황
+# ----------------------------------------------------------------------
+
+DEBUG_RECENT_MATCHES = 12
+DEBUG_TOP_PLAYERS = 15
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def debug_summary(conn: sqlite3.Connection, db_path: str | None = None) -> dict[str, Any]:
+    """DB 현황을 dict로 (JSON으로 바로 보낼 수 있는 값만). 읽기 전용 연결에서도 돈다.
+
+    마이그레이션이 덜 된 DB(예: MMR 열이 없는 예전 파일)에서도 있는 열만 골라 읽는다.
+    """
+    tables = [r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+    counts = {t: conn.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0] for t in tables}
+    out: dict[str, Any] = {"available": True, "schema_version": current_version(conn), "counts": counts}
+    if db_path and db_path != ":memory:":
+        p = Path(db_path)
+        out["path"] = str(p)
+        out["size_bytes"] = sum(f.stat().st_size for f in (p, Path(str(p) + "-wal")) if f.exists())
+
+    mcols = _columns(conn, "matches") if "matches" in counts else set()
+    pcols = _columns(conn, "players") if "players" in counts else set()
+    mpcols = _columns(conn, "match_players") if "match_players" in counts else set()
+    # 최근 판 (진행 중인 판 포함)
+    matches = []
+    if mcols:
+        mode = "m.mode" if "mode" in mcols else "'duel'"
+        ranked = "m.ranked" if "ranked" in mcols else "1"
+        rows = conn.execute(
+            f"""SELECT m.id, {mode}, {ranked}, m.level_id, m.started_at, m.ended_at, m.end_reason,
+                       w.nickname FROM matches m LEFT JOIN players w ON w.id = m.winner_id
+                ORDER BY m.id DESC LIMIT ?""", (DEBUG_RECENT_MATCHES,)).fetchall()
+        extra = [c for c in ("team", "place", "xp_gain", "mu_before", "mu_after") if c in mpcols]
+        for mid, mode_v, ranked_v, level_id, started, ended, reason, winner in rows:
+            players = []
+            for r in conn.execute(
+                    f"""SELECT p.nickname, mp.slot, mp.final_hp{''.join(', mp.' + c for c in extra)}
+                        FROM match_players mp JOIN players p ON p.id = mp.player_id
+                        WHERE mp.match_id = ? ORDER BY mp.slot""", (mid,)):
+                d = {"nickname": r[0], "slot": r[1], "final_hp": r[2]}
+                d.update(zip(extra, r[3:]))
+                players.append(d)
+            shots = conn.execute("SELECT COUNT(*), COALESCE(SUM(accepted = 0), 0) FROM shots WHERE match_id = ?",
+                                 (mid,)).fetchone()
+            matches.append({"id": mid, "mode": mode_v, "ranked": bool(ranked_v), "level_id": level_id,
+                            "started_at": started, "ended_at": ended, "end_reason": reason, "winner": winner,
+                            "players": players, "shots": shots[0], "rejected": shots[1]})
+    out["recent_matches"] = matches
+    # 플레이어: MMR(mu)이 있으면 그 순, 없으면 경험치 순
+    players = []
+    if pcols:
+        order = "p.mu DESC" if "mu" in pcols else ("p.xp DESC" if "xp" in pcols else "p.id")
+        sel = ", ".join(f"p.{c}" if c in pcols else "NULL" for c in ("xp", "mu", "sigma"))
+        acct = "p.password_hash IS NOT NULL" if "password_hash" in pcols else "0"
+        rows = conn.execute(
+            f"""SELECT p.id, p.nickname, {sel}, {acct}, p.created_at,
+                       (SELECT COUNT(*) FROM match_players mp WHERE mp.player_id = p.id)
+                FROM players p ORDER BY {order} LIMIT ?""", (DEBUG_TOP_PLAYERS,)).fetchall()
+        for pid, nick, xp, mu, sigma, has_acct, created, n in rows:
+            players.append({"id": pid, "nickname": nick, "xp": xp,
+                            "level": progression.level_for_xp(xp or 0),
+                            "mmr": round(mu) if mu is not None else None,
+                            "sigma": round(sigma, 1) if sigma is not None else None,
+                            "account": bool(has_acct), "created_at": created, "matches": n})
+    out["players"] = players
+    # 이벤트 로그: 종류별 수와 최근 1시간 경고·오류 수
+    if "event_log" in counts:
+        out["log_kinds"] = [{"kind": k, "count": n} for k, n in conn.execute(
+            "SELECT kind, COUNT(*) FROM event_log GROUP BY kind ORDER BY COUNT(*) DESC, kind LIMIT 30")]
+        out["log_levels"] = dict(conn.execute("SELECT level, COUNT(*) FROM event_log GROUP BY level"))
+        last = conn.execute("SELECT MAX(id), MAX(at) FROM event_log").fetchone()
+        out["last_log"] = {"id": last[0], "at": last[1]}
+    return out
+
+
+def _store_debug_summary(conn: sqlite3.Connection, store: "Store | None") -> dict[str, Any]:
+    """debug_summary에 Store 쪽 상태(큐 길이, 실패 수)를 더한다."""
+    out = debug_summary(conn, store.path if store is not None else None)
+    if store is not None:
+        out["store"] = {"queue": store._queue.qsize(), "failed_writes": store.failed_writes,
+                        "dropped_logs": store.dropped_logs}
     return out
 
 
@@ -1121,4 +1223,5 @@ _ASYNC_METHODS: dict[str, Callable[..., Any]] = {
     "stats": _stats,
     "query_events": lambda conn, limit=200, **f: _query_events(conn, f, limit),
     "backup": _backup,
+    "debug_summary": lambda conn, store=None: _store_debug_summary(conn, store),
 }

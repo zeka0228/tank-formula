@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>탱크 대전 디버그</title>
+<!-- 디버그 창 (개발용). net/debug.py가 내주는 JSON을 1~3초마다 읽어 그린다. 외부 파일 없음. -->
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --line: #dde1e7; --text: #1d232b; --muted: #677282;
+    --accent: #2f6fe4; --ok: #1f9d55; --warn: #c27c0e; --err: #d1343b; --chip: #eef2f7;
+    --mono: ui-monospace, SFMono-Regular, Consolas, "D2Coding", monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12161c; --panel: #1a2029; --line: #2b3340; --text: #e3e8ef; --muted: #8d98a8;
+      --accent: #6c9cff; --ok: #3fc47d; --warn: #e3a93c; --err: #ff6b70; --chip: #232b37;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.45 system-ui, "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; }
+  header { position: sticky; top: 0; z-index: 2; background: var(--panel); border-bottom: 1px solid var(--line);
+           padding: 10px 16px; display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; }
+  header h1 { font-size: 16px; margin: 0 8px 0 0; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; background: var(--muted); margin-right: 6px; }
+  .dot.ok { background: var(--ok); } .dot.bad { background: var(--err); }
+  .stat { color: var(--muted); white-space: nowrap; } .stat b { color: var(--text); font-variant-numeric: tabular-nums; }
+  nav { display: flex; gap: 4px; padding: 10px 16px 0; }
+  nav button { border: 1px solid var(--line); background: var(--panel); color: var(--text); padding: 6px 14px;
+               border-radius: 8px 8px 0 0; cursor: pointer; font: inherit; }
+  nav button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  main { padding: 0 16px 24px; }
+  section { display: none; } section.on { display: block; }
+  .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); margin: 12px 0; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .card .k { color: var(--muted); font-size: 12px; } .card .v { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  h2 { font-size: 14px; margin: 18px 0 6px; color: var(--muted); font-weight: 600; }
+  .tablewrap { overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 5px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; background: var(--chip); position: sticky; top: 0; }
+  tr:last-child td { border-bottom: 0; }
+  .empty { color: var(--muted); padding: 10px 12px; }
+  .chip { display: inline-block; background: var(--chip); border-radius: 6px; padding: 0 6px; margin: 1px 2px; }
+  .warn { color: var(--warn); } .error { color: var(--err); } .debug { color: var(--muted); } .good { color: var(--ok); }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
+  .controls input, .controls select, .controls button { font: inherit; padding: 5px 8px; border-radius: 6px;
+       border: 1px solid var(--line); background: var(--panel); color: var(--text); }
+  .controls input { width: 130px; }
+  #logbox { font-family: var(--mono); font-size: 12.5px; }
+  #logbox td.data { white-space: normal; word-break: break-all; min-width: 280px; }
+  #logbox tr.new { animation: flash 1.2s; }
+  @keyframes flash { from { background: color-mix(in srgb, var(--accent) 25%, transparent); } to { background: transparent; } }
+  .note { color: var(--muted); font-size: 12px; margin-top: 8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>탱크 대전 디버그</h1>
+  <span class="stat"><span id="dot" class="dot"></span><span id="conn">연결 중…</span></span>
+  <span class="stat">창↔호스트 왕복 <b id="rtt">-</b></span>
+  <span class="stat">가동 <b id="uptime">-</b></span>
+  <span class="stat">버전 <b id="version">-</b></span>
+  <span class="stat">갱신 <b id="updated">-</b></span>
+</header>
+<nav>
+  <button data-tab="net" class="on">네트워크</button>
+  <button data-tab="db">DB</button>
+  <button data-tab="log">로그</button>
+</nav>
+<main>
+  <section id="tab-net" class="on">
+    <div class="grid" id="netcards"></div>
+    <h2>연결</h2><div class="tablewrap" id="conns"></div>
+    <h2>진행 중인 방</h2><div class="tablewrap" id="rooms"></div>
+    <h2>매칭 대기열 (모드별)</h2><div class="tablewrap" id="queues"></div>
+    <h2>커스텀 방 대기실</h2><div class="tablewrap" id="lobbies"></div>
+    <div class="note">왕복 지연(TCP)은 Linux 호스트에서만 운영체제 값으로 나온다. 받은 뒤 경과는 마지막 메시지 이후 시간.</div>
+  </section>
+  <section id="tab-db">
+    <div class="grid" id="dbcards"></div>
+    <h2>테이블별 줄 수</h2><div class="tablewrap" id="counts"></div>
+    <h2>최근 판</h2><div class="tablewrap" id="matches"></div>
+    <h2>플레이어 (MMR 순)</h2><div class="tablewrap" id="players"></div>
+    <h2>로그 종류별 수</h2><div class="tablewrap" id="kinds"></div>
+  </section>
+  <section id="tab-log">
+    <div class="controls">
+      <input id="f-kind" placeholder="종류 (match_*)">
+      <input id="f-nick" placeholder="닉네임">
+      <input id="f-match" placeholder="판 번호" inputmode="numeric">
+      <select id="f-level"><option value="">모든 수준</option><option>debug</option><option>info</option><option>warn</option><option>error</option></select>
+      <button id="apply">적용</button>
+      <label><input type="checkbox" id="pause" style="width:auto"> 멈춤</label>
+      <span class="stat">표시 <b id="logcount">0</b>줄</span>
+    </div>
+    <div class="tablewrap" id="logbox"><table><thead><tr><th>#</th><th>시각 (UTC)</th><th>수준</th><th>종류</th><th>판</th><th>닉네임</th><th>주소</th><th>내용</th></tr></thead><tbody id="logrows"></tbody></table></div>
+    <div class="note">최근 300줄부터 보여 주고 새 줄을 1초마다 위에 더한다. 화면에는 최대 1,000줄을 남긴다.</div>
+  </section>
+</main>
+<script>
+"use strict";
+// 주소의 ?key=를 API 요청에도 붙인다 (루프백 밖에 열린 호스트)
+const KEY = new URLSearchParams(location.search).get("key");
+const withKey = (u) => KEY ? u + (u.includes("?") ? "&" : "?") + "key=" + encodeURIComponent(KEY) : u;
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const fmt = (v, d = "-") => (v === null || v === undefined || v === "") ? d : v;
+const dur = (s) => s == null ? "-" : s < 60 ? `${s.toFixed(0)}초` : s < 3600 ? `${Math.floor(s / 60)}분 ${Math.floor(s % 60)}초` : `${Math.floor(s / 3600)}시간 ${Math.floor(s % 3600 / 60)}분`;
+
+async function getJSON(path) {
+  const t0 = performance.now();
+  const r = await fetch(withKey(path), {cache: "no-store"});
+  const ms = performance.now() - t0;
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
+  return [await r.json(), ms];
+}
+
+function table(el, cols, rows, emptyText = "없음") {
+  if (!rows || !rows.length) { $(el).innerHTML = `<div class="empty">${emptyText}</div>`; return; }
+  const head = cols.map((c) => `<th>${esc(c[0])}</th>`).join("");
+  const body = rows.map((r) => "<tr>" + cols.map((c) => `<td>${c[1](r)}</td>`).join("") + "</tr>").join("");
+  $(el).innerHTML = `<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+}
+function cards(el, items) {
+  $(el).innerHTML = items.map(([k, v, cls]) => `<div class="card"><div class="k">${esc(k)}</div><div class="v ${cls || ""}">${esc(v)}</div></div>`).join("");
+}
+function setStatus(ok, text) { $("dot").className = "dot " + (ok ? "ok" : "bad"); $("conn").textContent = text; }
+
+// 탭 ---------------------------------------------------------------
+document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => {
+  document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("on", x === b));
+  document.querySelectorAll("section").forEach((s) => s.classList.toggle("on", s.id === "tab-" + b.dataset.tab));
+}));
+
+// 네트워크 -----------------------------------------------------------
+async function refreshNet() {
+  try {
+    const [n, ms] = await getJSON("/api/net");
+    $("rtt").textContent = ms.toFixed(1) + " ms";
+    $("updated").textContent = new Date().toLocaleTimeString();
+    if (!n.available) { setStatus(true, "DB 파일만 보는 중"); cards("netcards", [["호스트", "없음"]]); return; }
+    setStatus(true, `호스트 ${n.bind}:${n.port}`);
+    $("uptime").textContent = dur(n.uptime_s); $("version").textContent = n.version;
+    const waiting = Object.values(n.queues).reduce((a, q) => a + q.length, 0);
+    const lag = n.loop_lag_ms.max;
+    cards("netcards", [
+      ["지금 연결", n.connections.length], ["누적 연결", n.connections_total],
+      ["진행 중인 방", n.rooms.length], ["대기 인원", waiting], ["끝난 판", n.matches_played],
+      ["받은 메시지/초", n.rate_in], ["보낸 메시지/초", n.rate_out],
+      ["루프 지연 최대 (10초)", lag + " ms", lag > 50 ? "error" : lag > 15 ? "warn" : "good"],
+      ["DB 쓰기 대기", n.store.enabled ? fmt(n.store.queue) : "DB 없음", (n.store.queue || 0) > 100 ? "warn" : ""],
+      ["DB 쓰기 실패", n.store.enabled ? fmt(n.store.failed_writes) : "-", n.store.failed_writes ? "error" : ""],
+    ]);
+    table("conns", [
+      ["주소", (c) => esc(c.peer)], ["닉네임", (c) => esc(fmt(c.nickname))], ["위치", (c) => esc(c.where)],
+      ["왕복 (ms)", (c) => fmt(c.rtt_ms)], ["접속", (c) => dur(c.age_s)], ["받은 뒤 경과", (c) => c.idle_s == null ? "-" : dur(c.idle_s)],
+      ["받음", (c) => c.msgs_in], ["보냄", (c) => c.msgs_out], ["보낼 대기", (c) => c.send_queue],
+    ], n.connections, "연결 없음");
+    table("rooms", [
+      ["판", (r) => fmt(r.match_id)], ["모드", (r) => esc(r.mode) + (r.ranked ? "" : ` <span class="chip">커스텀 ${esc(r.code)}</span>`)],
+      ["레벨", (r) => r.level_id], ["단계", (r) => esc(fmt(r.phase))], ["턴", (r) => fmt(r.turn_no)],
+      ["차례", (r) => esc(fmt(r.turn_player))], ["남은 시간", (r) => r.time_left_s == null ? "-" : r.time_left_s + "초"],
+      ["참가자 (HP, MMR)", (r) => r.players.map((p) => `<span class="chip ${p.connected ? "" : "warn"}">${esc(p.nickname)}${p.team != null ? " T" + p.team : ""} · ${fmt(p.hp)} · ${p.mmr}${p.connected ? "" : " · 끊김 " + p.disconnected_s + "초"}</span>`).join("")],
+    ], n.rooms, "진행 중인 방 없음");
+    const qrows = Object.entries(n.queues).flatMap(([mode, list]) => list.map((p) => ({mode, ...p})));
+    table("queues", [
+      ["모드", (p) => esc(p.mode)], ["닉네임", (p) => esc(p.nickname)], ["레벨", (p) => p.level],
+      ["MMR", (p) => `${p.mmr} ± ${p.sigma}`], ["기다린 시간", (p) => dur(p.waited_s)],
+    ], qrows, "대기 중인 사람 없음");
+    table("lobbies", [
+      ["코드", (l) => esc(l.code)], ["모드", (l) => esc(l.mode)], ["인원", (l) => `${l.players.length} / ${l.capacity}`],
+      ["아군 피해", (l) => l.friendly_fire ? "켬" : "끔"], ["참가자", (l) => l.players.map((p) => `<span class="chip">${esc(p)}</span>`).join("")],
+    ], n.lobbies, "커스텀 방 없음");
+  } catch (e) {
+    setStatus(false, "연결 끊김: " + e.message);
+  }
+}
+
+// DB -------------------------------------------------------------------
+async function refreshDb() {
+  try {
+    const [d] = await getJSON("/api/db");
+    if (!d.available) { cards("dbcards", [["DB", d.reason || "없음", "warn"]]); ["counts", "matches", "players", "kinds"].forEach((x) => $(x).innerHTML = ""); return; }
+    const lv = d.log_levels || {};
+    const st = d.store || {};
+    cards("dbcards", [
+      ["파일 크기", d.size_bytes != null ? (d.size_bytes / 1024).toFixed(0) + " KB" : "-"],
+      ["스키마 버전", d.schema_version], ["플레이어", d.counts.players ?? 0], ["판", d.counts.matches ?? 0],
+      ["발사", d.counts.shots ?? 0], ["로그", d.counts.event_log ?? 0],
+      ["경고 로그", lv.warn ?? 0, lv.warn ? "warn" : ""], ["오류 로그", lv.error ?? 0, lv.error ? "error" : ""],
+      ["버린 로그", fmt(st.dropped_logs), st.dropped_logs ? "warn" : ""],
+    ]);
+    table("counts", [["테이블", (r) => esc(r[0])], ["줄 수", (r) => r[1]]], Object.entries(d.counts));
+    table("matches", [
+      ["판", (m) => m.id], ["모드", (m) => esc(m.mode) + (m.ranked ? "" : ' <span class="chip">커스텀</span>')], ["레벨", (m) => m.level_id],
+      ["시작", (m) => esc(m.started_at)], ["끝", (m) => m.ended_at ? esc(m.ended_at) : '<span class="warn">진행 중 또는 중단</span>'],
+      ["이유", (m) => esc(fmt(m.end_reason))], ["승자", (m) => m.ended_at ? esc(fmt(m.winner, "무승부")) : "-"], ["발사 (거부)", (m) => `${m.shots} (${m.rejected})`],
+      ["참가자 (HP, XP, MMR 변화)", (m) => m.players.map((p) => {
+        const mmr = p.mu_before != null && p.mu_after != null ? ` · ${Math.round(p.mu_before)}→${Math.round(p.mu_after)}` : "";
+        const xp = p.xp_gain == null ? "" : ` · +${p.xp_gain}`;
+        return `<span class="chip">${esc(p.nickname)} · ${fmt(p.final_hp)}${xp}${mmr}</span>`;
+      }).join("")],
+    ], d.recent_matches, "판 기록 없음");
+    table("players", [
+      ["id", (p) => p.id], ["닉네임", (p) => esc(p.nickname) + (p.account ? "" : ' <span class="chip">손님</span>')],
+      ["레벨", (p) => p.level], ["XP", (p) => fmt(p.xp)], ["MMR", (p) => p.mmr == null ? "-" : `${p.mmr} ± ${p.sigma}`],
+      ["판 수", (p) => p.matches], ["가입", (p) => esc(p.created_at)],
+    ], d.players, "플레이어 없음");
+    table("kinds", [["종류", (k) => esc(k.kind)], ["수", (k) => k.count]], d.log_kinds || [], "로그 없음");
+  } catch (e) { /* 네트워크 쪽 상태 표시가 이미 알린다 */ }
+}
+
+// 로그 -----------------------------------------------------------------
+let lastId = null;
+let shown = 0;
+function filterQuery() {
+  const p = new URLSearchParams();
+  const v = (id) => $(id).value.trim();
+  if (v("f-kind")) p.set("kind", v("f-kind"));
+  if (v("f-nick")) p.set("nick", v("f-nick"));
+  if (v("f-match")) p.set("match", v("f-match"));
+  if (v("f-level")) p.set("level", v("f-level"));
+  return p;
+}
+function addRows(events, flash) {
+  const body = $("logrows");
+  const html = events.slice().reverse().map((e) => {
+    const data = JSON.stringify(e.data);
+    return `<tr class="${flash ? "new" : ""}"><td>${e.id}</td><td>${esc(e.at.replace("T", " ").replace("Z", ""))}</td>` +
+      `<td class="${esc(e.level)}">${esc(e.level)}</td><td><b>${esc(e.kind)}</b></td><td>${fmt(e.match_id)}</td>` +
+      `<td>${esc(fmt(e.nickname))}</td><td>${esc(fmt(e.peer))}</td><td class="data">${esc(data)}</td></tr>`;
+  }).join("");
+  body.insertAdjacentHTML("afterbegin", html);
+  while (body.rows.length > 1000) body.deleteRow(body.rows.length - 1);
+  shown = body.rows.length;
+  $("logcount").textContent = shown;
+}
+async function reloadLogs() {
+  const p = filterQuery(); p.set("limit", "300");
+  try {
+    const [r] = await getJSON("/api/events?" + p);
+    $("logrows").innerHTML = "";
+    addRows(r.events, false);
+    lastId = r.events.length ? r.events[r.events.length - 1].id : (lastId ?? 0);
+  } catch (e) { /* 다음 주기에 다시 */ }
+}
+async function pollLogs() {
+  if ($("pause").checked || lastId === null) return;
+  const p = filterQuery(); p.set("after", lastId); p.set("limit", "500");
+  try {
+    const [r] = await getJSON("/api/events?" + p);
+    if (r.events.length) { addRows(r.events, true); lastId = r.events[r.events.length - 1].id; }
+  } catch (e) { /* 다음 주기에 다시 */ }
+}
+$("apply").addEventListener("click", reloadLogs);
+["f-kind", "f-nick", "f-match"].forEach((id) => $(id).addEventListener("keydown", (ev) => { if (ev.key === "Enter") reloadLogs(); }));
+$("f-level").addEventListener("change", reloadLogs);
+
+// 주기 ---------------------------------------------------------------
+refreshNet(); refreshDb(); reloadLogs();
+setInterval(refreshNet, 1000);
+setInterval(refreshDb, 3000);
+setInterval(pollLogs, 1000);
+</script>
+</body>
+</html>

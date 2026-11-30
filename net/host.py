@@ -163,6 +163,12 @@ class Conn:
         self.bad_messages = 0
         self.drive_times: deque[float] = deque()   # 최근 1초 안의 drive 도착 시각
         self.last_error: str | None = None         # 마지막으로 보낸 error 코드 (hello 거절 로그용)
+        # 디버그 창용 통계 (net/debug.py가 읽기만 한다)
+        self.opened_at = time.monotonic()
+        self.last_recv: float | None = None        # 마지막으로 메시지를 받은 시각 (monotonic)
+        self.msgs_in = 0
+        self.msgs_out = 0
+        self.counters: "NetCounters | None" = None # 호스트 전체 합계 (Host가 붙인다)
         self.writer_task = asyncio.get_running_loop().create_task(self._write_loop())
 
     def send(self, msg: Message) -> None:
@@ -181,6 +187,9 @@ class Conn:
                     break
                 self.seq += 1
                 await write_message(self.writer, msg, self.seq)
+                self.msgs_out += 1
+                if self.counters is not None:
+                    self.counters.msgs_out += 1
         except (ConnectionError, ProtocolError) as exc:
             log.info("보내기 실패 %s: %s", self.peer, exc)
         finally:
@@ -195,6 +204,40 @@ class Conn:
         if not self.closed:
             self.out.put_nowait(None)
             self.closed = True
+
+    def received(self) -> None:
+        """메시지 하나를 받았다 (디버그 창 통계)."""
+        self.last_recv = time.monotonic()
+        self.msgs_in += 1
+        if self.counters is not None:
+            self.counters.msgs_in += 1
+
+
+class NetCounters:
+    """호스트 전체 네트워크 합계와 게임 루프 지연 (디버그 창용). 게임 루프에서만 고친다."""
+
+    def __init__(self) -> None:
+        self.started_at = time.monotonic()
+        self.msgs_in = 0
+        self.msgs_out = 0
+        self.connections_total = 0
+        # (시각, 받은 수, 보낸 수) 1초 간격 표본. 초당 메시지 수를 계산한다 (최근 10개)
+        self.samples: deque[tuple[float, int, int]] = deque(maxlen=10)
+        # (시각, 지연 초) tick 지연 표본. 최근 10초의 최대 지연을 보여 준다
+        self.lags: deque[tuple[float, float]] = deque(maxlen=400)
+
+    def sample(self, now: float) -> None:
+        """1초에 한 번 합계를 표본으로 남긴다 (tick에서 부름)."""
+        if not self.samples or now - self.samples[-1][0] >= 1.0:
+            self.samples.append((now, self.msgs_in, self.msgs_out))
+
+    def rates(self) -> tuple[float, float]:
+        """최근 표본 사이의 초당 (받은, 보낸) 메시지 수. 표본이 모자라면 0."""
+        if len(self.samples) < 2:
+            return 0.0, 0.0
+        (t0, i0, o0), (t1, i1, o1) = self.samples[0], self.samples[-1]
+        dt = max(t1 - t0, 1e-6)
+        return (i1 - i0) / dt, (o1 - o0) / dt
 
 
 @dataclass
@@ -287,7 +330,8 @@ class Host:
 
     def __init__(self, port: int = 7777, bind: str = "0.0.0.0", level_id: int | None = None,
                  seed: int | None = None, players: int = 2, store: Any = None,
-                 keep: bool = False, clock: Callable[[], float] = time.monotonic, dev_key: str | None = None):
+                 keep: bool = False, clock: Callable[[], float] = time.monotonic, dev_key: str | None = None,
+                 debug_port: int | None = None, debug_bind: str = "127.0.0.1"):
         if players < 2:
             raise ValueError("플레이어는 2명 이상이어야 합니다")
         # 예전 --players 값을 기본 모드로 바꾼다: 2명은 1대1, 4명은 4인 개인전 (S-034)
@@ -318,6 +362,12 @@ class Host:
         self.done = asyncio.Event()
         self._server: asyncio.base_events.Server | None = None
         self._tasks: set[asyncio.Task] = set()
+        # 디버그 창 (net/debug.py). debug_port가 None이면 열지 않는다
+        self.net = NetCounters()
+        self.conns: set[Conn] = set()         # 열려 있는 모든 연결 (hello 전 조회용 연결 포함)
+        self.debug_port = debug_port
+        self.debug_bind = debug_bind
+        self.debug_server: Any = None
 
     # 예전 단일 판 구조와 같은 이름으로 읽기 (테스트와 로그용) -------------------------
     @property
@@ -349,6 +399,11 @@ class Host:
         )
         self.port = self._server.sockets[0].getsockname()[1]
         self._spawn(self._tick_loop())
+        if self.debug_port is not None:
+            from net.debug import DebugServer   # 디버그 창을 쓸 때만 불러온다
+            self.debug_server = DebugServer(host=self, store=self.store, key=self.dev_key)
+            await self.debug_server.start(self.debug_bind, self.debug_port)
+            self.debug_port = self.debug_server.port
         level = f"레벨 {self.level_id} 고정" if self.level_id is not None else "레벨 매칭"
         log.info("호스트 시작: %s:%d, %s, 판당 %d명, 버전 %s",
                  self.bind, self.port, level, self.capacity, self.version)
@@ -363,6 +418,8 @@ class Host:
 
     async def stop(self) -> None:
         """서버와 모든 연결을 닫는다."""
+        if self.debug_server is not None:
+            await self.debug_server.stop()
         if self._server is not None:
             self._server.close()
         for slot in self.slots:
@@ -470,6 +527,9 @@ class Host:
         """새 연결: hello를 받아 자리를 주고, 끊길 때까지 메시지를 읽는다."""
         set_nodelay(writer)
         conn = Conn(reader, writer)
+        conn.counters = self.net
+        self.net.connections_total += 1
+        self.conns.add(conn)
         self._tasks.add(conn.writer_task)
         conn.writer_task.add_done_callback(self._tasks.discard)
         log.info("접속: %s", conn.peer)
@@ -498,6 +558,7 @@ class Host:
             self._log("disconnect", slot=slot, conn=conn, phase=phase)
             self._on_disconnect(conn)
             conn.close()
+            self.conns.discard(conn)
 
     async def _wait_hello(self, conn: Conn) -> Message | None:
         """첫 메시지를 기다린다. hello 전에 온 ping에는 pong, history_request에는 history로 답한다 (조회 전용 연결).
@@ -508,6 +569,7 @@ class Host:
         for _ in range(MAX_PROBE_PINGS + 1):
             try:
                 _, msg = await asyncio.wait_for(read_message(conn.reader), self.hello_timeout)
+                conn.received()
             except asyncio.TimeoutError:
                 conn.send(ErrorMsg("timeout", "hello를 받지 못해 연결을 끊습니다"))
                 return None
@@ -856,6 +918,7 @@ class Host:
         while not conn.closed:
             try:
                 _, msg = await read_message(conn.reader)
+                conn.received()
             except ProtocolError as exc:
                 conn.bad_messages += 1
                 if exc.code == "version" or conn.bad_messages > MAX_BAD_MESSAGES:
@@ -1115,7 +1178,12 @@ class Host:
     async def _tick_loop(self) -> None:
         """0.05초마다 제한 시간, 재접속 시간, 판 종료 후 정리, 매칭 범위 넓히기를 처리한다."""
         while True:
+            t0 = time.monotonic()
             await asyncio.sleep(TICK_INTERVAL)
+            now = time.monotonic()
+            # 예정보다 늦게 깬 만큼이 루프 지연이다 (디버그 창에 최근 최대값을 보여 줌)
+            self.net.lags.append((now, max(0.0, now - t0 - TICK_INTERVAL)))
+            self.net.sample(now)
             self._tick()
 
     def _tick(self) -> None:
@@ -1195,7 +1263,8 @@ def _make_shot_record(values: dict[str, Any]) -> Any:
 
 
 def run_host(port: int, db_path: str | None, level_id: int | None = None, seed: int | None = None,
-             players: int = 2, bind: str = "0.0.0.0", keep: bool = False, dev_key: str | None = None) -> None:
+             players: int = 2, bind: str = "0.0.0.0", keep: bool = False, dev_key: str | None = None,
+             debug_port: int | None = None, debug_bind: str = "127.0.0.1") -> None:
     """호스트를 띄우고 판이 끝날 때까지 돈다. db_path가 None이면 DB를 쓰지 않는다."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     store = None
@@ -1209,8 +1278,14 @@ def run_host(port: int, db_path: str | None, level_id: int | None = None, seed: 
 
     async def _main() -> None:
         host = Host(port=port, bind=bind, level_id=level_id, seed=seed, players=players,
-                    store=store, keep=keep, dev_key=dev_key)
-        await host.serve()
+                    store=store, keep=keep, dev_key=dev_key, debug_port=debug_port, debug_bind=debug_bind)
+        await host.start()
+        if host.debug_server is not None:
+            log.info("디버그 창: %s", host.debug_server.url)
+        try:
+            await host.done.wait()
+        finally:
+            await host.stop()
 
     try:
         asyncio.run(_main())
