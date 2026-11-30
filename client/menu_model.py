@@ -1,0 +1,237 @@
+"""메인 화면의 데이터와 문구 (06 렌더링과 UI · 메인 화면). ursina 없이 테스트한다.
+
+- ClientConfig: 이 PC에 남기는 설정과 마지막으로 받은 내 정보 (data/client.json).
+  경험치의 원본은 호스트 DB다. 여기 값은 메인 화면에 보여 주기 위한 사본이고,
+  온라인에 접속할 때마다 호스트가 보낸 profile, reward로 덮어쓴다.
+- 함수 도감 항목, 경험치 막대와 결과 문구.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import asdict, dataclass, fields
+from pathlib import Path
+
+from core import progression
+from core.levels import LEVELS, MAX_LEVEL, MIN_LEVEL, get_level
+
+ROOT = Path(__file__).resolve().parent.parent
+CONFIG_PATH = ROOT / "data" / "client.json"
+
+# 닉네임: 2~16자. 입력기를 끄고 쓰므로 (B-008) 영문, 숫자, _, - 만 받는다
+NICK_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
+NICK_MIN, NICK_MAX = 2, 16
+HOST_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789.-:"
+VOLUME_STEP = 0.1
+
+
+@dataclass
+class ClientConfig:
+    """이 PC의 설정과 마지막으로 알고 있는 내 레벨. 모르는 키나 틀린 값은 기본값으로 둔다."""
+
+    nickname: str = ""
+    host: str = "127.0.0.1"
+    port: int = 7777
+    xp: int = 0                    # 마지막으로 호스트에게 받은 누적 경험치 (표시용 사본)
+    muted: bool = False
+    bgm_volume: float = 1.0        # 0~1, 기본 음량에 곱한다
+    sfx_volume: float = 1.0
+    show_fps: bool = False
+    local_level: int = 1           # 로컬 대전에서 마지막으로 고른 레벨
+
+    @property
+    def level(self) -> int:
+        """경험치로 계산한 레벨."""
+        return progression.level_for_xp(self.xp)
+
+    @classmethod
+    def load(cls, path: Path = CONFIG_PATH) -> "ClientConfig":
+        """파일에서 읽는다. 없거나 깨졌으면 기본값 (게임은 멈추지 않는다)."""
+        cfg = cls()
+        try:
+            raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return cfg
+        if not isinstance(raw, dict):
+            return cfg
+        for f in fields(cls):
+            if f.name not in raw:
+                continue
+            value = raw[f.name]
+            default = getattr(cfg, f.name)
+            # 타입이 맞는 값만 받는다 (bool은 int의 하위 타입이라 따로 본다)
+            if isinstance(default, bool):
+                ok = isinstance(value, bool)
+            elif isinstance(default, float):
+                ok = isinstance(value, (int, float)) and not isinstance(value, bool)
+            elif isinstance(default, int):
+                ok = isinstance(value, int) and not isinstance(value, bool)
+            else:
+                ok = isinstance(value, str)
+            if ok:
+                setattr(cfg, f.name, float(value) if isinstance(default, float) else value)
+        cfg.clamp()
+        return cfg
+
+    def clamp(self) -> None:
+        """범위를 벗어난 값을 바로잡는다."""
+        self.xp = max(0, self.xp)
+        self.port = self.port if 1 <= self.port <= 65535 else 7777
+        self.bgm_volume = round(min(1.0, max(0.0, self.bgm_volume)), 2)
+        self.sfx_volume = round(min(1.0, max(0.0, self.sfx_volume)), 2)
+        self.local_level = min(MAX_LEVEL, max(MIN_LEVEL, self.local_level))
+
+    def save(self, path: Path = CONFIG_PATH) -> bool:
+        """파일에 쓴다. 실패하면 False (읽기 전용 폴더 등)."""
+        try:
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            Path(path).write_text(json.dumps(asdict(self), ensure_ascii=False, indent=2), encoding="utf-8")
+            return True
+        except OSError:
+            return False
+
+
+def nickname_error(nick: str) -> str | None:
+    """닉네임이 틀렸으면 안내 문구, 맞으면 None."""
+    if not NICK_MIN <= len(nick) <= NICK_MAX:
+        return f"닉네임은 {NICK_MIN}~{NICK_MAX}자로 적어 주세요"
+    if any(c not in NICK_CHARS for c in nick):
+        return "닉네임은 영문, 숫자, _, - 만 쓸 수 있습니다"
+    return None
+
+
+def parse_address(text: str, default_port: int = 7777) -> tuple[str, int] | None:
+    """'주소' 또는 '주소:포트'를 (주소, 포트)로. 틀리면 None."""
+    text = text.strip()
+    m = re.fullmatch(r"([A-Za-z0-9.\-]+)(?::(\d{1,5}))?", text)
+    if not m:
+        return None
+    port = int(m.group(2)) if m.group(2) else default_port
+    if not 1 <= port <= 65535:
+        return None
+    return m.group(1), port
+
+
+def wrap(text: str, width: int) -> str:
+    """띄어쓰기 기준으로 한 줄이 width 글자를 넘지 않게 줄을 바꾼다 (한 단어가 더 길면 그대로 둔다)."""
+    lines: list[str] = []
+    for para in text.split("\n"):
+        line = ""
+        for word in para.split(" "):
+            if line and len(line) + 1 + len(word) > width:
+                lines.append(line)
+                line = word
+            else:
+                line = f"{line} {word}" if line else word
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def local_levels(xp: int, dev: bool = False) -> list[int]:
+    """로컬 대전에서 고를 수 있는 레벨: 경험치로 연 레벨까지. 개발 모드면 전부."""
+    top = MAX_LEVEL if dev else progression.level_for_xp(xp)
+    return list(range(MIN_LEVEL, top + 1))
+
+
+# ---------------------------------------------------------------------------
+# 경험치 막대와 문구
+# ---------------------------------------------------------------------------
+
+
+def level_title(level: int) -> str:
+    """'Lv 2 포물선'."""
+    return f"Lv {level} {get_level(level).name}"
+
+
+def xp_text(xp: int) -> str:
+    """막대 옆 글: '50 / 250 XP' 또는 최고 레벨이면 '1300 XP · 최고 레벨'."""
+    bar = progression.xp_bar(xp)
+    if bar.span is None:
+        return f"{bar.xp} XP · 최고 레벨"
+    return f"{bar.into} / {bar.span} XP"
+
+
+def next_unlock_text(xp: int) -> str:
+    """'다음 레벨 (150 XP 남음): 삼각함수 · sin, cos'. 최고 레벨이면 모든 함수가 열렸다고."""
+    bar = progression.xp_bar(xp)
+    if bar.to_next is None:
+        return "모든 함수가 열렸습니다"
+    nxt = ENCYCLOPEDIA[bar.level]   # 다음 레벨 항목 (인덱스 = 레벨 - 1 + 1)
+    return f"다음 레벨까지 {bar.to_next} XP · {nxt.name}: {nxt.short}"
+
+
+def unlocked_text(level: int) -> str:
+    """지금 쓸 수 있는 것 한 줄 요약."""
+    spec = get_level(level)
+    parts = ["+ - * /", "t"]
+    if spec.allow_pow:
+        parts.append("**")
+    parts += sorted(spec.funcs)
+    if spec.allow_z:
+        parts.append("z(t)")
+    if spec.allow_piecewise:
+        parts.append("if-else")
+    return " ".join(parts)
+
+
+def reward_lines(xp_gain: int, xp: int, level: int, prev_level: int, outcome: str) -> list[str]:
+    """판이 끝난 뒤 결과 창 문구. outcome은 '승리', '패배', '무승부' 등."""
+    lines = [f"+{xp_gain} XP ({outcome})"]
+    if level > prev_level:
+        new = ", ".join(ENCYCLOPEDIA[lv - 1].short for lv in range(prev_level + 1, level + 1))
+        lines.append(f"레벨 업! {level_title(prev_level)} → {level_title(level)}")
+        lines.append(f"새로 열림: {new}")
+    else:
+        lines.append(f"{level_title(level)} · {xp_text(xp)}")
+    return lines
+
+
+def outcome_for(winner: int | None, my_id: int | None) -> str:
+    """내 입장에서 판 결과 이름."""
+    if winner is None:
+        return "무승부"
+    if my_id is None:
+        return "판 종료"
+    return "승리" if winner == my_id else "패배"
+
+
+# ---------------------------------------------------------------------------
+# 함수 도감
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Entry:
+    """도감 한 칸: 레벨에서 새로 열리는 것과 예시 식 (모두 그 레벨에서 통과, 테스트로 확인)."""
+
+    level: int
+    name: str
+    short: str                 # 새로 열리는 것 한 줄
+    desc: str                  # 설명
+    example: dict[str, str]    # 성분 → 식
+
+
+ENCYCLOPEDIA: tuple[Entry, ...] = (
+    Entry(1, "직선", "+ - * /, t (1차식)",
+          "포탄이 곧게 날아간다. x는 앞으로, y는 위로. 기울기를 바꿔 각도를 정한다.",
+          {"x": "20*t", "y": "5*t"}),
+    Entry(2, "포물선", "** 거듭제곱 (3차식까지)",
+          "y에 -5*t**2를 넣으면 중력처럼 떨어진다. 언덕 너머를 넘겨 칠 수 있다.",
+          {"x": "20*t", "y": "15*t - 5*t**2"}),
+    Entry(3, "삼각함수", "sin, cos",
+          "sin, cos로 출렁이는 궤적을 만든다. 장애물 사이를 물결치듯 지나간다.",
+          {"x": "20*t", "y": "10*sin(t) + 3"}),
+    Entry(4, "3D", "z(t) 입력, tan, exp, log, sqrt, abs",
+          "z(t)가 열려 옆으로 휘는 궤적을 쓸 수 있다. 정면에 없는 상대도 노린다.",
+          {"x": "20*t", "y": "15*t - 5*t**2", "z": "5*sin(2*t)"}),
+    Entry(5, "구간 함수", "a if t < b else c",
+          "시간에 따라 식을 바꾼다. 올라가다가 정해진 순간 꺾어 떨어지게 할 수 있다.",
+          {"x": "20*t", "y": "15*t if t < 2 else 30 - 5*(t - 2)", "z": "3*cos(t)"}),
+)
+assert [e.level for e in ENCYCLOPEDIA] == [lv.id for lv in LEVELS]
+
+
+def example_line(entry: Entry) -> str:
+    """'x = 20*t · y = 5*t'."""
+    return " · ".join(f"{c} = {s}" for c, s in entry.example.items())

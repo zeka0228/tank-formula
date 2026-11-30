@@ -21,8 +21,8 @@ from typing import Sequence
 
 from core import formula, levels, trajectory
 from core.protocol import (
-    Drive, ErrorMsg, Fire, FlightDone, MatchOver, MatchStart, Ready, ShotFired, ShotRejected,
-    TankStateUpdate, Turn,
+    Drive, ErrorMsg, Fire, FlightDone, MatchOver, MatchStart, QueueStatus, Ready, Reward, ShotFired,
+    ShotRejected, TankStateUpdate, Turn,
 )
 from core.rules import FUEL_PER_TURN, MAX_HP, GameState
 from core.terrain import Terrain
@@ -208,10 +208,95 @@ class DevUpdatePanel(Entity):
             application.quit()   # 자기 프로세스만 끝낸다
 
 
-class GameClient(Entity):
-    """session과 화면 요소를 잇는 컨트롤러. 매 프레임 update에서 상태를 읽어 그린다."""
+class ResultPanel(Entity):
+    """판이 끝난 뒤 가운데 결과 창: 승패, (온라인) 얻은 경험치와 레벨 업, 버튼."""
 
-    def __init__(self, session: Session, my_id: int | None = None, show_fps: bool = False):
+    def __init__(self, on_menu, on_again=None, **kwargs):
+        from ursina import Button
+        from ursina.models.procedural.quad import Quad
+        from client import theme
+
+        super().__init__(parent=camera.ui, z=-0.2, **kwargs)
+        PX = theme.PX
+        self.PX = PX
+        w, h = 620, 330
+        # 화면 전체를 옅게 덮어 결과 창에 눈이 가게 한다
+        Entity(parent=self, model="quad", scale=(window.aspect_ratio + 0.1, 1.1), color=theme.rgb(30, 60, 110, 70),
+               z=0.01)
+        theme.panel(self, (0, 0), (w * PX, h * PX), origin=(0, 0))
+        self.title = Text("", parent=self, position=(0, 100 * PX, -0.02), origin=(0, 0), scale=2.0,
+                          color=theme.ACCENT_DARK)
+        self.lines = [Text("", parent=self, position=(0, (40 - i * 36) * PX, -0.02), origin=(0, 0), scale=0.85,
+                           color=theme.TEXT, use_tags=False) for i in range(3)]
+        self.bar_w = 420 * PX
+        self.bar_bg = Entity(parent=self, model=Quad(radius=0.5, aspect=420 / 12), position=(0, -78 * PX, -0.015),
+                             scale=(self.bar_w, 12 * PX), color=theme.BAR_BG)
+        self.bar = Entity(parent=self, model="quad", origin=(-0.5, 0), position=(-self.bar_w / 2, -78 * PX, -0.02),
+                          scale=(0.0001, 12 * PX), color=theme.ACCENT)
+        self.bar_parts = [self.bar_bg, self.bar]
+        buttons = [("메인 화면으로 (Enter)", on_menu, True)]
+        if on_again is not None:
+            buttons.insert(0, ("다시 하기", on_again, False))
+        n = len(buttons)
+        for i, (text, cb, primary) in enumerate(buttons):
+            bw = 250
+            x = (i - (n - 1) / 2) * (bw + 20) * PX
+            b = Button(text=text, parent=self, position=(x, -128 * PX, -0.03), scale=(bw * PX, 52 * PX),
+                       model=Quad(radius=0.3, aspect=bw / 52),
+                       color=theme.ACCENT if primary else theme.rgb(226, 240, 255))
+            b.text_color = theme.TEXT_ON_ACCENT if primary else theme.ACCENT_DARK
+            b.text_entity.scale *= 0.85
+            b.on_click = cb
+        self.show_bar(None)
+
+    def show_bar(self, ratio: float | None) -> None:
+        """경험치 막대. None이면 숨긴다."""
+        for e in self.bar_parts:
+            e.enabled = ratio is not None
+        if ratio is not None:
+            self.bar.scale_x = max(0.0001, self.bar_w * min(1.0, max(0.0, ratio)))
+
+    def set_text(self, title: str, lines: list[str]) -> None:
+        self.title.text = title
+        for i, t in enumerate(self.lines):
+            t.text = lines[i] if i < len(lines) else ""
+
+
+class ExitConfirm(Entity):
+    """Esc: 메인 화면으로 나갈지 묻는 작은 창."""
+
+    def __init__(self, online: bool, on_yes, on_no, **kwargs):
+        from ursina import Button
+        from ursina.models.procedural.quad import Quad
+        from client import theme
+
+        super().__init__(parent=camera.ui, z=-0.2, **kwargs)
+        PX = theme.PX
+        theme.panel(self, (0, 0), (560 * PX, 200 * PX), origin=(0, 0))
+        Text("메인 화면으로 나갈까요?", parent=self, position=(0, 50 * PX, -0.02), origin=(0, 0), scale=1.2,
+             color=theme.TEXT)
+        sub = "지금 나가면 이 판은 연결 끊김 패배가 됩니다 (경험치 0)" if online else "이 판은 저장되지 않습니다"
+        Text(sub, parent=self, position=(0, 8 * PX, -0.02), origin=(0, 0), scale=0.7, color=theme.TEXT_SUB)
+        for i, (text, cb, primary) in enumerate((("나가기", on_yes, True), ("계속하기 (Esc)", on_no, False))):
+            x = (i - 0.5) * 230 * PX
+            b = Button(text=text, parent=self, position=(x, -52 * PX, -0.03), scale=(210 * PX, 50 * PX),
+                       model=Quad(radius=0.3, aspect=210 / 50),
+                       color=theme.ACCENT if primary else theme.rgb(226, 240, 255))
+            b.text_color = theme.TEXT_ON_ACCENT if primary else theme.ACCENT_DARK
+            b.text_entity.scale *= 0.85
+            b.on_click = cb
+
+
+class GameClient(Entity):
+    """session과 화면 요소를 잇는 컨트롤러. 매 프레임 update에서 상태를 읽어 그린다.
+
+    메인 화면(client/menu.py)에서 띄울 때는 audio_player(공용 소리), on_exit(메인 화면으로),
+    on_again(로컬 다시 하기), replay(화면을 만들기 전에 받은 Event), on_reward(경험치 반영)를 넘긴다.
+    on_exit가 없으면 예전처럼 결과 창 없이 판 종료 안내만 띄운다 (main.py local/join 직접 실행).
+    """
+
+    def __init__(self, session: Session, my_id: int | None = None, show_fps: bool = False,
+                 audio_player=None, on_exit=None, on_again=None, replay: Sequence = (), on_reward=None):
         super().__init__()
         self.session = session
         self.my_id = my_id
@@ -238,6 +323,12 @@ class GameClient(Entity):
         self._turn_end: float | None = None         # 이번 턴이 끝나는 시각 (time.monotonic 기준)
         self._last_turn_player: int | None = None
         self.message: str | None = None
+        self.on_exit = on_exit
+        self.on_again = on_again
+        self.on_reward = on_reward
+        self.reward: Reward | None = None
+        self.result: ResultPanel | None = None
+        self.confirm: ExitConfirm | None = None
 
         # 화면 요소
         self.cam = CameraRig()
@@ -252,7 +343,7 @@ class GameClient(Entity):
         self.ghost_line = scene.PathLine(scene.GHOST_COLOR, spacing=1.0, thickness=3)
         self.banner = Banner(y=0.12)
         # 소리: BGM은 창이 뜨면 바로 깔고, 효과음은 Event와 조작에 맞춰 낸다
-        self.audio = audio.AudioPlayer()
+        self.audio = audio_player if audio_player is not None else audio.AudioPlayer()
         self.audio.start_bgm()
         self.fps_text = Text("", parent=camera.ui, position=(window.aspect_ratio / 2 - 0.3, -0.22), scale=0.6,
                              enabled=show_fps)
@@ -266,6 +357,9 @@ class GameClient(Entity):
         if state is not None:
             self._ensure_world(state)
             self.cam.snap()
+        # 화면을 만들기 전에 받은 Event (온라인: 매칭 화면에서 받은 match_start, turn)를 다시 처리한다
+        for ev in replay:
+            self.on_event(ev)
 
     # session 읽기 -------------------------------------------------------------
     def _state(self) -> GameState | None:
@@ -332,8 +426,17 @@ class GameClient(Entity):
             self.panel.flash(f"발사 거부: {first.message}" if first else "발사가 거부되었습니다")
             self.audio.play("error")
         elif isinstance(ev, ErrorMsg):
+            if state is not None and state.phase == "over" and ev.code in ("disconnected", "failed"):
+                return   # 판이 끝나 호스트가 연결을 닫은 것은 오류가 아니다
             self.panel.flash(ev.message)
             self.audio.play("error")
+        elif isinstance(ev, Reward):
+            self.reward = ev
+            if self.on_reward is not None:
+                self.on_reward(ev)
+            self._fill_result()
+        elif isinstance(ev, QueueStatus):
+            pass
         elif isinstance(ev, ShotFired):
             self._start_flight(ev, state)
         elif isinstance(ev, MatchOver):
@@ -416,6 +519,55 @@ class GameClient(Entity):
         else:
             self.message = "판이 끝났습니다"
 
+    # 결과 창과 나가기 ------------------------------------------------------------
+    def _fill_result(self) -> None:
+        """결과 창의 글과 경험치 막대를 채운다 (reward가 늦게 와도 다시 부른다)."""
+        if self.result is None:
+            return
+        from client import menu_model as mm
+        from core import progression
+
+        state = self._state()
+        winner = state.winner if state is not None else None
+        title = self.message or "판이 끝났습니다"
+        if self.reward is not None:
+            r = self.reward
+            outcome = mm.outcome_for(winner, self.my_id)
+            self.result.set_text(title, mm.reward_lines(r.xp_gain, r.xp, r.level, r.prev_level, outcome))
+            self.result.show_bar(progression.xp_bar(r.xp).ratio)
+        elif self.my_id is not None:
+            self.result.set_text(title, ["경험치를 받는 중…", "(호스트에 DB가 없으면 경험치가 쌓이지 않습니다)"])
+        else:
+            self.result.set_text(title, ["로컬 대전은 경험치가 쌓이지 않습니다", "온라인 매칭에서 레벨을 올려 보세요"])
+
+    def _show_result(self) -> None:
+        """판이 끝나고 마지막 포탄 연출이 끝나면 결과 창을 띄운다."""
+        if self.result is not None or self.on_exit is None:
+            return
+        self._close_confirm()
+        self.panel.blur()
+        self.result = ResultPanel(on_menu=self.exit_to_menu, on_again=self.on_again)
+        self._fill_result()
+
+    def exit_to_menu(self) -> None:
+        """메인 화면으로 돌아간다 (실제 전환은 메인 화면 관리자가 다음 프레임에 한다)."""
+        if self.on_exit is not None:
+            self.audio.play("click")
+            self.on_exit()
+
+    def _toggle_confirm(self) -> None:
+        """Esc: 나가기 확인 창을 열거나 닫는다."""
+        if self.confirm is not None:
+            self._close_confirm()
+            return
+        self.confirm = ExitConfirm(self.my_id is not None, on_yes=self.exit_to_menu, on_no=self._close_confirm)
+
+    def _close_confirm(self) -> None:
+        if self.confirm is not None:
+            from ursina import destroy
+            destroy(self.confirm)
+            self.confirm = None
+
     # 조작 ----------------------------------------------------------------------
     def fire(self) -> None:
         """입력한 식으로 발사 Command를 보낸다."""
@@ -440,6 +592,11 @@ class GameClient(Entity):
         """단축키. 입력칸에 포커스가 있으면 글자 키는 조작으로 쓰지 않는다."""
         typing = self.panel.any_active()
         state = self._state()
+        if self.result is not None:
+            # 결과 창이 떠 있으면 Enter만 받는다 (메인 화면으로)
+            if key == "enter":
+                self.exit_to_menu()
+            return
         if key == "space" and not typing and state is not None and state.phase == "lobby":
             ids = [t.id for t in state.tanks] if self.my_id is None else [self.my_id]
             for pid in ids:
@@ -453,7 +610,11 @@ class GameClient(Entity):
         elif key == "tab" and not typing:
             self.panel.focus("x")
         elif key == "escape":
-            self.panel.blur()
+            if typing or self.on_exit is None:
+                self.panel.blur()
+            elif self.result is None:
+                self._toggle_confirm()
+
 
     def _drive(self, state: GameState) -> None:
         """WASD를 20 Hz drive Command로 보낸다. 입력칸 포커스 중에는 무시한다."""
@@ -619,7 +780,11 @@ class GameClient(Entity):
         if state.phase == "lobby":
             self.banner.show("Space를 누르면 시작합니다")
         elif state.phase == "over":
-            self.banner.show(self.message or "판이 끝났습니다")
+            if self.on_exit is not None and self.flight is None:
+                self.banner.show(None)
+                self._show_result()
+            elif self.result is None:
+                self.banner.show(self.message or "판이 끝났습니다")
         else:
             self.banner.show(None)
 

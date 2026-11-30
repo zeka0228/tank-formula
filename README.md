@@ -18,6 +18,7 @@ pip은 requirements 파일을 시스템 기본 인코딩(한국어 Windows는 cp
 ## 실행
 
 ```powershell
+python -X utf8 -I main.py                                    # 메인 화면 (로컬, 온라인 매칭, 도감, 설정)
 python -X utf8 -I main.py local                              # 같은 PC 2인 대전
 python -X utf8 -I main.py host --port 7777 --db data/tank.db --keep # 호스트 서버 (레벨 매칭)
 python -X utf8 -I main.py join <호스트 IP> --port 7777 --name A
