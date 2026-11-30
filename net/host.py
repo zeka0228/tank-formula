@@ -65,6 +65,7 @@ from core.protocol import (
     Ready,
     Reward,
     RoomInfo,
+    ModuleState,
     ShotFired,
     ShotRejected,
     Signup,
@@ -509,6 +510,11 @@ class Host:
                                     "amount": d.amount, "hp": d.hp} for d in ev.damages],
                           armor=ev.armor)
                 self._log_armor(room, shooter, ev, st.turn_no if st else None)
+            elif isinstance(ev, ModuleState):
+                # 부위 파손 상태 변화 (S-044): 맞아서 부서짐, 수리 키트, 응급 수리
+                who = room.slots[ev.id] if 0 <= ev.id < len(room.slots) else None
+                self._log("module_state", slot=who, room=room, turn_no=st.turn_no if st else None, tank=ev.id,
+                          broken=list(ev.broken), changed=list(ev.changed), reason=ev.reason, kits=ev.kits)
             elif isinstance(ev, ShotRejected):
                 self._log("shot_rejected", slot=sender, room=room, level="warn",
                           errors=[{"component": e.component, "code": e.code, "message": e.message}
@@ -535,7 +541,7 @@ class Host:
                       part=hit.part, face=hit.face, angle=hit.angle)
         amount = next((d.amount for d in ev.damages if d.id == tid), 0)
         if hit.ricochet:
-            self._log("ricochet", **common)
+            self._log("ricochet", amount=amount, **common)
             return
         if hit.crit:
             self._log("critical_hit", multiplier=hit.multiplier, amount=amount, **common)

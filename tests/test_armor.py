@@ -11,7 +11,7 @@ from dataclasses import replace
 import pytest
 
 from core import armor, levels, rules, trajectory
-from core.protocol import Fire, FlightDone, Ready, ShotFired, ShotRejected, Turn, decode, encode
+from core.protocol import Fire, FlightDone, ModuleState, Ready, Repair, ShotFired, ShotRejected, Turn, decode, encode
 from core.types import ShotSpec, TankState
 
 # 정면이 월드 -x인 탱크 (yaw 180)
@@ -60,7 +60,7 @@ def test_flat_shot_on_glacis_ricochets():
     hit = armor.resolve(TANK, at(1.55, 0.8, 0.0), d(-1, 0, 0))
     assert (hit.part, hit.face, hit.ricochet) == ("hull", "front", True)
     assert hit.angle == pytest.approx(75.0, abs=0.01)
-    assert armor.hit_damage(hit) == 0 and hit.module == ""
+    assert armor.hit_damage(hit) == 10 and hit.module == ""      # 도탄도 크게 줄어든 피해는 들어간다 (S-044)
 
 
 def test_glacis_penetrates_when_descending():
@@ -146,7 +146,7 @@ def test_messages():
     ric = armor.resolve(TANK, at(1.55, 0.8, 0.0), d(-1, 0, 0))
     assert armor.hit_message(ric).startswith("도탄!") and "75°" in armor.hit_message(ric)
     assert armor.effects_message(("turret", "tracks"), 22) == \
-        "궤도 파손: 이번 턴 이동 불가 · 조준경 파손: 미리보기 없음"
+        "궤도 파손: 이동 불가 · 조준경 파손: 미리보기 없음"
     assert armor.effects_message(("barrel",), 22) == "포신 파손: 비용 한도 16"
     assert armor.effects_message(()) == ""
 
@@ -237,40 +237,89 @@ def test_tangent_matches_derivative():
     assert v == pytest.approx((0.0, -10.0, 9.0), abs=1e-3)
 
 
-def test_ricochet_no_damage_no_explosion(flat):
-    """정면 경사 장갑에 수평으로 맞으면 도탄: 아무도 피해를 받지 않는다 (범위 피해도 없음)."""
+def test_ricochet_small_damage_no_explosion(flat):
+    """정면 경사 장갑에 수평으로 맞으면 도탄: 맞은 탱크만 10 (50 × 0.2), 폭발과 범위 피해, 부위 파손은 없다."""
     # 낮게 (1.8 → 0.9 m) 쏘되 거의 수평: 경사 장갑에 맞도록 상대를 조금 낮춰 둔다
     s = duel(3, target_pos=(10.0, 0.9, 0.0))
     s, ev = fire(s, "20*t", "0")
     shot = ev[0]
     assert shot.impact.kind == "tank"
-    assert shot.armor.part == "hull" and shot.armor.ricochet
-    assert shot.damages == ()
+    assert shot.armor.part == "hull" and shot.armor.ricochet and shot.armor.multiplier == 0.2
+    assert [(d.id, d.amount) for d in shot.damages] == [(1, 10)]
+    assert len(ev) == 1 and s.modules[1] == ()
 
 
-def test_tracks_break_stops_next_turn(flat):
-    """궤도에 맞은 탱크는 다음 자기 턴에 연료 0, Turn.effects로 알린다. 그다음 턴엔 풀린다."""
+def pass_turn(s, now):
+    """지금 차례를 시간 초과로 넘긴다. 나온 Event도 돌려준다."""
+    s = replace(s, deadline=now - 0.5, phase="aim")
+    return rules.advance_time(s, now)
+
+
+def test_tracks_stay_broken_until_repaired(flat):
+    """궤도 파손은 저절로 낫지 않는다: 키트로 고칠 때까지 자기 턴마다 이동 불가 (S-044, 응급 수리 없음)."""
     s = duel(3, target_pos=(10.0, 1.3, 1.2))     # 포신 높이의 수평 사격이 오른쪽 궤도 높이로 가게
     s, ev = fire(s, "20*t", "0")
-    shot = ev[0]
+    shot, hit_ev = ev[0], ev[1]
     assert shot.armor.part == "tracks" and shot.armor.module == "tracks"
+    assert isinstance(hit_ev, ModuleState) and hit_ev.reason == "hit" and hit_ev.broken == ("tracks",)
     assert s.modules[1] == ("tracks",)
     for pid in (0, 1):
         s, ev2 = rules.apply(s, FlightDone(pid, s.turn_no), 2.0)
     turn = next(e for e in ev2 if isinstance(e, Turn))
-    assert turn.player == 1 and turn.effects == ("tracks",)
-    assert s.tank(1).fuel == 0.0 and s.effects == ("tracks",) and s.modules[1] == ()
-    # 1번이 시간 초과로 턴을 넘기고, 0번 다음 1번 차례가 오면 효과가 없다
-    s, _ = rules.advance_time(s, 1000.0)
-    s, _ = rules.advance_time(s, 2000.0)
+    assert turn.player == 1 and turn.effects == ("tracks",) and s.tank(1).fuel == 0.0
+    now = 100.0
+    for _ in range(3):           # 몇 바퀴가 돌아도 그대로
+        s, _ = pass_turn(s, now)
+        s, more = pass_turn(s, now + 50)
+        now += 100
+        assert s.turn_player == 1 and s.effects == ("tracks",) and s.tank(1).fuel == 0.0
+        assert not any(isinstance(e, ModuleState) for e in more)
+    # 키트로 고치면 풀린다
+    s, ev = rules.apply(s, Repair(1), s.deadline - 1)
+    assert ev[0].reason == "repair" and s.modules[1] == ()
+    s, _ = pass_turn(s, now)
+    s, _ = pass_turn(s, now + 50)
     assert s.turn_player == 1 and s.effects == () and s.tank(1).fuel == rules.FUEL_PER_TURN
+
+
+def test_repair_kit(flat):
+    """R 수리: 부서진 부위를 모두 바로 고치고, 연료를 5 m 쓰고, 키트가 하나 준다. 발사는 그대로 된다."""
+    s = duel(3)
+    s = replace(s, modules=(("barrel", "turret"), ()), turn_player=1)
+    s, _ = pass_turn(s, 1.0)
+    assert s.turn_player == 0 and s.effects == ("barrel", "turret")
+    s, ev = rules.apply(s, Repair(0), s.deadline - 1)
+    state_ev = ev[0]
+    assert isinstance(state_ev, ModuleState) and state_ev.reason == "repair"
+    assert state_ev.changed == ("barrel", "turret") and state_ev.broken == () and state_ev.kits == 0
+    assert s.modules[0] == () and s.effects == () and s.tank(0).fuel == rules.FUEL_PER_TURN - armor.REPAIR_FUEL
+    # 고쳤으니 원래 한도(22)로 복잡한 식도 쏠 수 있다
+    big = ("9*t+sin(t)", "10*t-5*t**2")     # 비용 19: 포신 파손 한도 16은 넘고 원래 한도 22 안
+    s2, ev = fire(s, *big, now=s.deadline - 1)
+    assert isinstance(ev[0], ShotFired)
+    # 고칠 게 없으면 거부
+    s3, ev = rules.apply(s, Repair(0), s.deadline - 1)
+    assert ev[0].code == "no_damage"
+    # 키트를 다 쓰면 거부 (기본 1개를 이미 썼다)
+    s4 = replace(s, modules=(("tracks",), ()))
+    s4, ev = rules.apply(s4, Repair(0), s.deadline - 1)
+    assert ev[0].code == "no_kits" and s4.modules[0] == ("tracks",)
+    # 수리 아이템을 주우면 (아이템 드롭 시스템) 다시 쓸 수 있다. 궤도를 고치면 막혀 있던 연료가 풀린다
+    s4 = replace(s4, tanks=(replace(s4.tanks[0], fuel=0.0), s4.tanks[1]), effects=("tracks",))
+    s4, ev = rules.add_repair_kits(s4, 0)
+    assert ev[0].reason == "kit" and ev[0].kits == 1
+    s4, ev = rules.apply(s4, Repair(0), s.deadline - 1)
+    assert ev[0].reason == "repair" and s4.tank(0).fuel == rules.FUEL_PER_TURN - armor.REPAIR_FUEL
+    # 자기 차례가 아니면 거부
+    _, ev = rules.apply(s, Repair(1), s.deadline - 1)
+    assert ev[0].code == "not_your_turn"
 
 
 def test_barrel_break_lowers_cost_cap(flat):
     """포신 파손 다음 턴에는 비용 한도가 22 → 16. 넘는 식은 호스트가 거부한다."""
     s = duel(3)
     s = replace(s, modules=(("barrel",), ()), turn_player=1)
-    s, _ = rules.advance_time(replace(s, deadline=0.5, phase="aim"), 1.0)   # 1번 턴을 넘겨 0번 차례로
+    s, _ = pass_turn(s, 1.0)   # 1번 턴을 넘겨 0번 차례로
     assert s.turn_player == 0 and s.effects == ("barrel",)
     big = ("8.8*t + sin(t) + cos(t) + sin(2*t)", "10.35*t - 5*t**2 + sin(3*t) + cos(4*t)")
     s2, ev = fire(s, *big, now=s.deadline - 1)
@@ -292,4 +341,4 @@ def test_no_module_on_spared_ally(flat):
     s = replace(s, tanks=tuple(tanks), turn_player=0)
     s, ev = fire(s, "20*t", "0")
     assert ev[0].armor is not None and ev[0].armor.module == "tracks"
-    assert ev[0].damages == () and s.modules[2] == ()
+    assert ev[0].damages == () and s.modules[2] == () and len(ev) == 1

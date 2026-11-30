@@ -177,6 +177,14 @@ class Turret:
 
 
 @dataclass(frozen=True)
+class Repair:
+    """수리 키트로 부서진 부위를 모두 고친다 (R, S-044). 자기 차례, 발사 전에만. 연료를 5 m 쓴다."""
+
+    type: ClassVar[str] = "repair"
+    player_id: int
+
+
+@dataclass(frozen=True)
 class Fire:
     """수식 발사. turn_no가 현재 턴과 다르면 중복 발사로 보고 무시한다."""
 
@@ -348,6 +356,21 @@ class ShotFired:
 
 
 @dataclass(frozen=True)
+class ModuleState:
+    """탱크 하나의 부위 파손 상태가 바뀜 (S-044). 맞아서 부서짐, 수리 키트로 고침, 수리 아이템으로 키트가 늘어남.
+
+    broken은 바뀐 뒤 부서져 있는 부위 전체, changed는 이번에 부서지거나 고쳐진 부위.
+    """
+
+    type: ClassVar[str] = "module_state"
+    id: int                      # 탱크 id
+    broken: tuple[str, ...]      # 지금 부서진 부위: "tracks", "barrel", "turret"
+    changed: tuple[str, ...]     # 이번에 바뀐 부위
+    reason: str                  # "hit" | "repair" | "kit" (수리 아이템을 주워 키트가 늘어남)
+    kits: int                    # 남은 수리 키트
+
+
+@dataclass(frozen=True)
 class MatchOver:
     """판 종료. 무승부(동시 HP 0)면 winner는 None.
 
@@ -507,16 +530,17 @@ class PlayerLeft:
 # ---------------------------------------------------------------------------
 
 # rules.apply가 받는 입력
-Command = Union[Ready, Drive, Aim, Turret, Fire, FlightDone]
+Command = Union[Ready, Drive, Aim, Turret, Repair, Fire, FlightDone]
 
 # rules.apply가 돌려주는 출력
-Event = Union[MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired, MatchOver, ErrorMsg, PlayerLeft]
+Event = Union[MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired, MatchOver, ErrorMsg, PlayerLeft, ModuleState]
 
-ClientMessage = Union[Hello, Ready, Drive, Aim, Turret, Fire, FlightDone, Ping, StatsRequest, HistoryRequest,
+ClientMessage = Union[Hello, Ready, Drive, Aim, Turret, Repair, Fire, FlightDone, Ping, StatsRequest, HistoryRequest,
                       Signup, Login, ProfileUpdate, DevSetXp]
 HostMessage = Union[
     Welcome, MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired,
     MatchOver, Pong, ErrorMsg, Profile, Stats, QueueStatus, Reward, History, Account, RoomInfo, PlayerLeft,
+    ModuleState,
 ]
 Message = Union[ClientMessage, HostMessage]
 
