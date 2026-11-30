@@ -427,3 +427,12 @@ def test_drive_chunks_respect_rule_limit():
     assert sum(app.drive_chunks(3.0)) == pytest.approx(0.5)
     assert all(c <= 0.1 + 1e-12 for c in app.drive_chunks(3.0))
     assert app.drive_chunks(0) == []
+
+
+def test_center_line_by_phase():
+    """판이 끝나면 차례 대신 승자를 보여 준다 (B-004 회귀)."""
+    assert hud.center_line("aim", 3, "A") == "턴 3 · A의 차례"
+    assert hud.center_line("flying", 3, "A") == "턴 3 · A의 차례"
+    assert hud.center_line("over", 3, "A", "B") == "판 종료 · B 승리"
+    assert hud.center_line("over", 3, "A", None) == "판 종료 · 무승부"
+    assert hud.center_line("lobby", 0, "A") == "준비 중"

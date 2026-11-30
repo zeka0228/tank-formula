@@ -29,6 +29,21 @@ def turn_line(turn_no: int, name: str) -> str:
     return f"턴 {turn_no} · {name}의 차례"
 
 
+def center_line(phase: str, turn_no: int, turn_name: str, winner_name: str | None = None) -> str:
+    """상단 가운데 큰 줄을 단계에 맞게 고른다 (B-004).
+
+    - lobby: `준비 중`
+    - over: `판 종료 · A 승리` 또는 `판 종료 · 무승부` (규칙은 over에서도 turn_player를 그대로 두므로
+      차례 이름을 쓰면 끝난 판인데도 "A의 차례"로 보인다)
+    - 그 밖(aim, flying): `턴 7 · A의 차례`
+    """
+    if phase == "lobby":
+        return "준비 중"
+    if phase == "over":
+        return f"판 종료 · {winner_name} 승리" if winner_name else "판 종료 · 무승부"
+    return turn_line(turn_no, turn_name)
+
+
 def seconds_text(remaining: float | None) -> str:
     """남은 시간 배지: 올림한 초. 모르면 빈 문자열."""
     if remaining is None:
@@ -133,9 +148,12 @@ class TopHud(Entity):
         self.level_text = Text("", parent=self, position=(0, top - 46 * PX), origin=(0, 0), scale=0.62,
                                color=color.rgb32(190, 200, 215))
 
-    def set_values(self, tanks, max_hp: int, turn_no: int, turn_name: str, remaining: float | None,
+    def set_values(self, tanks, max_hp: int, center_text: str, remaining: float | None,
                    level_text: str, my_id: int | None = None) -> None:
-        """표시할 값을 한꺼번에 반영한다. tanks는 (id, name, hp) 목록 (앞의 두 대만 표시)."""
+        """표시할 값을 한꺼번에 반영한다. tanks는 (id, name, hp) 목록 (앞의 두 대만 표시).
+
+        center_text는 center_line()으로 만든 가운데 줄이다.
+        """
         for k in range(2):
             if k < len(tanks):
                 tid, name, hp = tanks[k]
@@ -146,7 +164,7 @@ class TopHud(Entity):
             else:
                 self.names[k].text = ""
                 self.hp_texts[k].text = ""
-        self.turn_text.text = turn_line(turn_no, turn_name)
+        self.turn_text.text = center_text
         # 배지는 가운데 글 오른쪽 끝에 붙인다
         self.turn_text.x = -36 * PX
         self.badge.x = self.turn_text.x + self.turn_text.width / 2 + 40 * PX
