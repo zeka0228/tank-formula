@@ -66,6 +66,7 @@ from core.protocol import (
     Reward,
     RoomInfo,
     ModuleState,
+    ItemsUpdate,
     ShotFired,
     ShotRejected,
     Signup,
@@ -527,6 +528,17 @@ class Host:
                 self._log("match_over", room=room, winner=ev.winner,
                           winner_nickname=room.slots[ev.winner].name if ev.winner is not None else None,
                           detail=ev, final_hp={s.name: st.tanks[s.id].hp for s in room.slots} if st else None)
+            elif isinstance(ev, ItemsUpdate):
+                # 아이템 드롭 (15): 떨어짐과 주움만 남긴다 (공격력 증가 턴이 주는 것은 turn 기록으로 충분)
+                if ev.dropped:
+                    self._log("item_drop", room=room, turn_no=st.turn_no if st else None,
+                              items=[{"id": it.id, "kind": it.kind, "pos": it.pos}
+                                     for it in ev.items if it.id in ev.dropped])
+                if ev.picked is not None:
+                    who = room.slots[ev.picked.tank_id] if 0 <= ev.picked.tank_id < len(room.slots) else None
+                    self._log("item_pickup", slot=who, room=room, turn_no=st.turn_no if st else None,
+                              item=ev.picked.item_id, kind=ev.picked.kind, hp=ev.picked.hp,
+                              boost=ev.picked.boost)
             elif isinstance(ev, ErrorMsg):
                 self._log("game_error", slot=sender, room=room, level="warn", code=ev.code, message=ev.message)
 
@@ -765,6 +777,9 @@ class Host:
             return
         now = self.clock()
         conn.send(MatchStart(st.seed, st.level_id, st.tanks, st.turn_player, st.teams, st.friendly_fire))
+        if st.items or any(st.boosts):
+            # 아이템 드롭 (15): 맵 위 아이템과 공격력 증가를 통째로 다시 보낸다
+            conn.send(rules.items_update(st))
         if st.phase == "aim":
             remaining = max(0.0, (st.deadline or now) - now)
             conn.send(Turn(st.turn_player, st.turn_no, remaining))

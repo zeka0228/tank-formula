@@ -10,6 +10,7 @@ import pytest
 
 from core import protocol as p
 from core.types import FormulaError, Impact, ShotSpec, TankState
+from core.items import ItemDrop, ItemPickup
 
 TANK_A = TankState(id=0, name="A", pos=(-30.0, 2.5, 0.0), yaw=0.0, hp=100, fuel=15.0)
 TANK_B = TankState(id=1, name="탱크B", pos=(30.0, 1.25, -4.0), yaw=180.0, hp=70, fuel=0.0)
@@ -56,6 +57,8 @@ SAMPLES = [
     p.Reward(xp_gain=100, xp=160, level=2, prev_level=1),
     p.RoomInfo(code="AB12", mode="team", members=("가나", "bob"), capacity=4, owner="가나", friendly_fire=False),
     p.PlayerLeft(id=3),
+    p.ItemsUpdate(items=(ItemDrop(id=0, kind="heal", pos=(1.0, 2.0, 3.0)),), boosts=(0, 2), dropped=(0,),
+                  picked=ItemPickup(tank_id=1, item_id=4, kind="boost", pos=(0.5, 1.0, -2.0), hp=60, boost=3)),
     p.HistoryRequest(nickname="alpha", limit=10),
     p.History(
         nickname="alpha", found=True, level=2, xp=200, wins=1, losses=1, draws=0, shots=6, hits=2,

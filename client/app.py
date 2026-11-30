@@ -19,10 +19,10 @@ import math
 import time as _time
 from typing import Sequence
 
-from core import armor, formula, levels, trajectory
+from core import armor, formula, items, levels, trajectory
 from core.protocol import (
-    Drive, ErrorMsg, Fire, FlightDone, MatchOver, MatchStart, ModuleState, PlayerLeft, QueueStatus, Ready, Repair,
-    Reward, ShotFired, ShotRejected, TankStateUpdate, Turn, Turret,
+    Drive, ErrorMsg, Fire, FlightDone, ItemsUpdate, MatchOver, MatchStart, ModuleState, PlayerLeft, QueueStatus,
+    Ready, Repair, Reward, ShotFired, ShotRejected, TankStateUpdate, Turn, Turret,
 )
 from core.rules import FUEL_PER_TURN, MAX_HP, GameState, clamp_turret
 from core.terrain import Terrain
@@ -31,7 +31,7 @@ from dataclasses import replace
 from core.types import LevelSpec, ShotSpec, TankState, Vec3
 from session import Session
 
-from client import audio, effects, scene, theme, winime
+from client import audio, effects, items_view, scene, theme, winime
 
 DRIVE_HZ = 20.0            # drive 전송 주기 (06 · 입력 규칙)
 PREVIEW_INTERVAL = 0.1     # 탱크가 움직일 때 미리보기를 다시 계산하는 최소 간격 (초)
@@ -404,6 +404,8 @@ class GameClient(Entity):
         # 내 탱크의 부서진 부위와 수리 키트 (연료 패널 아래, 고칠 때까지 계속 보인다)
         self.status_text = Text("", parent=camera.ui, position=(-window.aspect_ratio / 2 + 0.03, 0.05),
                                 origin=(-0.5, 0.5), scale=0.75, color=theme.DANGER)
+        # 맵 위 아이템 (15 아이템 드롭). 호스트가 보낸 items 메시지에 맞춘다
+        self.items_layer = items_view.ItemsLayer()
         # 소리: BGM은 창이 뜨면 바로 깔고, 효과음은 Event와 조작에 맞춰 낸다
         self.audio = audio_player if audio_player is not None else audio.AudioPlayer()
         self.audio.start_bgm()
@@ -465,6 +467,8 @@ class GameClient(Entity):
             t.id: scene.TankView(t.id, t.name, color_index(t.id, state.teams)) for t in state.tanks
         }
         self.shown_hp = {t.id: t.hp for t in state.tanks}
+        self.items_layer.clear()
+        self.items_layer.sync(getattr(state, "items", ()))
         self.panel.set_level(self.level, state.level_id)
         self._preview_dirty = True
 
@@ -520,6 +524,26 @@ class GameClient(Entity):
             self._finish_match(ev, state)
         elif isinstance(ev, TankStateUpdate):
             self._preview_dirty = True
+        elif isinstance(ev, ItemsUpdate):
+            self._on_items(ev, state)
+
+    def _on_items(self, ev: ItemsUpdate, state: GameState | None) -> None:
+        """아이템 드롭 (15): 상자를 맞추고, 새로 떨어지면 알림, 누가 주우면 연출과 안내."""
+        self.items_layer.sync(ev.items, ev.dropped)
+        if ev.dropped:
+            kinds = ", ".join(items.ITEM_NAMES.get(it.kind, it.kind) for it in ev.items if it.id in ev.dropped)
+            self.panel.flash(f"아이템이 떨어졌습니다: {kinds}")
+            self.audio.play("turn")
+        p = ev.picked
+        if p is None:
+            return
+        self.items_layer.picked(p.kind, p.pos)
+        if p.kind == "heal":
+            self.shown_hp[p.tank_id] = p.hp
+        mine = state is not None and p.tank_id == self.control_id(state)
+        name = state.tanks[p.tank_id].name if state is not None and p.tank_id < len(state.tanks) else None
+        self.panel.flash(items.pickup_message(p.kind, name, mine, self.kits.get(p.tank_id)))
+        self.audio.play("click")
 
     def _on_turn_effects(self, ev: Turn) -> None:
         """부위 파손 (14): 이번 턴 효과를 패널과 안내에 반영한다. 부서진 모습은 고칠 때까지 그대로 둔다."""
@@ -945,7 +969,10 @@ class GameClient(Entity):
         winner_name = state.tank(state.winner).name if state.winner is not None else None
         if state.teams and state.winner is not None:
             winner_name = "AB"[state.team_of(state.winner)] + "팀"     # 팀전은 이긴 팀 이름
-        self.hud.set_values([(t.id, t.name, self.shown_hp.get(t.id, t.hp)) for t in state.tanks], MAX_HP,
+        boosts = getattr(state, "boosts", ()) or (0,) * len(state.tanks)
+        # 공격력 증가가 남은 탱크는 카드 이름 뒤에 "공격↑n" (15)
+        hud_names = [t.name + (f" · {items.boost_tag(boosts[t.id])}" if boosts[t.id] > 0 else "") for t in state.tanks]
+        self.hud.set_values([(t.id, hud_names[t.id], self.shown_hp.get(t.id, t.hp)) for t in state.tanks], MAX_HP,
                             center_line(state.phase, state.turn_no, turn_name, winner_name), remaining,
                             level_line(state.level_id, self.level.name if self.level else None,
                                        cap.cost_cap if (cap := turn_level(self.level, self.turn_effects)) else None),
@@ -959,6 +986,8 @@ class GameClient(Entity):
         self.minimap.set_tanks([(t.id, color_index(t.id, state.teams), t.pos, t.yaw) for t in state.tanks
                                 if t.hp > 0 or self.shown_hp.get(t.id, 0) > 0])
         self.minimap.set_view(me.pos, self.cam.view_yaw_world)
+        self.minimap.set_items([(iid, items_view.item_rgb(kind), x, z)
+                                for iid, kind, x, z in items_view.map_dots(getattr(state, "items", ()))])
         # 거리 안내는 가장 가까운 적 (팀전에서 아군은 빼고)
         others = [t for t in state.tanks if t.id != me.id and t.hp > 0
                   and not (state.teams and state.team_of(t.id) == state.team_of(me.id))]

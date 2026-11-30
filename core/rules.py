@@ -20,7 +20,7 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Literal
 
-from core import armor, formula, levels, trajectory
+from core import armor, formula, items, levels, trajectory
 from core.protocol import (
     Aim,
     Command,
@@ -30,6 +30,7 @@ from core.protocol import (
     Event,
     Fire,
     FlightDone,
+    ItemsUpdate,
     MatchOver,
     MatchStart,
     PlayerLeft,
@@ -44,6 +45,7 @@ from core.protocol import (
 )
 from core.terrain import Terrain
 from core.armor import ArmorHit
+from core.items import ItemDrop, ItemPickup
 from core.types import TankState, Vec3
 
 # 수치 (05 · 수치, 모두 추측 값이라 C가 조정할 수 있다)
@@ -99,6 +101,10 @@ class GameState:
     modules: tuple[tuple[str, ...], ...] = ()  # 탱크별 부서진 부위. 고칠 때까지 자기 턴마다 효과가 붙는다 (S-044)
     effects: tuple[str, ...] = ()              # 지금 차례인 탱크에 붙은 효과 ("tracks", "barrel", "turret")
     repair_kits: tuple[int, ...] = ()          # 탱크별 남은 수리 키트. 비어 있으면 모두 armor.REPAIR_KITS
+    # 아래는 15 아이템 드롭에서 추가
+    items: tuple[ItemDrop, ...] = ()           # 지금 맵 위에 있는 아이템
+    boosts: tuple[int, ...] = ()               # 탱크별 남은 공격력 증가 턴 (비어 있으면 모두 0)
+    next_item: int = 0                         # 다음에 떨어질 아이템의 id
 
     def tank(self, tank_id: int) -> TankState:
         """id로 탱크를 찾는다. 탱크 id는 tanks 안의 위치와 같다."""
@@ -252,6 +258,7 @@ def new_match(seed: int, level_id: int, names: list[str], teams: tuple[int, ...]
         ack_seqs=(0,) * len(tanks), teams=team_t, friendly_fire=bool(friendly_fire),
         out_turn=(0,) * len(tanks), team_last=(-1,) * n_teams, modules=((),) * len(tanks),
         repair_kits=(armor.REPAIR_KITS,) * len(tanks),
+        boosts=(0,) * len(tanks),
     )
     return state, []
 
@@ -369,7 +376,10 @@ def _on_drive(state: GameState, cmd: Drive) -> tuple[GameState, list[Event]]:
     seqs = list(state.ack_seqs)
     seqs[tank.id] = cmd.seq
     state = replace(state, ack_seqs=tuple(seqs))
-    return state, [_tank_update(state, tank.id)]
+    events: list[Event] = [_tank_update(state, tank.id)]
+    # 아이템 줍기 (15): 움직인 뒤 바닥 중심이 아이템 가까이 오면 줍는다
+    state, more = _pick_items(state, tank.id)
+    return state, events + more
 
 
 def _can_move(state: GameState, tank: TankState, x: float, z: float, dist: float) -> bool:
@@ -467,6 +477,11 @@ def _on_fire(state: GameState, cmd: Fire, now: float) -> tuple[GameState, list[E
 
     spared = _spared(state, shooter.id)
     damages = _compute_damages(state.tanks, impact.kind, impact.pos, impact.tank_id, spared, armor_hit)
+    # 공격력 증가 (15): 쏜 탱크에 남은 턴이 있으면 이 발의 모든 피해에 배율을 곱한다 (도탄 감소 피해 포함)
+    boost = _boost_of(state, shooter.id)
+    if boost > 0:
+        damages = [Damage(d.id, items.boosted(d.amount, boost),
+                          max(0, state.tank(d.id).hp - items.boosted(d.amount, boost))) for d in damages]
     tanks = list(state.tanks)
     out = list(state.out_turn) if state.out_turn else [0] * len(tanks)
     for d in damages:
@@ -572,6 +587,47 @@ def add_repair_kits(state: GameState, tank_id: int, n: int = 1) -> tuple[GameSta
     kits[tank_id] = min(armor.REPAIR_MAX, kits[tank_id] + n)
     state = replace(state, repair_kits=tuple(kits))
     return state, [_module_event(state, tank_id, (), "kit")]
+
+
+def _boost_of(state: GameState, tank_id: int) -> int:
+    """탱크의 남은 공격력 증가 턴. 예전 상태(boosts가 빈 튜플)면 0."""
+    return state.boosts[tank_id] if state.boosts else 0
+
+
+def items_update(state: GameState, dropped: tuple[int, ...] = (), picked: ItemPickup | None = None) -> ItemsUpdate:
+    """지금 상태의 아이템 전체를 담은 Event (15). 재접속한 플레이어에게 다시 보낼 때도 쓴다."""
+    boosts = state.boosts if state.boosts else (0,) * len(state.tanks)
+    return ItemsUpdate(state.items, boosts, dropped, picked)
+
+
+def _pick_items(state: GameState, tank_id: int) -> tuple[GameState, list[Event]]:
+    """탱크가 밟고 있는 아이템을 줍는다 (15 · 줍기).
+
+    쓸모없는 아이템은 줍지 않고 맵에 남긴다: HP가 가득이면 회복, 수리 횟수가 최대면 수리 키트.
+    공격력 증가는 언제나 주울 수 있고 남은 턴을 BOOST_TURNS로 다시 채운다 (쌓이지 않음).
+    """
+    events: list[Event] = []
+    for item in items.touching(state.tank(tank_id).pos, state.items):
+        tank = state.tank(tank_id)
+        extra: list[Event] = []
+        if item.kind == "heal":
+            if tank.hp >= MAX_HP:
+                continue
+            state = _replace_tank(state, replace(tank, hp=items.heal(tank.hp, MAX_HP)))
+        elif item.kind == "repair":
+            if not can_take_repair(state, tank_id):
+                continue
+            state, extra = add_repair_kits(state, tank_id, 1)
+        elif item.kind == "boost":
+            boosts = list(state.boosts) if state.boosts else [0] * len(state.tanks)
+            boosts[tank_id] = items.BOOST_TURNS
+            state = replace(state, boosts=tuple(boosts))
+        else:
+            continue
+        state = replace(state, items=tuple(it for it in state.items if it.id != item.id))
+        picked = ItemPickup(tank_id, item.id, item.kind, item.pos, state.tank(tank_id).hp, _boost_of(state, tank_id))
+        events += extra + [items_update(state, picked=picked)]
+    return state, events
 
 
 def _spared(state: GameState, shooter_id: int) -> frozenset[int]:
@@ -726,6 +782,12 @@ def _end_turn(state: GameState, now: float) -> tuple[GameState, list[Event]]:
         last = list(state.team_last)
         last[state.team_of(state.turn_player)] = state.turn_player
         state = replace(state, team_last=tuple(last))
+    # 공격력 증가 (15): 방금 끝난 차례의 탱크는 남은 턴이 하나 준다 (쏘지 않고 넘긴 턴도 센다)
+    boost_changed = _boost_of(state, state.turn_player) > 0
+    if boost_changed:
+        boosts = list(state.boosts)
+        boosts[state.turn_player] -= 1
+        state = replace(state, boosts=tuple(boosts))
     alive_teams = state.alive_teams()
     if len(alive_teams) <= 1:
         alive = state.alive_ids()
@@ -748,4 +810,12 @@ def _end_turn(state: GameState, now: float) -> tuple[GameState, list[Event]]:
         flight_acks=frozenset(),
         effects=effects,
     )
-    return state, [_tank_update(state, nxt), Turn(nxt, state.turn_no, TURN_TIME_LIMIT, effects)]
+    events: list[Event] = [_tank_update(state, nxt), Turn(nxt, state.turn_no, TURN_TIME_LIMIT, effects)]
+    # 아이템 드롭 (15): 정해진 턴이 시작될 때 맵에 떨어진다. 공격력 증가 턴이 줄었으면 그것도 알린다
+    dropped = items.roll_drops(state.seed, state.turn_no, _terrain(state.seed, state.level_id), state.tanks,
+                               state.items, state.next_item, state.teams)
+    if dropped:
+        state = replace(state, items=state.items + tuple(dropped), next_item=state.next_item + len(dropped))
+    if dropped or boost_changed:
+        events.append(items_update(state, dropped=tuple(d.id for d in dropped)))
+    return state, events

@@ -131,6 +131,7 @@ from core.protocol import (  # noqa: E402
     ErrorMsg,
     MatchOver,
     MatchStart,
+    ItemsUpdate,
     PlayerLeft,
     Profile,
     QueueStatus,
@@ -315,6 +316,14 @@ class RemoteSession(Session):
             if self._auth_me is not None:
                 hp = tanks[self._auth_me.id].hp
                 self._auth_me = replace(self._auth_me, hp=hp)
+        elif isinstance(msg, ItemsUpdate):
+            # 아이템 드롭 (15): 호스트가 통째로 보내므로 그대로 바꿔 끼운다. 회복이면 HP도 맞춘다
+            tanks = list(st.tanks)
+            if msg.picked is not None and 0 <= msg.picked.tank_id < len(tanks):
+                tanks[msg.picked.tank_id] = replace(tanks[msg.picked.tank_id], hp=msg.picked.hp)
+            self._state = replace(st, tanks=tuple(tanks), items=tuple(msg.items), boosts=tuple(msg.boosts))
+            if self._auth_me is not None and msg.picked is not None and msg.picked.tank_id == self._auth_me.id:
+                self._auth_me = replace(self._auth_me, hp=msg.picked.hp)
         elif isinstance(msg, PlayerLeft):
             # 나간 플레이어의 탱크는 격파된 것으로 (S-034)
             if 0 <= msg.id < len(st.tanks):
@@ -376,9 +385,17 @@ class RemoteSession(Session):
         """rules.apply로 입력 하나를 사본에 적용한다. 거부되면 사본은 그대로다.
 
         사본의 deadline은 None이라 apply 안의 advance_time이 턴을 넘기지 않는다.
+        아이템 줍기(15)는 예측하지 않는다: 탱크의 위치, 방향, 연료, 포탑만 가져오고 HP, 아이템,
+        수리 횟수는 호스트가 보내는 items, module_state 메시지로만 바꾼다. 예측이 어긋나 아이템이
+        화면에서 사라졌다 다시 생기는 일을 막는다.
         """
         new, _ = rules.apply(state, cmd, 0.0)
-        return new
+        pid = getattr(cmd, "player_id", None)
+        if not isinstance(pid, int) or not 0 <= pid < len(new.tanks):
+            return new
+        t = new.tanks[pid]
+        moved = replace(state.tanks[pid], pos=t.pos, yaw=t.yaw, fuel=t.fuel, turret=t.turret, elev=t.elev)
+        return replace(_with_tank(state, moved), ack_seqs=new.ack_seqs)
 
     def _interpolate(self, now: float) -> None:
         """다른 탱크를 now - 100 ms 시점 위치로 놓는다."""

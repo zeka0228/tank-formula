@@ -25,6 +25,7 @@ from dataclasses import MISSING, dataclass, fields, is_dataclass
 from typing import Any, ClassVar, Literal, Union
 
 from core.armor import ArmorHit
+from core.items import ItemDrop, ItemPickup
 from core.types import FormulaError, Impact, ShotSpec, TankState, Vec3
 
 # 프로토콜 버전. 봉투의 v가 이것과 다르면 호스트가 error {code: "version"}을 보내고 끊는다.
@@ -518,6 +519,21 @@ class RoomInfo:
 
 
 @dataclass(frozen=True)
+class ItemsUpdate:
+    """맵 위 아이템과 공격력 증가 상태 전체 (15 아이템 드롭).
+
+    아이템이 떨어지거나, 누가 줍거나, 공격력 증가 턴이 줄 때마다 호스트가 통째로 보낸다.
+    통째로 보내므로 재접속한 클라이언트도 이것 하나로 맞춰진다.
+    """
+
+    type: ClassVar[str] = "items"
+    items: tuple[ItemDrop, ...]          # 지금 맵 위에 있는 아이템 전부
+    boosts: tuple[int, ...] = ()         # 탱크별 남은 공격력 증가 턴 (0이면 없음)
+    dropped: tuple[int, ...] = ()        # 이번에 새로 떨어진 아이템 id (떨어지는 연출용)
+    picked: ItemPickup | None = None     # 방금 주운 것 (없으면 None)
+
+
+@dataclass(frozen=True)
 class PlayerLeft:
     """판 중에 나간 플레이어 (S-034). 재접속 시간이 지나면 그 탱크는 격파된 것으로 보고 판은 계속된다."""
 
@@ -533,7 +549,8 @@ class PlayerLeft:
 Command = Union[Ready, Drive, Aim, Turret, Repair, Fire, FlightDone]
 
 # rules.apply가 돌려주는 출력
-Event = Union[MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired, MatchOver, ErrorMsg, PlayerLeft, ModuleState]
+Event = Union[MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired, MatchOver, ErrorMsg, PlayerLeft,
+              ModuleState, ItemsUpdate]
 
 ClientMessage = Union[Hello, Ready, Drive, Aim, Turret, Repair, Fire, FlightDone, Ping, StatsRequest, HistoryRequest,
                       Signup, Login, ProfileUpdate, DevSetXp]
@@ -541,6 +558,7 @@ HostMessage = Union[
     Welcome, MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired,
     MatchOver, Pong, ErrorMsg, Profile, Stats, QueueStatus, Reward, History, Account, RoomInfo, PlayerLeft,
     ModuleState,
+    ItemsUpdate,
 ]
 Message = Union[ClientMessage, HostMessage]
 
