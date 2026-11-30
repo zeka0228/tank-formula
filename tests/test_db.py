@@ -1,4 +1,510 @@
 """db 테스트. 담당: 에이전트 F.
 
-테스트 항목은 08 테스트와 일정 · 테스트 계획을 따른다.
+테스트 항목은 10 데이터베이스 · 테스트를 따른다.
+- 임시 파일 DB로 플레이어 생성 → 판 시작 → 발사 기록 → 판 종료 → 진행도 조회
+- 같은 닉네임 중복, 틀린 토큰 거부
+- 쓰기 1,000건을 큐에 넣어도 게임 루프가 멈추지 않는지 (루프 지연 측정)
+- 마이그레이션을 두 번 실행해도 안전한지
+- tools/stats.sql의 쿼리가 테스트 데이터로 결과를 내는지
 """
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import sqlite3
+import time
+from pathlib import Path
+
+import pytest
+
+from core.formula import compile_shot
+from core.levels import get_level
+from core.protocol import Damage, FuncCount, LevelProgress, ShotFired
+from core.types import FormulaError, Impact, ShotSpec
+from net import db as dbmod
+from net.db import KNOWN_FUNCS, ShotRecord, Store, apply_migrations, current_version, hash_token
+
+ROOT = Path(__file__).resolve().parents[1]
+STATS_SQL = ROOT / "tools" / "stats.sql"
+
+
+@pytest.fixture
+def store(tmp_path):
+    """임시 파일 DB. 테스트가 끝나면 닫는다."""
+    s = Store(str(tmp_path / "data" / "tank.db"))
+    yield s
+    s.close()
+
+
+def _fired(shooter: int, spec: ShotSpec, level: int, kind: str = "terrain", tank_id: int | None = None,
+           damage: int = 0) -> tuple[ShotFired, tuple[str, str, str]]:
+    """실제 compile_shot으로 비용과 정규화 식을 만든 ShotFired 이벤트."""
+    compiled = compile_shot(spec, get_level(level))
+    assert not isinstance(compiled, list), compiled
+    damages = (Damage(id=tank_id, amount=damage, hp=100 - damage),) if tank_id is not None else ()
+    ev = ShotFired(shooter=shooter, shot=spec, yaw=0.0, muzzle=(0.0, 1.0, 0.0), cost=compiled.cost,
+                   impact=Impact(kind=kind, t=2.5, pos=(10.0, 0.5, -3.0), tank_id=tank_id), damages=damages)
+    return ev, compiled.canonical
+
+
+def _play_one_match(store: Store, level: int = 3) -> tuple[int, int, int]:
+    """두 명이 한 판을 하고 1번이 이기는 흐름. (p1, p2, match_id)."""
+    p1 = store.upsert_player("alice", "tok-a")
+    p2 = store.upsert_player("bob", "tok-b")
+    mid = store.start_match(seed=42, level_id=level, players=[p1, p2], host_version="abc1234")
+    slots = [p1, p2]
+    # 1턴: alice가 sin을 써서 bob(탱크 1)을 맞힘
+    spec = ShotSpec("3*t", "10*sin(t)")
+    ev, canon = _fired(0, spec, level, kind="tank", tank_id=1, damage=35)
+    store.record_shot(mid, 1, p1, spec, ShotRecord.fired(ev, canon, slots))
+    # 2턴: bob이 거부된 발사
+    bad = ShotSpec("t**", "t")
+    errs = compile_shot(bad, get_level(level))
+    assert isinstance(errs, list)
+    store.record_shot(mid, 2, p2, bad, ShotRecord.rejected(errs))
+    # 2턴: bob이 다시 쏘고 지형에 맞음 (cos 사용)
+    spec2 = ShotSpec("2*t", "cos(t) + t")
+    ev2, canon2 = _fired(1, spec2, level)
+    store.record_shot(mid, 2, p2, spec2, ShotRecord.fired(ev2, canon2, slots))
+    store.end_match(mid, p1, "hp", {p1: 100, p2: 0})
+    store.flush()
+    return p1, p2, mid
+
+
+# ----------------------------------------------------------------------
+# 전체 흐름
+# ----------------------------------------------------------------------
+
+
+def test_full_flow(store):
+    p1, p2, mid = _play_one_match(store, level=3)
+    # 진행도: 이긴 alice는 레벨 3 1승 + 레벨 4 해금, bob은 레벨 3 1패
+    assert store.progress(p1) == [(1, 0, 0), (3, 1, 0), (4, 0, 0)]
+    assert store.progress(p2) == [(1, 0, 0), (3, 0, 1)]
+    assert store.profile_progress(p1)[1] == LevelProgress(level=3, wins=1, losses=0)
+
+    conn = sqlite3.connect(store.path)
+    m = conn.execute("SELECT seed, level_id, host_version, winner_id, end_reason, ended_at FROM matches").fetchone()
+    assert m[:5] == (42, 3, "abc1234", p1, "hp") and m[5] is not None
+    hp = dict(conn.execute("SELECT player_id, final_hp FROM match_players WHERE match_id = ?", (mid,)))
+    assert hp == {p1: 100, p2: 0}
+    slots = dict(conn.execute("SELECT slot, player_id FROM match_players"))
+    assert slots == {0: p1, 1: p2}
+
+    rows = conn.execute(
+        "SELECT turn_no, player_id, x_src, canonical, cost, accepted, error_codes, impact_kind,"
+        " impact_x, hit_player_id, damage_total FROM shots ORDER BY id"
+    ).fetchall()
+    assert len(rows) == 3
+    hit, rejected, miss = rows
+    assert hit[:3] == (1, p1, "3*t") and hit[5] == 1 and hit[6] is None
+    assert json.loads(hit[3])[1] == "10*sin(t)" and hit[4] > 0
+    assert hit[7:] == ("tank", 10.0, p2, 35)
+    assert rejected[5] == 0 and json.loads(rejected[6]) == ["syntax"] and rejected[7] is None
+    assert rejected[4] == 0 and rejected[10] == 0
+    assert miss[7] == "terrain" and miss[9] is None
+    conn.close()
+
+
+def test_token_stored_as_hash_only(store):
+    store.upsert_player("alice", "secret-token")
+    store.flush()
+    conn = sqlite3.connect(store.path)
+    (h,) = conn.execute("SELECT token_hash FROM players").fetchone()
+    conn.close()
+    assert h == hash_token("secret-token") and len(h) == 64
+    assert "secret-token" not in Path(store.path).read_bytes().decode("latin-1")
+
+
+def test_db_file_created_under_data(tmp_path):
+    # data/ 폴더가 없어도 만들어진다
+    path = tmp_path / "data" / "sub" / "tank.db"
+    with Store(str(path)) as s:
+        s.upsert_player("alice", "t")
+    assert path.exists()
+
+
+def test_repo_gitignore_covers_db_files():
+    text = (ROOT / ".gitignore").read_text(encoding="utf-8").split()
+    assert "data/" in text and "*.db" in text
+
+
+# ----------------------------------------------------------------------
+# 닉네임과 토큰
+# ----------------------------------------------------------------------
+
+
+def test_same_nickname_is_same_player_and_token_rotates(store):
+    a = store.upsert_player("alice", "tok-1")
+    assert store.upsert_player("alice", "tok-1") == a
+    # 접속마다 새 토큰: 같은 플레이어로 보고 토큰만 바뀐다
+    assert store.upsert_player("alice", "tok-2") == a
+    assert store.verify_token("alice", "tok-2") == a
+    assert store.verify_token("alice", "tok-1") is None
+    conn = sqlite3.connect(store.path)
+    assert conn.execute("SELECT COUNT(*) FROM players").fetchone()[0] == 1
+    conn.close()
+
+
+def test_wrong_token_rejected(store):
+    a = store.upsert_player("alice", "tok-a")
+    assert store.verify_token("alice", "tok-a") == a
+    assert store.verify_token("alice", "wrong") is None
+    assert store.verify_token("alice", "") is None
+    assert store.verify_token("nobody", "tok-a") is None
+
+
+def test_nickname_unique_in_schema(store):
+    store.upsert_player("alice", "t")
+    store.flush()
+    conn = sqlite3.connect(store.path)
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("INSERT INTO players (nickname, token_hash, created_at) VALUES ('alice', 'x', 'now')")
+    conn.close()
+
+
+@pytest.mark.parametrize("nick", ["a", "x" * 17, " alice", "alice ", ""])
+def test_bad_nickname(store, nick):
+    with pytest.raises(ValueError):
+        store.upsert_player(nick, "tok")
+
+
+def test_empty_token(store):
+    with pytest.raises(ValueError):
+        store.upsert_player("alice", "")
+
+
+def test_new_player_starts_with_level_1(store):
+    pid = store.upsert_player("alice", "t")
+    assert store.progress(pid) == [(1, 0, 0)]
+
+
+# ----------------------------------------------------------------------
+# 판 시작과 종료
+# ----------------------------------------------------------------------
+
+
+def test_start_match_needs_two_distinct_players(store):
+    a = store.upsert_player("alice", "t")
+    with pytest.raises(ValueError):
+        store.start_match(1, 1, [a], "v")
+    with pytest.raises(ValueError):
+        store.start_match(1, 1, [a, a], "v")
+
+
+def test_start_match_unknown_player_rejected(store):
+    a = store.upsert_player("alice", "t")
+    with pytest.raises(sqlite3.IntegrityError):
+        store.start_match(1, 1, [a, 999], "v")
+    # 실패한 판은 남지 않는다 (트랜잭션 되돌림)
+    conn = sqlite3.connect(store.path)
+    assert conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0] == 0
+    conn.close()
+
+
+def test_end_match_bad_reason_raises_now(store):
+    with pytest.raises(ValueError):
+        store.end_match(1, None, "timeout", {})
+
+
+def test_draw_counts_no_win_or_loss(store):
+    a = store.upsert_player("alice", "t")
+    b = store.upsert_player("bob", "t")
+    mid = store.start_match(1, 2, [a, b], "v")
+    store.end_match(mid, None, "hp", {a: 0, b: 0})
+    assert store.progress(a) == [(1, 0, 0)]
+    assert store.progress(b) == [(1, 0, 0)]
+    (recent_a, _) = store.stats(a)
+    assert len(recent_a) == 1 and recent_a[0].won is False
+
+
+def test_win_at_max_level_unlocks_nothing_more(store):
+    a = store.upsert_player("alice", "t")
+    b = store.upsert_player("bob", "t")
+    mid = store.start_match(1, 5, [a, b], "v")
+    store.end_match(mid, a, "forfeit", {a: 50, b: 20})
+    assert store.progress(a) == [(1, 0, 0), (5, 1, 0)]
+
+
+def test_wins_accumulate_and_unlock_once(store):
+    a = store.upsert_player("alice", "t")
+    b = store.upsert_player("bob", "t")
+    for _ in range(3):
+        mid = store.start_match(1, 1, [a, b], "v")
+        store.end_match(mid, a, "hp", {a: 10, b: 0})
+    assert store.progress(a) == [(1, 3, 0), (2, 0, 0)]
+    assert store.progress(b) == [(1, 0, 3)]
+
+
+def test_queued_write_failure_does_not_stop_store(store):
+    # 끝난 판을 다시 끝내거나 없는 판을 끝내면 큐 안에서 실패한다: 승패를 두 번 세지 않고 저장소는 계속 동작
+    p1, p2, mid = _play_one_match(store)
+    store.end_match(mid, p2, "hp", {})
+    store.end_match(9999, None, "hp", {})
+    store.flush()
+    assert store.failed_writes == 2
+    assert store.progress(p2) == [(1, 0, 0), (3, 0, 1)]
+    assert store.upsert_player("carol", "t") > 0
+
+
+def test_end_match_winner_must_be_in_match(store):
+    a = store.upsert_player("alice", "t")
+    b = store.upsert_player("bob", "t")
+    c = store.upsert_player("carol", "t")
+    mid = store.start_match(1, 1, [a, b], "v")
+    store.end_match(mid, c, "hp", {})
+    store.flush()
+    assert store.failed_writes == 1
+    conn = sqlite3.connect(store.path)
+    assert conn.execute("SELECT ended_at FROM matches").fetchone()[0] is None
+    conn.close()
+
+
+# ----------------------------------------------------------------------
+# profile / stats
+# ----------------------------------------------------------------------
+
+
+def test_stats_recent_and_top_funcs(store):
+    p1, p2, mid = _play_one_match(store)
+    recent, top = store.stats(p1)
+    assert [(r.match_id, r.level_id, r.won) for r in recent] == [(mid, 3, True)]
+    assert recent[0].ended_at.endswith("Z")
+    assert top == (FuncCount("sin", 1),)
+    assert store.stats(p2)[1] == (FuncCount("cos", 1),)
+    # 전체 기준: 거부된 발사는 세지 않는다
+    assert store.top_funcs() == (FuncCount("cos", 1), FuncCount("sin", 1))
+
+
+def test_recent_matches_limit_and_order(store):
+    a = store.upsert_player("alice", "t")
+    b = store.upsert_player("bob", "t")
+    ids = []
+    for i in range(12):
+        mid = store.start_match(i, 1, [a, b], "v")
+        store.end_match(mid, a if i % 2 else b, "hp", {})
+        ids.append(mid)
+    # 끝나지 않은 판은 나오지 않는다
+    store.start_match(99, 1, [a, b], "v")
+    recent, _ = store.stats(a)
+    assert len(recent) == 10
+    assert [r.match_id for r in recent] == ids[::-1][:10]
+    assert [r.won for r in recent] == [bool(i % 2) for i in range(11, 1, -1)]
+
+
+def test_top_funcs_does_not_count_inside_longer_names(store):
+    # sqrt 안의 "sqrt("는 세되, 다른 이름 속의 일부(예: 가짜 "asin(")는 sin으로 세지 않는다
+    a = store.upsert_player("alice", "t")
+    b = store.upsert_player("bob", "t")
+    mid = store.start_match(1, 4, [a, b], "v")
+    rec = ShotRecord(accepted=True, cost=5, canonical=("asin(t)", "sqrt(t) + sqrt(2*t)", "0"),
+                     impact=Impact("out", 1.0, (0.0, 0.0, 0.0)))
+    store.record_shot(mid, 1, a, ShotSpec("asin(t)", "sqrt(t)"), rec)
+    assert store.top_funcs(a) == (FuncCount("sqrt", 1),)
+
+
+def test_known_funcs_cover_all_levels():
+    assert set(KNOWN_FUNCS) == {"sin", "cos", "tan", "exp", "log", "sqrt", "abs"}
+
+
+def test_async_call(store):
+    async def main():
+        pid = await store.call("upsert_player", "alice", "t")
+        b = await store.call("upsert_player", "bob", "t")
+        mid = await store.call("start_match", 1, 1, [pid, b], "v")
+        store.end_match(mid, pid, "hp", {})
+        return pid, await store.call("stats", pid), await store.call("progress", pid)
+
+    pid, (recent, top), prog = asyncio.run(main())
+    assert len(recent) == 1 and recent[0].won and top == ()
+    assert prog == [(1, 1, 0), (2, 0, 0)]
+    with pytest.raises(ValueError):
+        asyncio.run(store.call("record_shot"))
+
+
+def test_backup(store, tmp_path):
+    p1, _, _ = _play_one_match(store)
+    dest = store.backup(str(tmp_path / "bk" / "b.db"))
+    conn = sqlite3.connect(dest)
+    assert conn.execute("SELECT COUNT(*) FROM shots").fetchone()[0] == 3
+    conn.close()
+    default = Path(store.backup())
+    assert default.parent == Path(store.path).parent
+    assert re.fullmatch(r"backup-\d{8}\.db", default.name)
+
+
+def test_closed_store_refuses(tmp_path):
+    s = Store(str(tmp_path / "a.db"))
+    s.close()
+    s.close()  # 두 번 닫아도 괜찮다
+    with pytest.raises(RuntimeError):
+        s.upsert_player("alice", "t")
+
+
+def test_close_drains_queue(tmp_path):
+    path = str(tmp_path / "a.db")
+    s = Store(path)
+    a = s.upsert_player("alice", "t")
+    b = s.upsert_player("bob", "t")
+    mid = s.start_match(1, 1, [a, b], "v")
+    rec = ShotRecord.rejected([FormulaError("x", "syntax", "문법 오류")])
+    for i in range(200):
+        s.record_shot(mid, i, a, ShotSpec("t", "t"), rec)
+    s.close()
+    conn = sqlite3.connect(path)
+    assert conn.execute("SELECT COUNT(*) FROM shots").fetchone()[0] == 200
+    conn.close()
+
+
+def test_pragmas(store):
+    assert store._call(lambda c: c.execute("PRAGMA journal_mode").fetchone()[0]) == "wal"
+    assert store._call(lambda c: c.execute("PRAGMA foreign_keys").fetchone()[0]) == 1
+
+
+# ----------------------------------------------------------------------
+# 쓰기 스레드가 밀려도 게임 루프가 멈추지 않는지
+# ----------------------------------------------------------------------
+
+
+def test_queue_does_not_block_event_loop(store):
+    a = store.upsert_player("alice", "t")
+    b = store.upsert_player("bob", "t")
+    mid = store.start_match(1, 3, [a, b], "v")
+    spec = ShotSpec("3*t", "10*sin(t)")
+    ev, canon = _fired(0, spec, 3)
+    rec = ShotRecord.fired(ev, canon, [a, b])
+
+    async def main():
+        lags: list[float] = []
+        stop = False
+
+        async def ticker():
+            # 5 ms마다 깨어나는 게임 루프 흉내: 늦게 깬 만큼이 지연이다
+            while not stop:
+                t0 = time.perf_counter()
+                await asyncio.sleep(0.005)
+                lags.append(time.perf_counter() - t0 - 0.005)
+
+        task = asyncio.create_task(ticker())
+        await asyncio.sleep(0.02)
+        t0 = time.perf_counter()
+        for i in range(1000):
+            store.record_shot(mid, i, a, spec, rec)
+        enqueue = time.perf_counter() - t0
+        await asyncio.sleep(0.1)
+        stop = True
+        await task
+        return enqueue, max(lags)
+
+    enqueue, max_lag = asyncio.run(main())
+    # 측정값은 실패 메시지에 남긴다. 기준은 넉넉하게 (CI 기계 차이)
+    assert enqueue < 0.1, f"쓰기 1000건 큐에 넣기 {enqueue * 1000:.1f} ms"
+    assert max_lag < 0.05, f"루프 최대 지연 {max_lag * 1000:.1f} ms"
+    store.flush()
+    assert store._call(lambda c: c.execute("SELECT COUNT(*) FROM shots").fetchone()[0]) == 1000
+    assert store.failed_writes == 0
+
+
+# ----------------------------------------------------------------------
+# 마이그레이션
+# ----------------------------------------------------------------------
+
+
+def test_migration_twice_is_safe(tmp_path):
+    path = str(tmp_path / "a.db")
+    with Store(path) as s:
+        a = s.upsert_player("alice", "t")
+    with Store(path) as s:  # 다시 열어도 테이블을 다시 만들지 않고 자료가 남아 있다
+        assert s.verify_token("alice", "t") == a
+    conn = sqlite3.connect(path)
+    assert apply_migrations(conn) == []
+    assert current_version(conn) == 1
+    assert conn.execute("SELECT COUNT(*) FROM schema_version").fetchone()[0] == 1
+    conn.close()
+
+
+def test_migrations_apply_in_order_and_only_new(tmp_path):
+    mig = tmp_path / "mig"
+    mig.mkdir()
+    (mig / "001_init.sql").write_text("CREATE TABLE schema_version (version INTEGER NOT NULL);"
+                                      "CREATE TABLE a (x INTEGER);", encoding="utf-8")
+    (mig / "README.txt").write_text("무시되는 파일", encoding="utf-8")
+    conn = sqlite3.connect(str(tmp_path / "m.db"), isolation_level=None)
+    assert apply_migrations(conn, mig) == [1]
+    (mig / "002_add_b.sql").write_text("CREATE TABLE b (y INTEGER);", encoding="utf-8")
+    assert apply_migrations(conn, mig) == [2]
+    assert apply_migrations(conn, mig) == []
+    assert current_version(conn) == 2
+    conn.close()
+
+
+def test_failed_migration_rolls_back(tmp_path):
+    mig = tmp_path / "mig"
+    mig.mkdir()
+    (mig / "001_init.sql").write_text("CREATE TABLE schema_version (version INTEGER NOT NULL);", encoding="utf-8")
+    (mig / "002_bad.sql").write_text("CREATE TABLE c (z INTEGER); THIS IS NOT SQL;", encoding="utf-8")
+    conn = sqlite3.connect(str(tmp_path / "m.db"), isolation_level=None)
+    with pytest.raises(sqlite3.Error):
+        apply_migrations(conn, mig)
+    assert current_version(conn) == 1
+    assert conn.execute("SELECT name FROM sqlite_master WHERE name = 'c'").fetchone() is None
+    conn.close()
+
+
+def test_duplicate_migration_number(tmp_path):
+    mig = tmp_path / "mig"
+    mig.mkdir()
+    (mig / "001_a.sql").write_text("", encoding="utf-8")
+    (mig / "001_b.sql").write_text("", encoding="utf-8")
+    with pytest.raises(ValueError):
+        Store(str(tmp_path / "x.db"), migrations_dir=mig)
+
+
+def test_schema_matches_spec_tables(store):
+    names = {r[0] for r in store._call(
+        lambda c: c.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall())}
+    assert {"players", "level_progress", "matches", "match_players", "shots", "schema_version"} <= names
+
+
+# ----------------------------------------------------------------------
+# tools/stats.sql
+# ----------------------------------------------------------------------
+
+
+def _stats_statements() -> list[str]:
+    """stats.sql을 주석을 뺀 문장 단위로 나눈다."""
+    body = "\n".join(line for line in STATS_SQL.read_text(encoding="utf-8").splitlines()
+                     if not line.lstrip().startswith("--"))
+    return [s.strip() for s in body.split(";") if s.strip()]
+
+
+def test_stats_sql_runs_on_test_data(store):
+    _play_one_match(store, level=3)
+    _play_one_match(store, level=3)  # 같은 플레이어로 한 판 더 (upsert는 같은 id)
+    store.flush()
+    stmts = _stats_statements()
+    assert len(stmts) == 6
+    conn = sqlite3.connect(store.path)
+    results = [conn.execute(s).fetchall() for s in stmts]
+    conn.close()
+    by_level, funcs, errors, kinds, players, matches = results
+    # 레벨 3: 승인된 발사 4개 중 2개 명중
+    assert by_level[0][0] == 3 and by_level[0][1] == 4 and by_level[0][3] == 0.5
+    assert dict(funcs) == {"sin": 2, "cos": 2}
+    assert errors == [("syntax", 2)]
+    assert dict((k, n) for k, n, _ in kinds) == {"tank": 2, "terrain": 2}
+    assert players[0][:4] == ("alice", 2, 0, 2) and players[0][4] == 1.0
+    assert len(matches) == 2 and matches[0][2:4] == (2, 3) and matches[0][5] == "hp"
+
+
+def test_stats_sql_func_list_matches_levels():
+    # stats.sql 안의 함수 목록이 레벨 정의와 어긋나지 않게
+    names = re.findall(r"\('([a-z]+)'\)", STATS_SQL.read_text(encoding="utf-8"))
+    assert tuple(sorted(names)) == KNOWN_FUNCS
+
+
+def test_db_module_does_not_import_client():
+    src = Path(dbmod.__file__).read_text(encoding="utf-8")
+    assert "ursina" not in src and "from client" not in src
