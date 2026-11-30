@@ -220,6 +220,7 @@ def main() -> int:
     m._track(-1)
     m._track(-1)                    # 첫 곡에서 왼쪽 → 마지막 곡
     assert shell.audio.bgm == names[-1]
+    shot("08_settings_track")
     m._track(1)
     assert shell.audio.bgm == first and orig_load(cfg_path).bgm_track == first
     # ON/OFF 스위치: FPS 켜기 → 파일에 저장, 스위치가 ON
