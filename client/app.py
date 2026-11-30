@@ -124,7 +124,6 @@ def impact_message(kind: str, hit_name: str | None) -> str:
 # ---------------------------------------------------------------------------
 
 from ursina import Entity, Text, Ursina, Vec3 as UVec3, application, camera, color, held_keys, time, window  # noqa: E402
-from ursina import Sky  # noqa: E402
 
 from client.camera import CameraRig  # noqa: E402
 from client.fonts import setup_korean_font  # noqa: E402
@@ -224,6 +223,8 @@ class GameClient(Entity):
             from ursina import destroy
             destroy(self.terrain_view)
         self.terrain_view = scene.TerrainView(grid, self.terrain.size)
+        if getattr(self, "backdrop", None) is None:
+            self.backdrop = scene.Backdrop(state.seed, self.terrain.size)
         self.minimap.set_terrain(grid, self.terrain.size)
         for view in self.tank_views.values():
             from ursina import destroy
@@ -465,6 +466,9 @@ class GameClient(Entity):
         for t in state.tanks:
             view = self.tank_views[t.id]
             view.show_axes(t.id == me.id and state.phase == "aim")
+            # 차례 표시 마름모는 내가 조작하지 않는 탱크의 차례일 때만 (내 탱크 위에 띄우면 시야를 가림)
+            view.set_marker(t.id == state.turn_player and t.id != me.id and state.phase in ("aim", "flying")
+                            and t.hp > 0)
             if t.id != me.id:
                 dist = math.hypot(t.pos[0] - me.pos[0], t.pos[2] - me.pos[2])
                 view.set_label(f"{t.name} · {round(dist)} m", self.shown_hp.get(t.id, t.hp) / MAX_HP)
@@ -522,7 +526,6 @@ def run_app(session: Session, my_id: int | None = None, size: tuple[int, int] = 
     """창을 열고 session과 연결해 게임 화면을 돈다. 창을 닫으면 돌아온다."""
     app = Ursina(title="수식 탱크 대전", size=size, borderless=False, development_mode=False)
     setup_korean_font()
-    window.color = color.rgb32(150, 185, 220)
-    Sky(color=color.rgb32(150, 190, 230))
+    window.color = color.rgb32(*scene.theme.SKY_HORIZON)
     GameClient(session, my_id, show_fps=show_fps)
     app.run()

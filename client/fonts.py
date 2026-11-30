@@ -14,15 +14,18 @@ from pathlib import Path
 # 저장소 루트 기준 폰트 폴더. client/의 한 단계 위가 루트다.
 FONT_DIR = Path(__file__).resolve().parent.parent / "assets" / "fonts"
 NANUM_FILE = "NanumGothic.ttf"
+NANUM_BOLD_FILE = "NanumGothicBold.ttf"   # 흰 패널 위에서 잘 읽히도록 UI 기본은 굵은 글꼴
 # 나눔고딕이 없을 때만 쓰는 Windows 기본 한글 폰트
 MALGUN_PATH = Path("C:/Windows/Fonts/malgun.ttf")
 
 
-def find_korean_font(font_dir: Path = FONT_DIR, fallback: Path = MALGUN_PATH) -> Path | None:
-    """쓸 수 있는 한글 폰트 파일 경로를 찾는다. 나눔고딕 → 맑은 고딕 순서, 둘 다 없으면 None.
+def find_korean_font(font_dir: Path = FONT_DIR, fallback: Path = MALGUN_PATH, bold: bool = False) -> Path | None:
+    """쓸 수 있는 한글 폰트 파일 경로를 찾는다. (bold면 나눔고딕 굵게 →) 나눔고딕 → 맑은 고딕 순서, 없으면 None.
 
     ursina 없이 동작하므로 테스트에서 바로 부를 수 있다.
     """
+    if bold and (font_dir / NANUM_BOLD_FILE).is_file():
+        return font_dir / NANUM_BOLD_FILE
     nanum = font_dir / NANUM_FILE
     if nanum.is_file():
         return nanum
@@ -39,7 +42,7 @@ def setup_korean_font() -> Path | None:
     """
     from ursina import Text, application  # ursina는 client/ 안에서만 import한다
 
-    font = find_korean_font()
+    font = find_korean_font(bold=True)
     if font is None:
         print("경고: 한글 폰트를 찾지 못했습니다. assets/fonts/NanumGothic.ttf를 확인하세요.")
         return None

@@ -1,0 +1,90 @@
+"""화면 전체의 색과 패널 모양 (06 렌더링과 UI · 그래픽 스타일). 담당: 에이전트 D.
+
+밝은 하늘색과 흰색을 바탕으로 한 파스텔 톤, 셀 셰이딩(명암을 몇 단계로만 나눔), 둥근 흰 패널에
+하늘색 강조선을 쓰는 맑은 애니메이션풍 스타일이다. 특정 게임의 그림, 로고, 글꼴, UI 그림은 쓰지 않는다.
+색 값은 모두 여기서만 정하고 다른 파일은 이름으로 가져다 쓴다.
+"""
+
+from __future__ import annotations
+
+from ursina import Entity, color
+from ursina.models.procedural.quad import Quad
+
+PX = 1 / 900   # UI 좌표 1 = 화면 높이, 목업 기준 1 px
+
+
+def rgb(r: int, g: int, b: int, a: int = 255):
+    """0~255 정수로 Ursina 색을 만든다."""
+    return color.rgba32(r, g, b, a)
+
+
+# 하늘과 대기 -----------------------------------------------------------------
+SKY_TOP = (74, 160, 255)        # 하늘 꼭대기 (진한 하늘색)
+SKY_MID = (140, 200, 255)
+SKY_HORIZON = (226, 243, 255)   # 지평선 (거의 흰 하늘색)
+FOG = rgb(214, 236, 255)        # 먼 곳을 흐리게 덮는 안개 색
+SEA = rgb(150, 205, 245)        # 지도 밖 바닥 (옅은 호수색)
+CLOUD = rgb(255, 255, 255, 235)
+CLOUD_SHADE = rgb(222, 236, 252, 235)
+
+# 지형 (셀 셰이딩 단계별 색은 scene.terrain_mesh_data가 계산) ----------------
+GRASS_LOW = (118, 206, 120)     # 낮은 곳 풀색
+GRASS_HIGH = (196, 236, 132)    # 높은 곳 연두
+ROCK = (232, 222, 190)          # 아주 가파른 곳 (모래빛)
+CONTOUR = (255, 255, 255)       # 등고선 (흰색, 반투명으로 섞음)
+
+# 탱크: 내 편 하늘색, 상대 산호색 -----------------------------------------------
+TANK_MAIN = [(96, 170, 255), (255, 126, 138)]
+TANK_LIGHT = [(178, 220, 255), (255, 196, 200)]
+TANK_DARK = [(40, 74, 140), (140, 52, 72)]
+OUTLINE = rgb(34, 44, 70)       # 만화풍 외곽선
+
+# UI ------------------------------------------------------------------------
+PANEL = rgb(255, 255, 255, 236)
+PANEL_SOFT = rgb(240, 247, 255, 240)
+FIELD = rgb(246, 250, 255, 255)
+FIELD_ACTIVE = rgb(232, 244, 255, 255)
+FIELD_LOCKED = rgb(228, 233, 240, 255)
+ACCENT = rgb(32, 150, 255)       # 강조 하늘색
+ACCENT_DARK = rgb(22, 104, 200)
+PINK = rgb(255, 112, 150)        # 보조 강조 (상대, 경고 배지)
+TEXT = rgb(36, 54, 84)           # 기본 글자 (짙은 남색)
+TEXT_SUB = rgb(108, 126, 154)    # 보조 글자
+TEXT_ON_ACCENT = rgb(255, 255, 255)
+OK = rgb(48, 196, 150)
+WARN = rgb(255, 184, 48)
+DANGER = rgb(255, 88, 104)
+BAR_BG = rgb(36, 54, 84, 28)
+HP_COLORS = [rgb(64, 156, 255), rgb(255, 102, 124)]
+FUEL = rgb(255, 176, 64)
+CANON = rgb(30, 160, 130)        # 정규화 식 글자색
+
+# 궤적과 효과 -------------------------------------------------------------------
+PREVIEW = rgb(255, 128, 64)
+GHOST = rgb(120, 140, 175, 170)
+AXIS = {"x": rgb(255, 92, 104), "y": rgb(48, 196, 120), "z": rgb(40, 140, 255)}
+
+
+def panel(parent, position, size, origin=(-0.5, 0.5), col=None, radius_px: float = 14,
+          accent: bool = True, shadow: bool = True) -> Entity:
+    """둥근 모서리 패널을 만든다. size는 UI 단위 (w, h). accent면 위쪽에 하늘색 강조선을 긋는다.
+
+    그림자는 아래로 4 px 내린 반투명 남색 패널을 뒤에 깐다.
+    """
+    w, h = size
+    col = col if col is not None else PANEL
+    radius = min(0.5, radius_px * PX / h)
+    model = Quad(radius=radius, aspect=w / h)
+    root = Entity(parent=parent, position=position)
+    if shadow:
+        Entity(parent=root, model=Quad(radius=radius, aspect=w / h), origin=origin, scale=(w, h),
+               position=(0, -4 * PX, 0.002), color=rgb(30, 60, 110, 40))
+    body = Entity(parent=root, model=model, origin=origin, scale=(w, h), color=col)
+    if accent:
+        # 위 테두리 안쪽의 짧은 강조선 (왼쪽 위에서 시작)
+        ox = -(origin[0] + 0.5) * w
+        oy = -(origin[1] - 0.5) * h
+        Entity(parent=root, model=Quad(radius=0.5, aspect=12), origin=(-0.5, 0.5),
+               position=(ox + 14 * PX, oy - 5 * PX, -0.002), scale=(36 * PX, 3 * PX), color=ACCENT)
+    root.body = body
+    return root

@@ -86,12 +86,11 @@ def timer_color_key(remaining: float | None) -> str:
 # ---------------------------------------------------------------------------
 
 from ursina import Entity, Text, camera, color, window  # noqa: E402
+from ursina.models.procedural.quad import Quad  # noqa: E402
 
-PANEL_COLOR = color.rgba32(20, 30, 45, 215)
-BAR_BG = color.rgba32(255, 255, 255, 45)
-HP_COLORS = [color.rgb32(70, 130, 220), color.rgb32(215, 85, 70)]
-FUEL_COLOR = color.rgb32(230, 160, 60)
-BADGE_COLORS = {"orange": color.rgb32(230, 150, 40), "red": color.rgb32(220, 60, 50)}
+from client import theme  # noqa: E402
+
+BADGE_COLORS = {"orange": theme.WARN, "red": theme.DANGER}
 
 
 def ui_left() -> float:
@@ -100,53 +99,69 @@ def ui_left() -> float:
 
 
 class Bar(Entity):
-    """배경과 채움 두 겹으로 된 가로 막대. ratio로 채움 비율을 바꾼다."""
+    """배경과 채움 두 겹으로 된 둥근 가로 막대. ratio로 채움 비율을 바꾼다."""
 
     def __init__(self, width: float, height: float, fill_color, **kwargs):
         super().__init__(parent=kwargs.pop("parent", camera.ui), **kwargs)
         self.width = width
-        Entity(parent=self, model="quad", origin=(-0.5, 0), scale=(width, height), color=BAR_BG)
-        self.fill = Entity(parent=self, model="quad", origin=(-0.5, 0), scale=(width, height), color=fill_color, z=-0.01)
+        self.height = height
+        Entity(parent=self, model=Quad(radius=0.5, aspect=width / height), origin=(-0.5, 0),
+               scale=(width, height), color=theme.BAR_BG)
+        self.fill = Entity(parent=self, model="quad", origin=(-0.5, 0), scale=(width, height),
+                           color=fill_color, z=-0.01)
+        # 채움 위쪽 절반에 밝은 띠를 겹쳐 반짝이는 느낌을 준다
+        self.shine = Entity(parent=self, model="quad", origin=(-0.5, -0.5), scale=(width, height * 0.35),
+                            color=color.rgba32(255, 255, 255, 70), z=-0.02, y=height * 0.05)
 
     def set_ratio(self, ratio: float, fill_color=None) -> None:
         """채움 비율(0~1)과 색을 바꾼다."""
-        self.fill.scale_x = max(0.0001, self.width * max(0.0, min(1.0, ratio)))
+        w = max(0.0001, self.width * max(0.0, min(1.0, ratio)))
+        self.fill.scale_x = w
+        self.shine.scale_x = w
         if fill_color is not None:
             self.fill.color = fill_color
 
 
 class TopHud(Entity):
-    """상단 HUD (목업 1번)."""
+    """상단 HUD (목업 1번). 흰 둥근 패널 세 개: 왼쪽 HP, 가운데 차례, 오른쪽 HP."""
 
     def __init__(self, **kwargs):
         super().__init__(parent=camera.ui, **kwargs)
         half_w = window.aspect_ratio / 2
+        PX = theme.PX
         top = 0.5 - 12 * PX
-        height = 60 * PX
-        width = 2 * half_w - 32 * PX
-        Entity(parent=self, model="quad", origin=(0, 0.5), position=(0, top), scale=(width, height), color=PANEL_COLOR)
-        left_x = -half_w + 34 * PX
-        right_x = half_w - 34 * PX
+        side_w, h = 340 * PX, 64 * PX
+        left_x = -half_w + 16 * PX
+        right_x = half_w - 16 * PX
+        theme.panel(self, (left_x, top), (side_w, h))
+        theme.panel(self, (right_x, top), (side_w, h), origin=(0.5, 0.5))
+        theme.panel(self, (0, top), (520 * PX, h), origin=(0, 0.5), accent=False)
         bar_w = 300 * PX
+        lx = left_x + 20 * PX
+        rx = right_x - 20 * PX
         self.names = [
-            Text("", parent=self, position=(left_x, top - 14 * PX), origin=(-0.5, 0.5), scale=0.75),
-            Text("", parent=self, position=(right_x - bar_w, top - 14 * PX), origin=(-0.5, 0.5), scale=0.75),
+            Text("", parent=self, position=(lx, top - 14 * PX, -0.01), origin=(-0.5, 0.5), scale=0.8, color=theme.TEXT),
+            Text("", parent=self, position=(rx - bar_w, top - 14 * PX, -0.01), origin=(-0.5, 0.5), scale=0.8,
+                 color=theme.TEXT),
         ]
         self.hp_texts = [
-            Text("", parent=self, position=(left_x + bar_w, top - 14 * PX), origin=(0.5, 0.5), scale=0.75),
-            Text("", parent=self, position=(right_x, top - 14 * PX), origin=(0.5, 0.5), scale=0.75),
+            Text("", parent=self, position=(lx + bar_w, top - 14 * PX, -0.01), origin=(0.5, 0.5), scale=0.8,
+                 color=theme.ACCENT_DARK),
+            Text("", parent=self, position=(rx, top - 14 * PX, -0.01), origin=(0.5, 0.5), scale=0.8,
+                 color=theme.PINK),
         ]
         self.hp_bars = [
-            Bar(bar_w, 10 * PX, HP_COLORS[0], parent=self, position=(left_x, top - 42 * PX)),
-            Bar(bar_w, 10 * PX, HP_COLORS[1], parent=self, position=(right_x - bar_w, top - 42 * PX)),
+            Bar(bar_w, 12 * PX, theme.HP_COLORS[0], parent=self, position=(lx, top - 46 * PX, -0.01)),
+            Bar(bar_w, 12 * PX, theme.HP_COLORS[1], parent=self, position=(rx - bar_w, top - 46 * PX, -0.01)),
         ]
-        self.turn_text = Text("", parent=self, position=(-20 * PX, top - 20 * PX), origin=(0, 0), scale=1.05)
-        self.badge = Entity(parent=self, model="quad", position=(0, top - 20 * PX), scale=(60 * PX, 26 * PX),
-                            color=BADGE_COLORS["orange"])
-        self.badge_text = Text("", parent=self, position=(0, top - 20 * PX, -0.02), origin=(0, 0), scale=0.95,
-                               color=color.rgb32(30, 20, 10))
-        self.level_text = Text("", parent=self, position=(0, top - 46 * PX), origin=(0, 0), scale=0.62,
-                               color=color.rgb32(190, 200, 215))
+        self.turn_text = Text("", parent=self, position=(-20 * PX, top - 22 * PX, -0.01), origin=(0, 0), scale=1.1,
+                              color=theme.TEXT)
+        self.badge = Entity(parent=self, model=Quad(radius=0.5, aspect=64 / 28), position=(0, top - 22 * PX, -0.01),
+                            scale=(64 * PX, 28 * PX), color=BADGE_COLORS["orange"])
+        self.badge_text = Text("", parent=self, position=(0, top - 22 * PX, -0.02), origin=(0, 0), scale=0.95,
+                               color=theme.TEXT_ON_ACCENT)
+        self.level_text = Text("", parent=self, position=(0, top - 48 * PX, -0.01), origin=(0, 0), scale=0.62,
+                               color=theme.TEXT_SUB)
 
     def set_values(self, tanks, max_hp: int, center_text: str, remaining: float | None,
                    level_text: str, my_id: int | None = None) -> None:
@@ -154,6 +169,7 @@ class TopHud(Entity):
 
         center_text는 center_line()으로 만든 가운데 줄이다.
         """
+        PX = theme.PX
         for k in range(2):
             if k < len(tanks):
                 tid, name, hp = tanks[k]
@@ -167,7 +183,7 @@ class TopHud(Entity):
         self.turn_text.text = center_text
         # 배지는 가운데 글 오른쪽 끝에 붙인다
         self.turn_text.x = -36 * PX
-        self.badge.x = self.turn_text.x + self.turn_text.width / 2 + 40 * PX
+        self.badge.x = self.turn_text.x + self.turn_text.width / 2 + 44 * PX
         self.badge_text.x = self.badge.x
         sec = seconds_text(remaining)
         self.badge.enabled = bool(sec)
@@ -181,19 +197,27 @@ class FuelPanel(Entity):
 
     def __init__(self, **kwargs):
         super().__init__(parent=camera.ui, **kwargs)
+        PX = theme.PX
         x0 = ui_left() + 16 * PX
-        y0 = 0.5 - 84 * PX
-        w, h = 250 * PX, 246 * PX
-        Entity(parent=self, model="quad", origin=(-0.5, 0.5), position=(x0, y0), scale=(w, h), color=PANEL_COLOR)
-        Text("연료", parent=self, position=(x0 + 14 * PX, y0 - 12 * PX), origin=(-0.5, 0.5), scale=0.65)
-        self.bar = Bar(220 * PX, 9 * PX, FUEL_COLOR, parent=self, position=(x0 + 14 * PX, y0 - 42 * PX))
-        self.info = Text("", parent=self, position=(x0 + 14 * PX, y0 - 54 * PX), origin=(-0.5, 0.5), scale=0.6,
-                         color=color.rgb32(210, 215, 225))
-        y = y0 - 104 * PX
+        y0 = 0.5 - 90 * PX
+        w, h = 250 * PX, 250 * PX
+        theme.panel(self, (x0, y0), (w, h))
+        Text("연료", parent=self, position=(x0 + 16 * PX, y0 - 16 * PX, -0.01), origin=(-0.5, 0.5), scale=0.7,
+             color=theme.TEXT)
+        self.bar = Bar(218 * PX, 10 * PX, theme.FUEL, parent=self, position=(x0 + 16 * PX, y0 - 46 * PX, -0.01))
+        self.info = Text("", parent=self, position=(x0 + 16 * PX, y0 - 58 * PX, -0.01), origin=(-0.5, 0.5),
+                         scale=0.6, color=theme.TEXT_SUB)
+        y = y0 - 108 * PX
         for keys, desc in CONTROLS_HINT:
-            Text(f"[{keys}]  {desc}", parent=self, position=(x0 + 14 * PX, y), origin=(-0.5, 0.5), scale=0.6,
-                 color=color.rgb32(200, 205, 215))
-            y -= 22 * PX
+            # 키 이름은 하늘색 작은 알약 모양, 설명은 남색 글자
+            key = Text(keys, parent=self, position=(x0 + 22 * PX, y, -0.02), origin=(-0.5, 0.5), scale=0.55,
+                       color=theme.TEXT_ON_ACCENT)
+            kw = key.width + 12 * PX
+            Entity(parent=self, model=Quad(radius=0.4, aspect=kw / (18 * PX)), origin=(-0.5, 0.5),
+                   position=(x0 + 16 * PX, y + 2 * PX, -0.01), scale=(kw, 18 * PX), color=theme.ACCENT)
+            Text(desc, parent=self, position=(x0 + 24 * PX + kw, y, -0.01), origin=(-0.5, 0.5), scale=0.6,
+                 color=theme.TEXT)
+            y -= 23 * PX
 
     def set_values(self, fuel: float, max_fuel: float, pos: Vec3, yaw: float) -> None:
         """연료 막대와 위치 글을 갱신한다."""
@@ -202,12 +226,13 @@ class FuelPanel(Entity):
 
 
 class Banner(Entity):
-    """화면 가운데 큰 안내 (로비 준비, 판 종료, 코어 미구현 안내 등)."""
+    """화면 가운데 큰 안내 (로비 준비, 판 종료 등). 흰 둥근 판에 하늘색 띠."""
 
     def __init__(self, **kwargs):
         super().__init__(parent=camera.ui, **kwargs)
-        self.bg = Entity(parent=self, model="quad", scale=(1.0, 0.16), color=color.rgba32(10, 15, 25, 220))
-        self.text = Text("", parent=self, origin=(0, 0), scale=1.2, z=-0.01)
+        self.bg = Entity(parent=self, model=Quad(radius=0.25, aspect=5), scale=(1.0, 0.16), color=theme.PANEL)
+        self.stripe = Entity(parent=self, model="quad", scale=(1.0, 0.012), y=-0.07, z=-0.005, color=theme.ACCENT)
+        self.text = Text("", parent=self, origin=(0, 0), scale=1.4, z=-0.01, color=theme.TEXT)
         self.enabled = False
 
     def show(self, message: str | None) -> None:
@@ -216,6 +241,12 @@ class Banner(Entity):
             self.enabled = False
             return
         self.enabled = True
+        if message == self.text.text:
+            return   # 매 프레임 같은 글이면 모양을 다시 만들지 않는다
         self.text.text = message
-        self.bg.scale_x = max(0.6, self.text.width + 0.12)
-        self.bg.scale_y = max(0.12, self.text.height + 0.06)
+        w = max(0.6, self.text.width + 0.16)
+        h = max(0.12, self.text.height + 0.08)
+        self.bg.model = Quad(radius=0.25, aspect=w / h)
+        self.bg.scale = (w, h)
+        self.stripe.scale_x = w * 0.5
+        self.stripe.y = -h / 2 + 0.012
