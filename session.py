@@ -141,6 +141,7 @@ from core.protocol import (  # noqa: E402
     StatsRequest,
     TankStateUpdate,
     Turn,
+    Turret,
     Welcome,
 )
 from core.types import TankState, Vec3  # noqa: E402
@@ -187,6 +188,7 @@ class RemoteSession(Session):
         self._state: GameState | None = None
         self._auth_me: TankState | None = None   # 호스트가 마지막으로 알려 준 내 탱크
         self._pending: list = []             # 아직 ack 안 된 drive/aim Command
+        self._my_turret: tuple[float, float] | None = None   # 이번 턴에 내가 정한 포탑 각, 높낮이 (S-041)
         self._interp: dict[int, list[tuple[float, Vec3, float]]] = {}   # id → [(받은 시각, pos, yaw)]
 
     # 연결 ----------------------------------------------------------------------
@@ -219,11 +221,14 @@ class RemoteSession(Session):
     def send(self, cmd: Command) -> None:
         """Command를 호스트로 보낸다. 내 drive와 aim은 사본에 미리 적용한다."""
         self.net.send(cmd)
-        if isinstance(cmd, (Drive, Aim)) and self._can_predict(cmd.player_id):
+        if isinstance(cmd, (Drive, Aim, Turret)) and self._can_predict(cmd.player_id):
             # aim은 seq가 없어 다시 적용할 수 없으므로 보정 목록에는 drive만 남긴다
             if isinstance(cmd, Drive):
                 self._pending.append(cmd)
             self._state = self._predict(self._state, cmd)
+            if isinstance(cmd, Turret):
+                me = self._state.tanks[cmd.player_id]
+                self._my_turret = (me.turret, me.elev)
 
     def request_stats(self) -> None:
         """내 통계를 요청한다. 답은 self.stats에 들어온다."""
@@ -295,6 +300,7 @@ class RemoteSession(Session):
         elif st is None:
             pass   # 판 시작 전에 온 Event (오류 안내 등)는 사본 없이 그대로 넘긴다
         elif isinstance(msg, Turn):
+            self._my_turret = None
             if msg.player != self.my_id:
                 self._pending.clear()
             self._state = replace(st, phase="aim", turn_player=msg.player, turn_no=msg.turn_no,
@@ -333,8 +339,13 @@ class RemoteSession(Session):
 
         st = self._state
         assert st is not None
-        tank = replace(st.tanks[msg.id], pos=tuple(msg.pos), yaw=msg.yaw, fuel=msg.fuel)
+        tank = replace(st.tanks[msg.id], pos=tuple(msg.pos), yaw=msg.yaw, fuel=msg.fuel,
+                       turret=msg.turret, elev=msg.elev)
         if msg.id == self.my_id:
+            if self._my_turret is not None:
+                # 방향키를 누르는 동안 호스트 값이 늦게 와도 포신이 뒤로 튀지 않게, 내가 정한 값을 유지한다.
+                # 호스트도 같은 rules로 같은 값을 만든다.
+                tank = replace(tank, turret=self._my_turret[0], elev=self._my_turret[1])
             before = st.tanks[msg.id].pos
             self._auth_me = tank
             # ack_seq까지는 호스트가 반영했다. 그 뒤의 입력만 다시 적용한다.
@@ -350,7 +361,9 @@ class RemoteSession(Session):
             buf.append((recv_at, tuple(msg.pos), msg.yaw))
             del buf[:-20]   # 오래된 스냅샷은 버린다
             # 연료는 바로 반영, 위치는 _interpolate가 정한다
-            self._state = _with_tank(st, replace(st.tanks[msg.id], fuel=msg.fuel))
+            # 포탑 각과 높낮이도 바로 반영한다 (보간하지 않음, S-041)
+            self._state = _with_tank(st, replace(st.tanks[msg.id], fuel=msg.fuel, turret=msg.turret,
+                                                 elev=msg.elev))
 
     # 예측과 보간 -------------------------------------------------------------------
     def _can_predict(self, player_id: int) -> bool:

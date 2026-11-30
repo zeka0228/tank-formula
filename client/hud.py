@@ -18,6 +18,7 @@ PX = 1 / 900
 CONTROLS_HINT = [
     ("W S", "전진·후진"),
     ("A D", "차체 회전"),
+    ("방향키", "포신 좌우·위아래"),
     ("우클릭", "시점 회전 (누른 채 이동)"),
     ("휠", "카메라 거리"),
     ("Tab", "예시 채우기·다음 칸"),
@@ -63,10 +64,22 @@ def level_line(level_id: int, level_name: str | None, cost_cap: int | None) -> s
     return " · ".join(parts)
 
 
-def fuel_line(fuel: float, max_fuel: float, pos: Vec3, yaw: float) -> str:
-    """연료 패널 글: `9.5 / 15 m · 위치 (-18, 4, 22) · 방향 32°`."""
+def fuel_line(fuel: float, max_fuel: float, pos: Vec3, yaw: float,
+              turret: float | None = None, elev: float | None = None) -> str:
+    """연료 패널 글: `9.5 / 15 m · 위치 (-18, 4, 22)` 다음 줄에 `방향 32° · 포신 왼쪽 30° 위 12°`."""
     x, y, z = (round(v) for v in pos)
-    return f"{fuel:.1f} / {max_fuel:g} m · 위치 ({x}, {y}, {z})\n방향 {round(yaw) % 360}°"
+    line = f"{fuel:.1f} / {max_fuel:g} m · 위치 ({x}, {y}, {z})\n방향 {round(yaw) % 360}°"
+    if turret is not None and elev is not None:
+        line += " · " + barrel_text(turret, elev)
+    return line
+
+
+def barrel_text(turret: float, elev: float) -> str:
+    """포신 방향 글 (S-041): 포탑 각은 왼쪽 +, 높낮이는 위 +. 예: `포신 왼쪽 30° 위 12°`, `포신 정면 수평`."""
+    t, e = round(turret), round(elev)
+    side = "정면" if t == 0 else (f"왼쪽 {t}°" if t > 0 else f"오른쪽 {-t}°")
+    tilt = "수평" if e == 0 else (f"위 {e}°" if e > 0 else f"아래 {-e}°")
+    return f"포신 {side} {tilt}"
 
 
 def hp_ratio(hp: int, max_hp: int) -> float:
@@ -256,7 +269,7 @@ class FuelPanel(Entity):
         PX = theme.PX
         x0 = ui_left() + 16 * PX
         y0 = 0.5 - 90 * PX
-        w, h = 250 * PX, 273 * PX
+        w, h = 250 * PX, 296 * PX
         theme.panel(self, (x0, y0), (w, h))
         Text("연료", parent=self, position=(x0 + 16 * PX, y0 - 16 * PX, -0.01), origin=(-0.5, 0.5), scale=0.7,
              color=theme.TEXT)
@@ -275,10 +288,11 @@ class FuelPanel(Entity):
                  color=theme.TEXT)
             y -= 23 * PX
 
-    def set_values(self, fuel: float, max_fuel: float, pos: Vec3, yaw: float) -> None:
-        """연료 막대와 위치 글을 갱신한다."""
+    def set_values(self, fuel: float, max_fuel: float, pos: Vec3, yaw: float,
+                   turret: float | None = None, elev: float | None = None) -> None:
+        """연료 막대와 위치, 포신 방향 글을 갱신한다."""
         self.bar.set_ratio(fuel / max_fuel if max_fuel > 0 else 0.0)
-        self.info.text = fuel_line(fuel, max_fuel, pos, yaw)
+        self.info.text = fuel_line(fuel, max_fuel, pos, yaw, turret, elev)
 
 
 class Banner(Entity):

@@ -33,7 +33,6 @@ BARREL_LENGTH = 2.0                # 포신 길이 (그림용)
 # 포신 끝(포탄 출발점)은 core.trajectory.muzzle_position과 같은 자리: 바닥 + 1.8 m, 정면 2.4 m.
 # 포신은 이 점을 끝으로 두고 조준 방향의 반대쪽으로 뻗게 그려서, 포탄이 항상 포신 끝에서 나가 보이게 한다.
 MUZZLE_LOCAL = (0.0, trajectory.MUZZLE_HEIGHT, trajectory.BARREL_LENGTH)
-DEFAULT_BARREL_PITCH = 10.0        # 수식이 없을 때 포신 기본 앙각 (도)
 
 # 지형 색: 낮은 곳(진한 초록) → 높은 곳(밝은 황록)
 LOW_COLOR = (0.59, 0.87, 0.675)     # 낮은 곳 풀색 (파스텔)
@@ -292,7 +291,7 @@ class TerrainView(Entity):
 
 
 class AxisArrows(Entity):
-    """수식 좌표축 화살표 (목업 11번): x 정면 빨강, y 위 초록, z 오른쪽 파랑. 탱크와 같이 돈다."""
+    """수식 좌표축 화살표 (목업 11번): x 포신 방향 빨강, y 위 초록, z 오른쪽 파랑. 포신과 같이 돈다 (S-041)."""
 
     LENGTH = 2.2
 
@@ -300,7 +299,7 @@ class AxisArrows(Entity):
         super().__init__(**kwargs)
         # 로컬 좌표 (모형 기준): 정면 = +z, 오른쪽 = +x, 위 = +y
         specs = [
-            ("x", "x 정면", (0, 0, 1), (90, 0, 0)),
+            ("x", "x 포신", (0, 0, 1), (90, 0, 0)),
             ("y", "y 위", (0, 1, 0), (0, 0, 0)),
             ("z", "z 오른쪽", (1, 0, 0), (0, 0, -90)),
         ]
@@ -498,10 +497,12 @@ class TankView(Entity):
             Entity(parent=self.marker, model=Cone(4, radius=0.38, height=0.55, add_bottom=False),
                    color=theme.ACCENT, rotation=(flip, 0, 0), unlit=True)
         self._clock = tank_id * 1.3     # 탱크마다 움직임이 어긋나게 시작 시각을 다르게 둔다
-        # 포신: 포신 끝(MUZZLE_LOCAL)을 회전 중심으로 두고 뒤로 뻗는다.
-        # turret.rotation_y로 좌우, barrel.rotation_x로 앙각 (Ursina는 rotation_x가 +면 앞이 아래로 숙는다)
-        self.turret = Entity(parent=self, position=MUZZLE_LOCAL)
-        self.barrel = Entity(parent=self.turret)
+        # 포신 (S-041): 포탑 회전 중심(바닥 위 MUZZLE_HEIGHT)에서 turret.rotation_y로 좌우, pivot.rotation_x로
+        # 높낮이를 정한다 (Ursina는 rotation_x가 +면 앞이 아래로 숙는다). barrel은 포신 끝 자리이고, 포신 모양은
+        # 그 자리에서 뒤로 뻗는다. 포신 끝 = core.trajectory.muzzle_position과 같은 점.
+        self.turret = Entity(parent=self, position=(0.0, trajectory.MUZZLE_HEIGHT, 0.0))
+        self.barrel_pivot = Entity(parent=self.turret)
+        self.barrel = Entity(parent=self.barrel_pivot, z=trajectory.BARREL_LENGTH)
         # 짧고 통통한 흰 포신 + 나팔처럼 벌어진 포구 (몸 색 띠)
         tube = toon_part(self.barrel, "sphere", theme.rgb(250, 252, 255), position=(0, 0, -BARREL_LENGTH / 2 - 0.1),
                          scale=(0.42, 0.42, BARREL_LENGTH + 0.3), outline=0.045)
@@ -510,8 +511,8 @@ class TankView(Entity):
         toon_part(self.barrel, "sphere", main, position=(0, 0, -0.18), scale=(0.56, 0.56, 0.42), outline=0.045)
         Entity(parent=self.barrel, model="sphere", color=theme.TANK_EYE, unlit=True, position=(0, 0, 0.0),
                scale=(0.34, 0.34, 0.16))
-        self.set_aim(0.0, DEFAULT_BARREL_PITCH)
         self.axes: AxisArrows | None = None
+        self.set_aim(0.0, 0.0)   # 포탑 정면, 포신 수평 (S-041: 실제 각은 매 프레임 TankState로)
         self.label: Entity | None = None
         self._label_text: Text | None = None
         self._label_hp_bar: Entity | None = None
@@ -560,8 +561,8 @@ class TankView(Entity):
 
     def recoil(self) -> None:
         """발사 반동: 포신이 뒤로 0.35 m 밀렸다가 돌아온다."""
-        self.barrel.z = -0.35
-        self.barrel.animate_z(0, duration=0.35)
+        self.barrel.z = trajectory.BARREL_LENGTH - 0.35
+        self.barrel.animate_z(trajectory.BARREL_LENGTH, duration=0.35)
 
     def set_marker(self, visible: bool) -> None:
         """차례 표시 마름모를 켜고 끈다."""
@@ -590,15 +591,18 @@ class TankView(Entity):
             self.marker.y = 4.2 + 0.18 * math.sin(self._clock * 3)
 
     def set_aim(self, turret_deg: float, pitch_deg: float) -> None:
-        """포탑 회전각(오른쪽 +)과 포신 앙각(위 +)을 반영한다."""
+        """포탑 회전각(오른쪽 +)과 포신 앙각(위 +)을 반영한다. 수식 좌표축 화살표도 같이 돌린다 (S-041)."""
         self.turret.rotation_y = turret_deg
-        self.barrel.rotation_x = -pitch_deg
+        self.barrel_pivot.rotation_x = -pitch_deg
+        if self.axes is not None:
+            self.axes.rotation = (-pitch_deg, turret_deg, 0)
 
     def show_axes(self, visible: bool) -> None:
         """수식 좌표축 화살표를 켜고 끈다. 차례인 탱크에만 보인다."""
         if visible and self.axes is None:
             # 탱크 왼쪽 앞에 둔다 (카메라가 뒤 왼쪽 위라 잘 보이는 자리)
-            self.axes = AxisArrows(parent=self, position=(-3.6, 1.0, 0.0))
+            self.axes = AxisArrows(parent=self, position=(-3.6, 1.0, 0.0),
+                                   rotation=(self.barrel_pivot.rotation_x, self.turret.rotation_y, 0))
         if self.axes is not None:
             self.axes.enabled = visible
 

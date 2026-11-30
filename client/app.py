@@ -22,9 +22,9 @@ from typing import Sequence
 from core import armor, formula, levels, trajectory
 from core.protocol import (
     Drive, ErrorMsg, Fire, FlightDone, MatchOver, MatchStart, PlayerLeft, QueueStatus, Ready, Reward, ShotFired,
-    ShotRejected, TankStateUpdate, Turn,
+    ShotRejected, TankStateUpdate, Turn, Turret,
 )
-from core.rules import FUEL_PER_TURN, MAX_HP, GameState
+from core.rules import FUEL_PER_TURN, MAX_HP, GameState, clamp_turret
 from core.terrain import Terrain
 from dataclasses import replace
 
@@ -35,6 +35,8 @@ from client import audio, effects, scene, theme, winime
 
 DRIVE_HZ = 20.0            # drive 전송 주기 (06 · 입력 규칙)
 PREVIEW_INTERVAL = 0.1     # 탱크가 움직일 때 미리보기를 다시 계산하는 최소 간격 (초)
+TURRET_SPEED = 60.0        # 방향키 좌우: 포탑 회전 속도 (도/초, S-041)
+ELEV_SPEED = 25.0          # 방향키 위아래: 포신 높낮이 속도 (도/초)
 
 
 # ---------------------------------------------------------------------------
@@ -83,10 +85,23 @@ def playback_samples(ev: ShotFired, level: LevelSpec | None, terrain: Terrain,
         compiled = formula.compile_shot(ev.shot, level)
         if isinstance(compiled, list):
             raise ValueError("수식 오류")
-        result = trajectory.simulate_shot(compiled, ev.muzzle, ev.yaw, terrain, list(tanks), ev.shooter)
+        result = trajectory.simulate_shot(compiled, ev.muzzle, ev.yaw, terrain, list(tanks), ev.shooter,
+                                          elev_deg=ev.elev)
         return list(result.samples)
     except Exception:
         return scene.straight_samples(ev.muzzle, ev.impact.pos, ev.impact.t)
+
+
+def turret_axes(held: dict) -> tuple[float, float]:
+    """눌린 방향키로 (좌우, 위아래)를 구한다. 왼쪽 화살표 +(반시계), 위 화살표 +."""
+    side = float(held.get("left arrow", 0)) - float(held.get("right arrow", 0))
+    tilt = float(held.get("up arrow", 0)) - float(held.get("down arrow", 0))
+    return side, tilt
+
+
+def next_turret(turret: float, elev: float, side: float, tilt: float, dt: float) -> tuple[float, float]:
+    """방향키를 dt초 누른 뒤의 (포탑 각, 높낮이). 범위는 호스트와 같은 rules.clamp_turret으로 자른다."""
+    return clamp_turret(turret + side * TURRET_SPEED * dt, elev + tilt * ELEV_SPEED * dt)
 
 
 def drive_axes(held: dict) -> tuple[float, float]:
@@ -719,6 +734,7 @@ class GameClient(Entity):
         self._drive_accum = 0.0
         if self.panel.any_active() or not self.is_my_turn(state) or self.flight is not None:
             return
+        self._turn_barrel(state, elapsed)
         throttle, steer = drive_axes({k: held_keys[k] for k in "wasd"})
         if throttle == 0 and steer == 0:
             return
@@ -726,6 +742,17 @@ class GameClient(Entity):
             self._drive_seq += 1
             self.session.send(Drive(self.control_id(state), throttle, steer, dt, self._drive_seq))
         self._preview_dirty = True
+
+    def _turn_barrel(self, state: GameState, elapsed: float) -> None:
+        """방향키로 포탑과 포신을 돌린다 (S-041). drive와 같은 20 Hz로, 값이 바뀔 때만 보낸다."""
+        side, tilt = turret_axes({k: held_keys[k] for k in ("left arrow", "right arrow", "up arrow", "down arrow")})
+        if side == 0 and tilt == 0:
+            return
+        me = state.tank(self.control_id(state))
+        turret, elev = next_turret(me.turret, me.elev, side, tilt, min(elapsed, 0.5))
+        if (turret, elev) != (me.turret, me.elev):
+            self.session.send(Turret(me.id, turret, elev))
+            self._preview_dirty = True
 
     # 미리보기 ------------------------------------------------------------------
     def _recompute_preview(self, state: GameState, tank: TankState) -> None:
@@ -745,8 +772,8 @@ class GameClient(Entity):
         self.compiled = compiled
         if not self.preview_on or preview_mode(self.level_id)[0] == "none" or self.preview_blocked():
             return
-        result = trajectory.simulate_shot(compiled, trajectory.muzzle_position(tank), tank.yaw,
-                                          self.terrain, list(state.tanks), tank.id)
+        result = trajectory.simulate_shot(compiled, trajectory.muzzle_position(tank), trajectory.aim_yaw(tank),
+                                          self.terrain, list(state.tanks), tank.id, elev_deg=tank.elev)
         self.preview_points = scene.make_points(result.samples)
 
     def _draw_preview(self, tank: TankState) -> None:
@@ -813,7 +840,7 @@ class GameClient(Entity):
 
         # 미리보기와 포신 방향 (식이 바뀌었거나 탱크가 움직였을 때만, 최대 10 Hz)
         self._preview_clock += time.dt
-        pose = (me.pos, me.yaw, state.turn_player)
+        pose = (me.pos, me.yaw, me.turret, me.elev, state.turn_player)
         if pose != self._last_pose:
             self._preview_dirty = True
             self._last_pose = pose
@@ -835,7 +862,7 @@ class GameClient(Entity):
                 self._impact()
         elif self.cam.mode != "hold":
             self.cam.mode = "follow"
-        self.cam.follow(me.pos, me.yaw)
+        self.cam.follow(me.pos, trajectory.aim_yaw(me))   # 카메라는 포신이 가리키는 쪽 뒤에 선다 (S-041)
 
         # 좌표축과 이름표
         for t in state.tanks:
@@ -866,7 +893,7 @@ class GameClient(Entity):
                                        cap.cost_cap if (cap := turn_level(self.level, self.turn_effects)) else None),
                             self.my_id, state.teams,
                             state.turn_player if state.phase in ("aim", "flying") else None)
-        self.fuel.set_values(me.fuel, FUEL_PER_TURN, me.pos, me.yaw)
+        self.fuel.set_values(me.fuel, FUEL_PER_TURN, me.pos, me.yaw, me.turret, me.elev)
         self.panel.set_enabled_input(self.is_my_turn(state) and self.flight is None)
 
         # 미니맵
@@ -892,17 +919,14 @@ class GameClient(Entity):
             self.banner.show(None)
 
     def _aim_barrels(self, state: GameState, me: TankState) -> None:
-        """차례인 탱크의 포신을 지금 식의 t = 0 접선 방향으로 돌린다 (06 · 화면 구성)."""
-        view = self.tank_views.get(me.id)
-        if view is None:
-            return
-        if self.compiled is not None:
-            d = scene.tangent_at_zero(self.compiled.fx, self.compiled.fy, self.compiled.fz)
-            if d is not None:
-                turret, pitch = scene.aim_angles(d)
-                view.set_aim(turret, pitch)
-                return
-        view.set_aim(0.0, scene.DEFAULT_BARREL_PITCH)
+        """모든 탱크의 포신을 포탑 각과 높낮이대로 돌린다 (S-041). 수식 좌표축도 포신을 따라 돈다.
+
+        예전에는 포신이 수식의 t = 0 접선을 가리켰지만, 이제는 포신 방향이 수식 좌표계(x = 포신 방향)를 정한다.
+        """
+        for t in state.tanks:
+            view = self.tank_views.get(t.id)
+            if view is not None:
+                view.set_aim(-t.turret, t.elev)   # 게임 각은 왼쪽 +, 화면 회전은 오른쪽 +
 
     def show_fps_enabled(self) -> bool:
         """FPS 표시가 켜져 있으면 True."""

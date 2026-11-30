@@ -79,6 +79,8 @@ class TankState:
     yaw: float                   # 도(degree), 0 = 월드 +x 방향, 반시계 증가
     hp: int
     fuel: float                  # 이번 턴에 남은 이동 거리 (m)
+    turret: float = 0.0          # 포탑 방향 (도). 차체 정면 기준, 반시계(왼쪽) +. -180 ~ 180 (S-041)
+    elev: float = 0.0            # 포신 높낮이 (도). 위 +. ELEV_MIN ~ ELEV_MAX (S-041)
 
 
 # 포탄 비행이 끝난 이유 (04 궤적 시뮬레이션과 충돌 · 종료 종류)

@@ -19,7 +19,7 @@ import pytest
 from core import formula, levels, rules, trajectory
 from core.protocol import (
     Aim, Drive, ErrorMsg, Fire, FlightDone, MatchOver, MatchStart, Ready,
-    ShotFired, ShotRejected, TankStateUpdate, Turn,
+    ShotFired, ShotRejected, TankStateUpdate, Turn, Turret,
 )
 from core.terrain import Terrain
 from core.trajectory import basis
@@ -50,7 +50,7 @@ def fake_compile_shot(spec, level):
     )
 
 
-def fake_simulate_shot(shot, muzzle, yaw_deg, terrain, tanks, shooter_id):
+def fake_simulate_shot(shot, muzzle, yaw_deg, terrain, tanks, shooter_id, elev_deg=0.0):
     """x 식의 지시어대로 착탄을 만든다."""
     cmd = shot.canonical[0]
     if cmd.startswith("hit:"):
@@ -745,3 +745,36 @@ def test_fire_records_out_turn():
     finally:
         rules._compute_damages = real
     assert s.out_turn[1] == 1 and s.tanks[1].hp == 0
+
+
+def test_turret_sets_angles_without_fuel_and_clamps():
+    """방향키 포탑 명령 (S-041): 자기 차례에만, 연료는 그대로, 각은 감고 높낮이는 자른다."""
+    s = started()
+    s, ev = rules.apply(s, Turret(0, 200.0, 90.0), now=1)
+    a = s.tank(0)
+    assert a.turret == pytest.approx(-160.0) and a.elev == trajectory.ELEV_MAX
+    assert a.fuel == rules.FUEL_PER_TURN
+    assert isinstance(ev[0], TankStateUpdate) and ev[0].turret == a.turret and ev[0].elev == a.elev
+    s, _ = rules.apply(s, Turret(0, 10.0, -50.0), now=1)
+    assert s.tank(0).elev == trajectory.ELEV_MIN
+    s2, ev = rules.apply(s, Turret(1, 0.0, 0.0), now=1)
+    assert s2 == s and ev[0].code == "not_your_turn"
+    s3, ev = rules.apply(s, Turret(0, float("nan"), 0.0), now=1)
+    assert s3 == s and ev[0].code == "bad_aim"
+
+
+def test_fire_uses_barrel_direction(monkeypatch):
+    """발사는 포신 방향 (차체 yaw + 포탑 각, 높낮이)으로 계산하고 shot_fired에 담는다."""
+    seen = {}
+
+    def spy(shot, muzzle, yaw_deg, terrain, tanks, shooter_id, elev_deg=0.0):
+        seen.update(yaw=yaw_deg, elev=elev_deg, muzzle=muzzle)
+        return fake_simulate_shot(shot, muzzle, yaw_deg, terrain, tanks, shooter_id, elev_deg)
+
+    s = started()
+    s, _ = rules.apply(s, Aim(0, 30.0), now=1)
+    s, _ = rules.apply(s, Turret(0, 15.0, 20.0), now=1)
+    monkeypatch.setattr(trajectory, "simulate_shot", spy)
+    s, ev = rules.apply(s, Fire(0, ShotSpec("out", "0"), 1), now=2)
+    assert seen["yaw"] == pytest.approx(45.0) and seen["elev"] == pytest.approx(20.0)
+    assert ev[0].yaw == pytest.approx(45.0) and ev[0].elev == pytest.approx(20.0)

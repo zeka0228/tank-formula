@@ -171,7 +171,7 @@ def next_component(comp: str, z_open: bool) -> str:
 
 def allowed_hint(level: LevelSpec | None) -> str:
     """입력칸 아래 안내: 좌표 방향과 쓸 수 있는 함수."""
-    base = "x는 정면, y는 위, z는 오른쪽 · 변수는 t"
+    base = "x는 포신 방향, y는 포신 위, z는 오른쪽 · 변수는 t"
     if level is None:
         return base
     ops = "+ - * /" + (" **" if level.allow_pow else "")

@@ -167,6 +167,16 @@ class Aim:
 
 
 @dataclass(frozen=True)
+class Turret:
+    """포탑 좌우 각과 포신 높낮이를 바꾼다 (방향키, S-041). 연료 소모 없음. 범위 밖 값은 호스트가 자른다."""
+
+    type: ClassVar[str] = "turret"
+    player_id: int
+    turret: float                # 도. 차체 정면 기준, 반시계(왼쪽) +
+    elev: float                  # 도. 위 +
+
+
+@dataclass(frozen=True)
 class Fire:
     """수식 발사. turn_no가 현재 턴과 다르면 중복 발사로 보고 무시한다."""
 
@@ -296,6 +306,8 @@ class TankStateUpdate:
     yaw: float
     fuel: float
     ack_seq: int                 # 호스트가 마지막으로 반영한 drive.seq
+    turret: float = 0.0          # 포탑 각 (도, S-041)
+    elev: float = 0.0            # 포신 높낮이 (도, S-041)
 
 
 @dataclass(frozen=True)
@@ -325,13 +337,14 @@ class ShotFired:
     type: ClassVar[str] = "shot_fired"
     shooter: int
     shot: ShotSpec
-    yaw: float
+    yaw: float                   # 포신의 수평 방향 = 차체 yaw + 포탑 각 (S-041)
     muzzle: Vec3
     cost: int
     impact: Impact
     damages: tuple[Damage, ...]
     # 장갑 판정 결과 (14). 레벨 3 미만이거나 탱크가 아닌 착탄이면 None. 예전 호스트와 맞게 기본값 None
     armor: ArmorHit | None = None
+    elev: float = 0.0            # 포신 높낮이 (도, S-041)
 
 
 @dataclass(frozen=True)
@@ -494,12 +507,12 @@ class PlayerLeft:
 # ---------------------------------------------------------------------------
 
 # rules.apply가 받는 입력
-Command = Union[Ready, Drive, Aim, Fire, FlightDone]
+Command = Union[Ready, Drive, Aim, Turret, Fire, FlightDone]
 
 # rules.apply가 돌려주는 출력
 Event = Union[MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired, MatchOver, ErrorMsg, PlayerLeft]
 
-ClientMessage = Union[Hello, Ready, Drive, Aim, Fire, FlightDone, Ping, StatsRequest, HistoryRequest,
+ClientMessage = Union[Hello, Ready, Drive, Aim, Turret, Fire, FlightDone, Ping, StatsRequest, HistoryRequest,
                       Signup, Login, ProfileUpdate, DevSetXp]
 HostMessage = Union[
     Welcome, MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired,
