@@ -20,7 +20,7 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Literal
 
-from core import armor, formula, items, levels, trajectory
+from core import armor, curve, formula, items, levels, trajectory
 from core.protocol import (
     Aim,
     Command,
@@ -45,6 +45,7 @@ from core.protocol import (
 )
 from core.terrain import Terrain
 from core.armor import ArmorHit
+from core.curve import CurveBonus
 from core.items import ItemDrop, ItemPickup
 from core.types import TankState, Vec3
 
@@ -477,11 +478,22 @@ def _on_fire(state: GameState, cmd: Fire, now: float) -> tuple[GameState, list[E
 
     spared = _spared(state, shooter.id)
     damages = _compute_damages(state.tanks, impact.kind, impact.pos, impact.tank_id, spared, armor_hit)
+
+    # 곡선 보너스 (16): 장갑을 관통한 직격에만. 실제 궤적(월드 좌표)의 모양과 발사 순간 시야로 정한다
+    bonus: CurveBonus | None = None
+    if armor_hit is not None and not armor_hit.ricochet:
+        target = state.tank(impact.tank_id)
+        center = (target.pos[0], target.pos[1] + trajectory.TANK_CENTER_Y, target.pos[2])
+        hidden = curve.target_hidden(_terrain(state.seed, state.level_id), muzzle, center, trajectory.TANK_RADIUS)
+        bonus = curve.evaluate([p for _, p in result.samples], hidden)
+        damages = [_rescale(state, d, curve.apply(d.amount, bonus)) if d.id == impact.tank_id else d
+                   for d in damages]
     # 공격력 증가 (15): 쏜 탱크에 남은 턴이 있으면 이 발의 모든 피해에 배율을 곱한다 (도탄 감소 피해 포함)
     boost = _boost_of(state, shooter.id)
     if boost > 0:
-        damages = [Damage(d.id, items.boosted(d.amount, boost),
-                          max(0, state.tank(d.id).hp - items.boosted(d.amount, boost))) for d in damages]
+        damages = [_rescale(state, d, items.boosted(d.amount, boost)) for d in damages]
+    # 한 발 피해 상한 (16): 치명타, 곡선, 공격력 아이템이 겹쳐도 만피 탱크를 한 방에 격파하지 못한다
+    damages = [_rescale(state, d, min(d.amount, curve.HIT_DAMAGE_CAP)) for d in damages]
     tanks = list(state.tanks)
     out = list(state.out_turn) if state.out_turn else [0] * len(tanks)
     for d in damages:
@@ -508,8 +520,14 @@ def _on_fire(state: GameState, cmd: Fire, now: float) -> tuple[GameState, list[E
     fired = ShotFired(
         shooter=shooter.id, shot=cmd.shot, yaw=aim_yaw, muzzle=muzzle,
         cost=compiled.cost, impact=impact, damages=tuple(damages), elev=shooter.elev, armor=armor_hit,
+        curve=bonus,
     )
     return state, [fired] + extra
+
+
+def _rescale(state: GameState, d: Damage, amount: int) -> Damage:
+    """피해량을 amount로 바꾼 Damage. 남은 HP는 발사 전 HP에서 다시 계산한다."""
+    return Damage(d.id, amount, max(0, state.tank(d.id).hp - amount))
 
 
 # ---------------------------------------------------------------------------
