@@ -255,8 +255,8 @@ def pass_turn(s, now):
     return rules.advance_time(s, now)
 
 
-def test_tracks_stay_broken_then_auto_repair(flat):
-    """궤도 파손은 고칠 때까지 남는다: 자기 턴 2번 동안 이동 불가, 그 뒤 저절로 고쳐진다."""
+def test_tracks_stay_broken_until_repaired(flat):
+    """궤도 파손은 저절로 낫지 않는다: 키트로 고칠 때까지 자기 턴마다 이동 불가 (S-044, 응급 수리 없음)."""
     s = duel(3, target_pos=(10.0, 1.3, 1.2))     # 포신 높이의 수평 사격이 오른쪽 궤도 높이로 가게
     s, ev = fire(s, "20*t", "0")
     shot, hit_ev = ev[0], ev[1]
@@ -266,23 +266,26 @@ def test_tracks_stay_broken_then_auto_repair(flat):
     for pid in (0, 1):
         s, ev2 = rules.apply(s, FlightDone(pid, s.turn_no), 2.0)
     turn = next(e for e in ev2 if isinstance(e, Turn))
-    assert turn.player == 1 and turn.effects == ("tracks",)
-    assert s.tank(1).fuel == 0.0 and s.modules[1] == ("tracks",)      # 아직 부서진 채
-    s, _ = pass_turn(s, 100.0)    # 1번 첫 파손 턴 끝 → 0번
-    s, ev3 = pass_turn(s, 200.0)  # 0번 턴 끝 → 1번, 여전히 이동 불가
-    assert s.turn_player == 1 and s.effects == ("tracks",) and s.tank(1).fuel == 0.0
-    s, ev4 = pass_turn(s, 300.0)  # 1번 두 번째 파손 턴 끝 → 저절로 고쳐짐
-    fixed = [e for e in ev4 if isinstance(e, ModuleState)]
-    assert fixed and fixed[0].reason == "auto" and fixed[0].changed == ("tracks",) and fixed[0].broken == ()
-    assert s.modules[1] == ()
-    s, _ = pass_turn(s, 400.0)
+    assert turn.player == 1 and turn.effects == ("tracks",) and s.tank(1).fuel == 0.0
+    now = 100.0
+    for _ in range(3):           # 몇 바퀴가 돌아도 그대로
+        s, _ = pass_turn(s, now)
+        s, more = pass_turn(s, now + 50)
+        now += 100
+        assert s.turn_player == 1 and s.effects == ("tracks",) and s.tank(1).fuel == 0.0
+        assert not any(isinstance(e, ModuleState) for e in more)
+    # 키트로 고치면 풀린다
+    s, ev = rules.apply(s, Repair(1), s.deadline - 1)
+    assert ev[0].reason == "repair" and s.modules[1] == ()
+    s, _ = pass_turn(s, now)
+    s, _ = pass_turn(s, now + 50)
     assert s.turn_player == 1 and s.effects == () and s.tank(1).fuel == rules.FUEL_PER_TURN
 
 
 def test_repair_kit(flat):
     """R 수리: 부서진 부위를 모두 바로 고치고, 연료를 5 m 쓰고, 키트가 하나 준다. 발사는 그대로 된다."""
     s = duel(3)
-    s = replace(s, modules=(("barrel", "turret"), ()), module_turns=((0, 0), ()), turn_player=1)
+    s = replace(s, modules=(("barrel", "turret"), ()), turn_player=1)
     s, _ = pass_turn(s, 1.0)
     assert s.turn_player == 0 and s.effects == ("barrel", "turret")
     s, ev = rules.apply(s, Repair(0), s.deadline - 1)
@@ -298,7 +301,7 @@ def test_repair_kit(flat):
     s3, ev = rules.apply(s, Repair(0), s.deadline - 1)
     assert ev[0].code == "no_damage"
     # 키트를 다 쓰면 거부 (기본 1개를 이미 썼다)
-    s4 = replace(s, modules=(("tracks",), ()), module_turns=((0,), ()))
+    s4 = replace(s, modules=(("tracks",), ()))
     s4, ev = rules.apply(s4, Repair(0), s.deadline - 1)
     assert ev[0].code == "no_kits" and s4.modules[0] == ("tracks",)
     # 수리 아이템을 주우면 (아이템 드롭 시스템) 다시 쓸 수 있다. 궤도를 고치면 막혀 있던 연료가 풀린다
@@ -312,18 +315,10 @@ def test_repair_kit(flat):
     assert ev[0].code == "not_your_turn"
 
 
-def test_rehit_resets_auto_repair(flat):
-    """이미 부서진 부위를 또 맞으면 저절로 고쳐지는 시간이 처음부터 다시 간다."""
-    s = duel(3, target_pos=(10.0, 1.3, 1.2))
-    s = replace(s, modules=((), ("tracks",)), module_turns=((), (1,)))
-    s, ev = fire(s, "20*t", "0")
-    assert s.modules[1] == ("tracks",) and s.module_turns[1] == (0,)
-
-
 def test_barrel_break_lowers_cost_cap(flat):
     """포신 파손 다음 턴에는 비용 한도가 22 → 16. 넘는 식은 호스트가 거부한다."""
     s = duel(3)
-    s = replace(s, modules=(("barrel",), ()), module_turns=((0,), ()), turn_player=1)
+    s = replace(s, modules=(("barrel",), ()), turn_player=1)
     s, _ = pass_turn(s, 1.0)   # 1번 턴을 넘겨 0번 차례로
     assert s.turn_player == 0 and s.effects == ("barrel",)
     big = ("8.8*t + sin(t) + cos(t) + sin(2*t)", "10.35*t - 5*t**2 + sin(3*t) + cos(4*t)")

@@ -357,7 +357,7 @@ class ShotFired:
 
 @dataclass(frozen=True)
 class ModuleState:
-    """탱크 하나의 부위 파손 상태가 바뀜 (S-044). 맞아서 부서짐, 수리 키트, 저절로 고쳐짐.
+    """탱크 하나의 부위 파손 상태가 바뀜 (S-044). 맞아서 부서짐, 수리 키트로 고침, 수리 아이템으로 키트가 늘어남.
 
     broken은 바뀐 뒤 부서져 있는 부위 전체, changed는 이번에 부서지거나 고쳐진 부위.
     """
@@ -366,7 +366,7 @@ class ModuleState:
     id: int                      # 탱크 id
     broken: tuple[str, ...]      # 지금 부서진 부위: "tracks", "barrel", "turret"
     changed: tuple[str, ...]     # 이번에 바뀐 부위
-    reason: str                  # "hit" | "repair" | "auto" | "kit" (수리 아이템을 주워 키트가 늘어남)
+    reason: str                  # "hit" | "repair" | "kit" (수리 아이템을 주워 키트가 늘어남)
     kits: int                    # 남은 수리 키트
 
 

@@ -98,7 +98,6 @@ class GameState:
     # 아래는 14 도탄과 부위 파손에서 추가
     modules: tuple[tuple[str, ...], ...] = ()  # 탱크별 부서진 부위. 고칠 때까지 자기 턴마다 효과가 붙는다 (S-044)
     effects: tuple[str, ...] = ()              # 지금 차례인 탱크에 붙은 효과 ("tracks", "barrel", "turret")
-    module_turns: tuple[tuple[int, ...], ...] = ()  # modules와 같은 순서로, 그 부위가 발목을 잡은 자기 턴 수
     repair_kits: tuple[int, ...] = ()          # 탱크별 남은 수리 키트. 비어 있으면 모두 armor.REPAIR_KITS
 
     def tank(self, tank_id: int) -> TankState:
@@ -252,7 +251,7 @@ def new_match(seed: int, level_id: int, names: list[str], teams: tuple[int, ...]
         seed=seed, level_id=level_id, tanks=tanks, turn_player=0, turn_no=1, phase="lobby",
         ack_seqs=(0,) * len(tanks), teams=team_t, friendly_fire=bool(friendly_fire),
         out_turn=(0,) * len(tanks), team_last=(-1,) * n_teams, modules=((),) * len(tanks),
-        module_turns=((),) * len(tanks), repair_kits=(armor.REPAIR_KITS,) * len(tanks),
+        repair_kits=(armor.REPAIR_KITS,) * len(tanks),
     )
     return state, []
 
@@ -476,12 +475,11 @@ def _on_fire(state: GameState, cmd: Fire, now: float) -> tuple[GameState, list[E
             out[d.id] = state.turn_no          # 이 턴에 격파 (순위 계산용)
 
     # 부위 파손: 맞은 탱크가 살아 있고 피해를 받았으면 고칠 때까지 부서진 상태로 남는다 (S-044).
-    # 이미 부서진 부위를 또 맞으면 저절로 고쳐지는 시간이 처음부터 다시 간다
     extra: list[Event] = []
     if armor_hit is not None and armor_hit.module and not armor_hit.ricochet:
         hit_id = impact.tank_id
         if any(d.id == hit_id and d.amount > 0 for d in damages) and tanks[hit_id].hp > 0:
-            state = _set_modules(state, hit_id, {**_module_ages(state, hit_id), armor_hit.module: 0})
+            state = _set_modules(state, hit_id, _broken(state, hit_id) + (armor_hit.module,))
             extra.append(_module_event(state, hit_id, (armor_hit.module,), "hit"))
 
     state = replace(
@@ -504,22 +502,16 @@ def _on_fire(state: GameState, cmd: Fire, now: float) -> tuple[GameState, list[E
 # ---------------------------------------------------------------------------
 
 
-def _module_ages(state: GameState, tank_id: int) -> dict[str, int]:
-    """탱크의 부서진 부위 → 발목을 잡은 자기 턴 수."""
-    mods = state.modules[tank_id] if state.modules else ()
-    turns = state.module_turns[tank_id] if state.module_turns else ()
-    return {m: (turns[i] if i < len(turns) else 0) for i, m in enumerate(mods)}
+def _broken(state: GameState, tank_id: int) -> tuple[str, ...]:
+    """탱크의 부서진 부위."""
+    return tuple(state.modules[tank_id]) if state.modules else ()
 
 
-def _set_modules(state: GameState, tank_id: int, ages: dict[str, int]) -> GameState:
-    """탱크의 부서진 부위와 턴 수를 바꾼 새 상태. 순서는 armor.MODULE_ORDER로 맞춘다."""
-    n = len(state.tanks)
-    mods = list(state.modules) if state.modules else [()] * n
-    turns = list(state.module_turns) if state.module_turns else [()] * n
-    order = armor.sorted_modules(ages)
-    mods[tank_id] = order
-    turns[tank_id] = tuple(ages[m] for m in order)
-    return replace(state, modules=tuple(mods), module_turns=tuple(turns))
+def _set_modules(state: GameState, tank_id: int, mods_of_tank) -> GameState:
+    """탱크의 부서진 부위를 바꾼 새 상태. 순서는 armor.MODULE_ORDER로 맞추고 중복은 없앤다."""
+    mods = list(state.modules) if state.modules else [()] * len(state.tanks)
+    mods[tank_id] = armor.sorted_modules(mods_of_tank)
+    return replace(state, modules=tuple(mods))
 
 
 def _kits(state: GameState, tank_id: int) -> int:
@@ -544,13 +536,13 @@ def _on_repair(state: GameState, cmd: Repair) -> tuple[GameState, list[Event]]:
     if rejected:
         return state, rejected
     pid = cmd.player_id
-    broken = _module_ages(state, pid)
+    broken = _broken(state, pid)
     if not broken:
         return state, _error("no_damage", "고칠 부위가 없습니다")
     kits = _kits(state, pid)
     if kits <= 0:
         return state, _error("no_kits", "수리 키트를 다 썼습니다")
-    state = _set_modules(state, pid, {})
+    state = _set_modules(state, pid, ())
     all_kits = list(state.repair_kits) if state.repair_kits else [armor.REPAIR_KITS] * len(state.tanks)
     all_kits[pid] = kits - 1
     state = replace(state, repair_kits=tuple(all_kits), effects=())
@@ -742,20 +734,8 @@ def _end_turn(state: GameState, now: float) -> tuple[GameState, list[Event]]:
         state = replace(state, phase="over", winner=winner, deadline=None, flight_acks=frozenset())
         return state, [MatchOver(winner, winner_team, placements(state))]
 
-    # 부위 파손 (S-044): 방금 끝난 턴에 발목을 잡은 부위는 턴 수를 1 올리고,
-    # AUTO_REPAIR_TURNS에 닿으면 저절로 고쳐진다 (응급 수리)
-    events: list[Event] = []
-    cur = state.turn_player
-    ages = _module_ages(state, cur)
-    if ages and state.effects:
-        ages = {m: a + (1 if m in state.effects else 0) for m, a in ages.items()}
-        fixed = tuple(m for m, a in ages.items() if a >= armor.AUTO_REPAIR_TURNS)
-        state = _set_modules(state, cur, {m: a for m, a in ages.items() if m not in fixed})
-        if fixed:
-            events.append(_module_event(state, cur, fixed, "auto"))
-
     nxt = _next_player(state)
-    # 다음 차례 탱크의 부서진 부위가 이번 턴 효과가 된다. 궤도 파손이면 연료 0
+    # 다음 차례 탱크의 부서진 부위가 이번 턴 효과가 된다 (고칠 때까지 매번, S-044). 궤도 파손이면 연료 0
     effects = armor.sorted_modules(state.modules[nxt]) if state.modules else ()
     fuel = 0.0 if "tracks" in effects else FUEL_PER_TURN
     state = _replace_tank(state, replace(state.tank(nxt), fuel=fuel))
@@ -768,4 +748,4 @@ def _end_turn(state: GameState, now: float) -> tuple[GameState, list[Event]]:
         flight_acks=frozenset(),
         effects=effects,
     )
-    return state, events + [_tank_update(state, nxt), Turn(nxt, state.turn_no, TURN_TIME_LIMIT, effects)]
+    return state, [_tank_update(state, nxt), Turn(nxt, state.turn_no, TURN_TIME_LIMIT, effects)]

@@ -35,7 +35,6 @@ BARREL_CAP_RATIO = 0.75      # 포신 파손: 다음 턴 비용 한도 배율 (�
 REPAIR_KITS = 1              # 판 시작 때 수리 키트 수 (R). 더 쓰려면 맵에 떨어지는 수리 아이템을 주워야 한다
 REPAIR_MAX = 2               # 수리 키트를 이보다 많이 들 수 없다 (가득이면 수리 아이템을 줍지 않음)
 REPAIR_FUEL = 5.0            # 수리하는 턴에 쓰는 연료 (m). 턴 연료 15 중 일부만 쓴다
-AUTO_REPAIR_TURNS = 2        # 부서진 부위가 이만큼의 자기 턴 동안 발목을 잡은 뒤 저절로 고쳐진다
 BACKTRACK = 1.5              # 착탄점에서 광선을 쏘기 전에 뒤로 물러나는 거리 (m)
 RAY_LENGTH = 6.0             # 광선 길이 (m). 충돌 구 지름(3.2)보다 넉넉히
 
@@ -316,9 +315,8 @@ def status_line(modules, kits: int) -> str:
     return f"파손: {names} · R 수리 키트 {kits}"
 
 
-def repair_message(repaired, reason: str, name: str | None = None) -> str:
-    """수리 안내. reason은 "repair"(R 키트) 또는 "auto"(시간이 지나 저절로)."""
+def repair_message(repaired, name: str | None = None) -> str:
+    """수리 키트로 고쳤을 때의 안내. 부서진 부위는 키트로만 고친다 (사용자 결정, 응급 수리 없음)."""
     labels = ", ".join(MODULE_LABEL[m][:-3] for m in sorted_modules(repaired))
     who = f"{name} " if name else ""
-    how = "수리 키트로" if reason == "repair" else "응급 수리로"
-    return f"{who}{labels} {how} 고쳤습니다"
+    return f"{who}{labels} 수리 키트로 고쳤습니다"

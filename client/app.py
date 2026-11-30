@@ -550,16 +550,16 @@ class GameClient(Entity):
         state = self._state()
         if ev.reason == "kit" and state is not None and ev.id == self.control_id(state):
             self.panel.flash(f"수리 키트를 얻었습니다 (지금 {ev.kits}개)")
-        if ev.reason in ("repair", "auto"):
+        if ev.reason == "repair":
             name = state.tanks[ev.id].name if state is not None else None
-            self.panel.flash(armor.repair_message(ev.changed, ev.reason, name))
+            self.panel.flash(armor.repair_message(ev.changed, name))
             self.audio.play("click")
             if state is not None:
                 pos = state.tank(ev.id).pos
                 # 민트색 반짝임과 "<부위> 수리" 글자 (그래픽 스레드, PR #61)
                 effects.repair_fx((pos[0], pos[1] + 2.0, pos[2]), ", ".join(armor.MODULE_LABEL[m][:-3] for m in ev.changed))
             # 지금 차례인 탱크가 고쳤으면 이번 턴 효과도 바로 풀린다 (호스트와 같음)
-            if state is not None and state.turn_player == ev.id and ev.reason == "repair":
+            if state is not None and state.turn_player == ev.id:
                 self._set_turn_effects(())
 
     def repair(self) -> None:
