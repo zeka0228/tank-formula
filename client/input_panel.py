@@ -158,6 +158,17 @@ def placeholder_text(example: str, typed: str, locked: bool) -> str:
     return f"예: {example}"
 
 
+def tab_action(typed: str, example: str, locked: bool) -> str:
+    """입력칸에서 Tab을 누르면 할 일. 빈 칸에 회색 예시가 보이면 "fill"(예시를 그대로 채움), 아니면 "next"(다음 칸)."""
+    return "fill" if placeholder_text(example, typed, locked) else "next"
+
+
+def next_component(comp: str, z_open: bool) -> str:
+    """Tab으로 옮겨 갈 다음 입력칸. x → y → z → x 순서이고, 잠긴 z는 건너뛴다."""
+    order = [c for c in COMPONENTS if c != "z" or z_open]
+    return order[(order.index(comp) + 1) % len(order)] if comp in order else order[0]
+
+
 def allowed_hint(level: LevelSpec | None) -> str:
     """입력칸 아래 안내: 좌표 방향과 쓸 수 있는 함수."""
     base = "x는 정면, y는 위, z는 오른쪽 · 변수는 t"
@@ -229,6 +240,7 @@ class FormulaPanel(Entity):
         self.cost_texts: dict[str, Text] = {}
         self.error_marks: dict[str, Entity] = {}
         self.placeholders: dict[str, Text] = {}
+        self._tab_frame = -1   # 마지막으로 Tab을 처리한 프레임 번호
         self.level_id = 1
         field_w = 823
         canon_x = 107 + field_w + 12
@@ -248,6 +260,10 @@ class FormulaPanel(Entity):
             f.submit_on = ["enter"]
             f.on_submit = self._submit
             f.on_value_changed = (lambda c=comp: self._changed(c))
+            # Tab은 패널이 직접 처리한다 (빈 칸이면 예시 채우기, 아니면 다음 칸). Ursina의 들여쓰기와 기본 칸 이동은 끈다
+            f.text_field.shortcuts["indent"] = ()
+            f.text_field.shortcuts["dedent"] = ()
+            f.input = self._field_input(f, comp)
             self.fields[comp] = f
             # 빈 칸에 흐리게 보이는 예시 식 (입력칸 글자와 같은 자리, 입력칸보다 앞)
             self.placeholders[comp] = Text("", parent=self, position=(ux(107 + 10), y, -0.02), origin=(-0.5, 0),
@@ -261,9 +277,6 @@ class FormulaPanel(Entity):
             mark = Entity(parent=f.text_field.cursor_parent, model="quad", origin=(-0.5, 0.5), y=-1.0,
                           scale=(1, 0.12), color=theme.DANGER, enabled=False)
             self.error_marks[comp] = mark
-        self.fields["x"].next_field = self.fields["y"]
-        self.fields["y"].next_field = self.fields["z"]
-        self.fields["z"].next_field = self.fields["x"]
         self.z_lock_text = Text("레벨 4부터 입력 가능", parent=self, position=(ux(150), uy(self.ROW_Y["z"])),
                                 origin=(-0.5, 0), scale=0.7, color=theme.TEXT_SUB, z=-0.02)
         self.hint = Text("", parent=self, position=(ux(107), uy(853), -0.01), origin=(-0.5, 0), scale=0.6,
@@ -360,6 +373,47 @@ class FormulaPanel(Entity):
         self._flash_until = self.clock + seconds
 
     # 내부 동작 --------------------------------------------------------------
+    def _field_input(self, field: InputField, comp: str):
+        """입력칸의 input을 감싼다. 포커스 중 Tab이면 press_tab으로 처리하고 키를 먹는다 (뒤의 엔티티에 안 감)."""
+        original = field.input
+
+        def handler(key: str):
+            if key == "tab" and field.active:
+                # Ursina 7은 True를 돌려줘도 키를 먹지 않아서, 포커스를 넘겨받은 칸이 같은 Tab을 또 처리한다.
+                # 한 프레임에 Tab은 한 번만 처리한다.
+                frame = self._frame()
+                if frame != self._tab_frame:
+                    self._tab_frame = frame
+                    self.press_tab(comp)
+                return True
+            return original(key)
+
+        return handler
+
+    @staticmethod
+    def _frame() -> int:
+        """지금 프레임 번호 (한 프레임에 Tab을 한 번만 처리하려고 쓴다)."""
+        from panda3d.core import ClockObject
+        return ClockObject.getGlobalClock().getFrameCount()
+
+    def tab_focus(self) -> None:
+        """포커스가 없을 때 Tab: x 칸에 포커스만 준다. 같은 Tab으로 예시까지 채우지 않게 이 프레임을 기록한다."""
+        self._tab_frame = self._frame()
+        self.focus("x")
+
+    def press_tab(self, comp: str) -> None:
+        """Tab: 빈 칸에 회색 예시가 보이면 그 식을 채우고, 아니면 다음 칸으로 포커스를 옮긴다."""
+        f = self.fields[comp]
+        locked = comp == "z" and not self.z_open()
+        example = example_for(self.level_id, comp)
+        if tab_action(f.text, example, locked) == "fill":
+            f.text = example
+            f.text_field.cursor.x = len(example)
+            f.text_field.cursor.y = 0
+            self._changed(comp)
+        else:
+            self.focus(next_component(comp, self.z_open()))
+
     def _changed(self, comp: str) -> None:
         """입력이 바뀌었다: 디바운스 타이머를 다시 건다."""
         self.debouncer.touch(comp, self.clock)

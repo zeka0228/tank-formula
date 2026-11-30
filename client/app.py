@@ -608,7 +608,7 @@ class GameClient(Entity):
         elif key == "enter" and not typing:
             self.panel._submit()
         elif key == "tab" and not typing:
-            self.panel.focus("x")
+            self.panel.tab_focus()
         elif key == "escape":
             if typing or self.on_exit is None:
                 self.panel.blur()

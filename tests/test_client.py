@@ -604,3 +604,20 @@ def test_placeholder_shows_only_when_empty_and_open():
     assert input_panel.placeholder_text("20*t", "3", False) == ""
     assert input_panel.placeholder_text("5*sin(2*t)", "", True) == ""
     assert input_panel.example_for(9, "x") == input_panel.EXAMPLES[5]["x"]   # 없는 레벨은 가까운 아래 레벨
+
+
+def test_tab_fills_example_only_on_empty_open_field():
+    """Tab: 빈 칸에 회색 예시가 보이면 채우고, 글자가 있거나 잠긴 칸이면 다음 칸으로."""
+    assert input_panel.tab_action("", "20*t", False) == "fill"
+    assert input_panel.tab_action("3*t", "20*t", False) == "next"
+    assert input_panel.tab_action("", "5*sin(2*t)", True) == "next"
+    assert input_panel.tab_action("", "", False) == "next"
+
+
+def test_tab_next_component_skips_locked_z():
+    """다음 칸 순서는 x → y → z → x, z가 잠겼으면 y 다음은 x."""
+    assert input_panel.next_component("x", True) == "y"
+    assert input_panel.next_component("y", True) == "z"
+    assert input_panel.next_component("z", True) == "x"
+    assert input_panel.next_component("y", False) == "x"
+    assert input_panel.next_component("z", False) == "x"
