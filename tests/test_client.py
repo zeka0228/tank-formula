@@ -446,6 +446,21 @@ def test_bold_font_preferred_for_ui(tmp_path):
     assert fonts.find_korean_font(tmp_path, tmp_path / "none.ttf", bold=True).name == fonts.NANUM_FILE
 
 
+def test_bundled_font_loads_by_name_after_register():
+    """B-007: 폰트 폴더를 Panda3D 검색 경로에 넣으면 시스템에 나눔고딕이 없어도 파일 이름만으로 열린다.
+
+    Ursina 7은 창을 만든 뒤 바꾼 fonts_folder를 검색하지 않아서, 이 등록이 없으면
+    나눔고딕이 깔리지 않은 PC에서 "Could not load font file"로 꺼졌다.
+    """
+    from panda3d.core import Filename, FontPool, getModelPath
+
+    assert fonts.register_font_dir(fonts.FONT_DIR) in (True, False)
+    assert fonts.register_font_dir(fonts.FONT_DIR) is False   # 두 번 넣지 않는다
+    dirs = [getModelPath().getDirectory(i) for i in range(getModelPath().getNumDirectories())]
+    assert Filename.fromOsSpecific(str(fonts.FONT_DIR)) in dirs
+    assert FontPool.loadFont(fonts.NANUM_BOLD_FILE) is not None
+
+
 def test_sky_gradient_and_clouds():
     """하늘은 위가 진하고 아래로 갈수록 밝아지며, 구름 배치는 seed마다 같다."""
     rows = scene.sky_gradient_rows(64)
