@@ -19,13 +19,15 @@ import math
 import time as _time
 from typing import Sequence
 
-from core import formula, levels, trajectory
+from core import armor, formula, levels, trajectory
 from core.protocol import (
     Drive, ErrorMsg, Fire, FlightDone, MatchOver, MatchStart, PlayerLeft, QueueStatus, Ready, Reward, ShotFired,
     ShotRejected, TankStateUpdate, Turn, Turret,
 )
 from core.rules import FUEL_PER_TURN, MAX_HP, GameState, clamp_turret
 from core.terrain import Terrain
+from dataclasses import replace
+
 from core.types import LevelSpec, ShotSpec, TankState, Vec3
 from session import Session
 
@@ -132,6 +134,31 @@ def impact_message(kind: str, hit_name: str | None) -> str:
         "broken": "궤적이 끊겼습니다 (값이 너무 급하게 변함)",
         "fizzle": "수식 값이 계산되지 않아 불발입니다",
     }.get(kind, kind)
+
+
+def turn_level(level: LevelSpec | None, effects: Sequence[str]) -> LevelSpec | None:
+    """이번 턴에 쓸 레벨. 포신 파손이면 비용 한도가 줄어든다 (14 도탄과 부위 파손 · 6절).
+
+    호스트도 같은 계산으로 fire를 검사하므로 화면의 비용 막대와 실제 거부가 어긋나지 않는다.
+    """
+    if level is None or "barrel" not in effects:
+        return level
+    return replace(level, cost_cap=armor.damaged_cost_cap(level.cost_cap))
+
+
+def broken_part(hit: armor.ArmorHit, tank: TankState) -> str:
+    """부위 파손을 그릴 모형 부위 이름 (client.scene.PARTS). 궤도는 맞은 쪽만."""
+    if hit.module == "tracks":
+        return "track_r" if armor.to_local(tank, hit.point)[2] > 0 else "track_l"
+    return hit.module
+
+
+def armor_effect_applies(ev: ShotFired, hp_after: dict[int, int]) -> bool:
+    """호스트와 같은 조건으로 부위 파손이 붙었는지: 관통, 피해 > 0, 맞은 탱크가 살아 있음."""
+    hit, tid = ev.armor, ev.impact.tank_id
+    if hit is None or tid is None or not hit.module or hit.ricochet:
+        return False
+    return any(d.id == tid and d.amount > 0 for d in ev.damages) and hp_after.get(tid, 0) > 0
 
 
 # ---------------------------------------------------------------------------
@@ -336,6 +363,9 @@ class GameClient(Entity):
         self._drive_accum = 0.0
         self._drive_seq = 0
         self._turn_end: float | None = None         # 이번 턴이 끝나는 시각 (time.monotonic 기준)
+        self.turn_effects: tuple[str, ...] = ()      # 이번 턴 차례인 탱크의 부위 파손 효과 (14)
+        self.broken: dict[int, set[str]] = {}       # 탱크별 부서진 모습으로 그린 부위 (다음 자기 턴이 끝날 때까지)
+        self._broken_active: int | None = None      # 부위 파손 효과를 지금 쓰고 있는 탱크
         self._last_turn_player: int | None = None
         self.message: str | None = None
         self.on_exit = on_exit
@@ -434,6 +464,7 @@ class GameClient(Entity):
             self.audio.play("start")
         elif isinstance(ev, Turn):
             self._turn_end = _time.monotonic() + ev.deadline
+            self._on_turn_effects(ev)
             # 첫 턴은 시작 팡파르와 겹치므로 차례가 실제로 바뀔 때만 알림음을 낸다
             if self._last_turn_player is not None and self._last_turn_player != ev.player:
                 self.audio.play("turn")
@@ -465,6 +496,30 @@ class GameClient(Entity):
             self._finish_match(ev, state)
         elif isinstance(ev, TankStateUpdate):
             self._preview_dirty = True
+
+    def _on_turn_effects(self, ev: Turn) -> None:
+        """부위 파손 (14): 지난 턴에 효과를 쓴 탱크의 모습을 되돌리고, 이번 턴 효과를 패널과 안내에 반영한다."""
+        prev = self._broken_active
+        if prev is not None and prev != ev.player or (prev == ev.player and not ev.effects):
+            for part in self.broken.pop(prev, set()):
+                view = self.tank_views.get(prev)
+                if view is not None:
+                    view.set_broken(part, False)
+            self._broken_active = None
+        self.turn_effects = tuple(ev.effects)
+        if ev.effects:
+            self._broken_active = ev.player
+        # 포신 파손이면 이번 턴 비용 한도를 줄여 패널에 보여 준다 (아니면 원래 한도로)
+        self.panel.set_level(turn_level(self.level, self.turn_effects), self.level_id)
+        self._preview_dirty = True
+        state = self._state()
+        if ev.effects and state is not None and self.control_id(state) == ev.player:
+            self.panel.flash(armor.effects_message(ev.effects, self.level.cost_cap if self.level else None))
+            self.audio.play("error")
+
+    def preview_blocked(self) -> bool:
+        """조준경 파손 턴이면 미리보기를 그리지 않는다 (14 · 6절)."""
+        return "turret" in self.turn_effects
 
     def _switch_turn(self, player: int) -> None:
         """차례가 바뀌면 핫시트에서는 각자의 식으로 입력칸을 바꾼다."""
@@ -501,9 +556,15 @@ class GameClient(Entity):
         ev = self.flight_event
         assert ev is not None and self.flight is not None
         exploding = ev.impact.kind in ("tank", "terrain", "timeout", "broken")
+        ricochet = ev.armor is not None and ev.armor.ricochet
         self.audio.set_loop("shell_fly", False)
-        self.audio.play_impact(ev.impact.kind)
-        if exploding:
+        self.audio.play_impact("fizzle" if ricochet else ev.impact.kind)
+        if ricochet:
+            # 도탄: 폭발 없이 장갑 착탄점에서 불꽃이 튕겨 나간다
+            s = self.flight.samples
+            v = tuple(s[-1][1][c] - s[-2][1][c] for c in range(3)) if len(s) > 1 else (0.0, -1.0, 0.0)
+            effects.ricochet(ev.armor.point, armor.ricochet_direction(v, ev.armor.normal))
+        elif exploding:
             big = ev.impact.kind == "tank"
             effects.Explosion(ev.impact.pos, big=big)
             self.cam.shake(0.9 if big else 0.55, 0.5)
@@ -519,7 +580,11 @@ class GameClient(Entity):
         hit_name = None
         if state is not None and ev.impact.tank_id is not None:
             hit_name = state.tanks[ev.impact.tank_id].name
-        self.panel.flash(impact_message(ev.impact.kind, hit_name))
+        if ev.armor is not None:
+            self._show_armor(ev, state)
+            self.panel.flash(armor.hit_message(ev.armor, hit_name))
+        else:
+            self.panel.flash(impact_message(ev.impact.kind, hit_name))
         self.cam.hold(ev.impact.pos)
         if self.shell is not None:
             self.shell.remove()
@@ -530,6 +595,22 @@ class GameClient(Entity):
         pid = self.my_id if self.my_id is not None else ev.shooter
         turn_no = state.turn_no if state is not None else 0
         self.session.send(FlightDone(pid, turn_no))
+
+    def _show_armor(self, ev: ShotFired, state: GameState | None) -> None:
+        """치명타, 부위 파손 연출과 부서진 부위 표시 (14). 도탄 불꽃은 _impact에서 이미 냈다."""
+        hit, tid = ev.armor, ev.impact.tank_id
+        if hit is None or hit.ricochet or tid is None or state is None:
+            return
+        if hit.crit:
+            effects.crit_burst(hit.point)
+        if armor_effect_applies(ev, dict(self.shown_hp)):
+            part = broken_part(hit, state.tank(tid))
+            # 포탑 효과는 미리보기를 끄는 조준경 파손이라 글자도 HUD 안내와 맞춘다
+            effects.module_hit(hit.point, "조준경" if part == "turret" else scene.part_label(part))
+            self.broken.setdefault(tid, set()).add(part)
+            view = self.tank_views.get(tid)
+            if view is not None:
+                view.set_broken(part)
 
     def _finish_match(self, ev: MatchOver, state: GameState | None) -> None:
         """판 종료 안내."""
@@ -689,7 +770,7 @@ class GameClient(Entity):
         if isinstance(compiled, list):
             return
         self.compiled = compiled
-        if not self.preview_on or preview_mode(self.level_id)[0] == "none":
+        if not self.preview_on or preview_mode(self.level_id)[0] == "none" or self.preview_blocked():
             return
         result = trajectory.simulate_shot(compiled, trajectory.muzzle_position(tank), trajectory.aim_yaw(tank),
                                           self.terrain, list(state.tanks), tank.id, elev_deg=tank.elev)
@@ -809,7 +890,7 @@ class GameClient(Entity):
         self.hud.set_values([(t.id, t.name, self.shown_hp.get(t.id, t.hp)) for t in state.tanks], MAX_HP,
                             center_line(state.phase, state.turn_no, turn_name, winner_name), remaining,
                             level_line(state.level_id, self.level.name if self.level else None,
-                                       self.level.cost_cap if self.level else None),
+                                       cap.cost_cap if (cap := turn_level(self.level, self.turn_effects)) else None),
                             self.my_id, state.teams,
                             state.turn_player if state.phase in ("aim", "flying") else None)
         self.fuel.set_values(me.fuel, FUEL_PER_TURN, me.pos, me.yaw, me.turret, me.elev)

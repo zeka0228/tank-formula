@@ -326,3 +326,11 @@ def test_formula_frame_follows_barrel():
     res = simulate_shot(side, m, 0.0, FLAT, [], 0, elev_deg=30.0)
     t, p = res.samples[1]
     assert p == pytest.approx((0.0, 50.0, -10 * t))
+
+
+def test_tangent_follows_barrel_frame():
+    """장갑 판정용 접선도 포신 방향 좌표계로 돌린다 (S-041). elev 0이면 예전과 같다."""
+    s = shot(lambda t: 10 * t)
+    assert tr.tangent_at(s, 0.0, 1.0) == pytest.approx((10.0, 0.0, 0.0))
+    v = tr.tangent_at(s, 90.0, 1.0, 30.0)
+    assert v == pytest.approx((0.0, 5.0, 10 * math.cos(math.radians(30))), abs=1e-6)

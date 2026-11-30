@@ -327,7 +327,7 @@ PART_ALIASES = {
     "right_track": "track_r", "track_right": "track_r", "rtrack": "track_r",
     "gun": "barrel", "cannon": "barrel", "head": "turret",
 }
-PART_LABELS = {"track_l": "왼쪽 궤도", "track_r": "오른쪽 궤도", "barrel": "포신", "turret": "포탑"}
+PART_LABELS = {"track_l": "왼쪽 궤도", "track_r": "오른쪽 궤도", "tracks": "궤도", "barrel": "포신", "turret": "포탑"}
 
 
 def part_name(part: str) -> str:
@@ -349,7 +349,8 @@ class TankView(Entity):
     모양만 바뀐 것이고 충돌 크기(core.trajectory.TANK_RADIUS)와 포신 끝 위치는 그대로다.
 
     도탄, 부위 파손, 치명타가 눈으로 읽히도록 부위를 색과 모양으로 갈랐다 (S-039).
-      - 장갑 (은빛, 반짝이는 줄, 리벳): 비스듬한 앞 장갑판, 궤도 위 옆 치마, 머리 양옆의 귀마개 장갑. 여기는 튕긴다
+      - 장갑 (은빛, 반짝이는 줄, 리벳): 거의 누운 앞 장갑판, 이마 가리개와 포신 방패(포탑 앞), 궤도 위 옆 치마,
+        머리 양옆의 귀마개 장갑. 여기는 튕기거나 덜 아프다. 위치와 기울기는 core/armor.py의 판정 상자에 맞췄다
       - 약점 (살구색, 말랑한 모양): 뒤쪽 엔진 그릴, 머리 꼭대기 해치. 여기는 치명타
       - 부위 (PARTS): 왼쪽·오른쪽 궤도, 포신, 포탑. set_broken으로 부서진 모습(회색 + 반창고 + 연기)을 켠다
     (내 탱크면) 좌표축, (상대면) 머리 위 이름표도 여기서 맡는다.
@@ -390,9 +391,11 @@ class TankView(Entity):
         # 차체: 찹쌀떡처럼 둥글고 짧은 몸통, 배 쪽은 밝은 색으로 한 겹 더
         toon_part(body, "sphere", main, position=(0, 0.85, -0.05), scale=(w + 0.2, 1.3, l - 0.05), outline=0.05)
         Entity(parent=body, model="sphere", color=light, unlit=True, position=(0, 0.62, 0.3), scale=(w - 0.15, 0.9, l - 0.5))
-        # 장갑 1: 비스듬히 누운 앞 장갑판 (가슴받이). 반짝이는 줄과 리벳으로 단단하고 매끈해 보이게
-        glacis = Entity(parent=body, position=(0, 0.74, l / 2 - 0.2), rotation=(-48, 0, 0))
-        toon_part(glacis, "cube", theme.ARMOR, scale=(w - 0.7, 0.62, 0.12), outline=0.045)
+        # 장갑 1: 앞 장갑판. 판정(core/armor.py)에서 차체 앞면은 수직에서 75도 뒤로 누운 경사면이라,
+        # 그림도 낮게 깔려 거의 눕다시피 한 판으로 그린다 (앞에서 쏘면 미끄러져 튕기는 면).
+        # 판의 법선이 (앞, 위) = (cos 75°, sin 75°)가 되도록 x축으로 -75도 돌린다
+        glacis = Entity(parent=body, position=(0, 1.08, l / 2 - 0.5), rotation=(-75, 0, 0))
+        toon_part(glacis, "cube", theme.ARMOR, scale=(w - 0.7, 0.95, 0.12), outline=0.045)
         Entity(parent=glacis, model="cube", color=theme.ARMOR_SHINE, unlit=True, position=(-0.25, 0.1, 0.065),
                scale=(0.5, 0.07, 0.02), rotation=(0, 0, 20))
         Entity(parent=glacis, model="cube", color=theme.ARMOR_SHINE, unlit=True, position=(-0.08, -0.02, 0.065),
@@ -444,6 +447,18 @@ class TankView(Entity):
             inside = max(0.0, 1 - (x / hx) ** 2 - (y / hy) ** 2)
             return (x, head_y + y, head_z + hz * math.sqrt(inside) + lift)
 
+        # 장갑 4: 포탑 앞면 (판정에서 가장 두꺼운 곳, 피해 0.5배). 눈 위의 이마 가리개와 포신 뿌리의 둥근 방패로
+        # 얼굴은 가리지 않으면서 앞이 단단해 보이게 한다
+        toon_part(body, "sphere", theme.ARMOR, position=on_head(0, 0.66, -0.06), scale=(1.5, 0.3, 0.42), outline=0.04)
+        Entity(parent=body, model="sphere", color=theme.ARMOR_SHINE, unlit=True, position=on_head(-0.3, 0.7, 0.13),
+               scale=(0.42, 0.06, 0.06))
+        for rx in (-0.62, 0.62):
+            Entity(parent=body, model="sphere", color=theme.ARMOR_RIVET, unlit=True, position=on_head(rx, 0.62, 0.1),
+                   scale=0.09)
+        toon_part(body, "sphere", theme.ARMOR, position=on_head(0, -0.3, -0.02), scale=(0.95, 0.62, 0.3), outline=0.04)
+        for rx in (-0.34, 0.34):
+            Entity(parent=body, model="sphere", color=theme.ARMOR_RIVET, unlit=True, position=on_head(rx, -0.3, 0.12),
+                   scale=0.08)
         # 귀: 세모난 큰 귀. 뒤는 몸 색, 앞은 분홍 속귀. 살짝 바깥으로 기울인다
         # 외곽선은 toon_part와 같은 방식 (조금 큰 원뿔의 뒷면만 그림). 원뿔 메시는 엔티티마다 따로 만든다
         for side in (-1, 1):
@@ -519,6 +534,11 @@ class TankView(Entity):
         부서지면 그 부위가 회색이 되고 X자 반창고가 붙으며, update에서 그 자리에 검은 연기가 난다.
         """
         part = part_name(part)
+        if part == "tracks":
+            # 규칙 쪽은 궤도를 한 부위("tracks")로 본다. 어느 쪽인지 모르면 양쪽 다 바꾼다
+            self.set_broken("track_l", broken)
+            self.set_broken("track_r", broken)
+            return
         if part not in self._part_ents or (part in self._broken) == broken:
             return
         for ent in self._part_ents[part]:

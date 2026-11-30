@@ -212,6 +212,35 @@ def _earliest_hit(p: Vec3, q: Vec3, t0: float, h: float, terrain: Terrain,
     return Impact(kind=best_kind, t=t0 + h * best_s, pos=_lerp(p, q, best_s), tank_id=best_id)
 
 
+TANGENT_H = 1e-4     # 착탄 접선을 구할 때의 수치 미분 간격
+
+
+def tangent_at(shot: CompiledShot, yaw_deg: float, t: float, elev_deg: float = 0.0) -> Vec3 | None:
+    """시각 t에서 포탄 진행 방향 (월드 좌표, 길이는 속도 크기). 수식의 접선 R_yaw · f'(t)이다.
+    yaw_deg, elev_deg는 simulate_shot과 같은 포신 방향이다 (S-041).
+
+    P(t) = M + R_yaw · (f(t) - f(0))를 t로 미분하면 M과 f(0)이 사라져 R_yaw · f'(t)만 남는다.
+    f'(t)는 수치 미분으로 구한다: 가능하면 중앙 차분, t가 0 근처면 앞쪽 차분.
+    착탄 시각 바로 뒤에서 수식이 평가되지 않으면(구간 함수 경계 등) 뒤쪽 차분을 쓴다.
+    평가가 안 되거나 길이가 0이면 None (도탄 판정은 호출하는 쪽이 대신 방향을 정한다).
+    장갑 판정(core.armor, 14 도탄과 부위 파손)이 이 방향과 장갑 면의 각도를 본다.
+    """
+    h = TANGENT_H
+    candidates = ((t - h, t + h), (t - h, t), (t, t + h)) if t >= h else ((t, t + h),)
+    for a, b in candidates:
+        try:
+            pa, pb = _eval3(shot, a), _eval3(shot, b)
+        except _EvalError:
+            continue
+        df = ((pb[0] - pa[0]) / (b - a), (pb[1] - pa[1]) / (b - a), (pb[2] - pa[2]) / (b - a))
+        if not all(math.isfinite(c) for c in df) or df == (0.0, 0.0, 0.0):
+            continue
+        (fwx, fwy, fwz), (upx, upy, upz), (rgx, _, rgz) = aim_basis(yaw_deg, elev_deg)
+        return (df[0] * fwx + df[1] * upx + df[2] * rgx, df[0] * fwy + df[1] * upy,
+                df[0] * fwz + df[1] * upz + df[2] * rgz)
+    return None
+
+
 def simulate_shot(shot: CompiledShot, muzzle: Vec3, yaw_deg: float,
                   terrain: Terrain, tanks: list[TankState], shooter_id: int,
                   elev_deg: float = 0.0) -> ShotResult:

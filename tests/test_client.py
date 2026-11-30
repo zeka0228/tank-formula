@@ -692,6 +692,7 @@ def test_part_names_and_labels():
     assert scene.part_name("track_r") == "track_r" and scene.part_name("무엇") == "무엇"
     assert scene.part_label("right_track") == "오른쪽 궤도" and scene.part_label("turret") == "포탑"
     assert scene.part_label("모름") == "모름"
+    assert scene.part_label("tracks") == "궤도"
 
 
 def test_arrow_keys_turn_barrel():
