@@ -844,7 +844,7 @@ def render_bgm() -> np.ndarray:
 # 두 번째 BGM "방과 후 소다" (가제)
 # ---------------------------------------------------------------------------
 # 첫 곡과 일부러 다르게 잡았다: F장조, 138 BPM, 엇박 베이스가 통통 튀는 하우스풍 전자음악.
-# 종소리와 응원 박수는 첫 곡만의 것이라 여기에는 없다. 가락은 직접 지었다 (거의 F장조 5음 음계: 파 솔 라 도 레).
+# 종소리(벨 음색 포함)와 응원 박수는 첫 곡만의 것이라 여기에는 없다. 가락은 직접 지었다 (거의 F장조 5음 음계: 파 솔 라 도 레).
 
 B2_BPM = 138
 B2_CH = {
@@ -886,7 +886,7 @@ B2_VERSE_MELODY = [
     [(0, 2, 77), (2, 2, 81), (4, 2, 86), (6, 4, 84), (10, 2, 81), (12, 4, 77)],
     [(0, 2, 82), (2, 2, 81), (4, 2, 77), (6, 6, 79), (12, 2, 81), (14, 2, 84)],
 ]
-# 다리 구간 가락: 벨이 긴 음으로 쉬어 간다
+# 다리 구간 가락: 부드러운 신스 리드가 긴 음으로 쉬어 간다
 B2_BRIDGE_MELODY = [
     [(0, 8, 82), (8, 8, 79)],
     [(0, 8, 81), (8, 8, 76)],
@@ -1016,11 +1016,11 @@ def render_bgm2() -> np.ndarray:
         if drop:
             prev = None
             for s, ln, m in B2_DROP_MELODY[idx]:
-                # 장난감 같은 리드: 사각파+톱니파 리드에 벨을 얹고, 전자음 리드를 얇게 겹친다
+                # 장난감 같은 리드: 사각파+톱니파 리드에 한 옥타브 위 칩튠을 얹고, 전자음 리드를 얇게 겹친다
+                # (이 곡에는 종처럼 들리는 벨 음색을 쓰지 않는다)
                 note = lead_note(m, ln * s16 * 0.92)
                 add_lead(t0 + s * s16, note, 0.3)
-                bl = bell(m + 12, max(0.25, ln * s16 * 1.2))
-                lead.add(t0 + s * s16, bl, 0.1, 0.25)
+                lead.add(t0 + s * s16, chip(m + 12, min(ln * s16 * 0.6, 0.18), 0.5), 0.06, 0.25)
                 lead.add_stereo(t0 + s * s16, synth_lead(m, ln * s16 * 0.92, prev, bite=0.6), 0.14)
                 if sec == "drop2":
                     lead.add(t0 + s * s16, chip(m + 12, ln * s16 * 0.85), 0.06, -0.3)
@@ -1030,14 +1030,15 @@ def render_bgm2() -> np.ndarray:
                 c = chip(m, ln * s16 * 0.85, 0.3)
                 add_lead(t0 + s * s16, c, 0.19, -0.1, echo=False)
                 lead.add(t0 + (s + 3) * s16, c, 0.05, 0.6)
-                bl = bell(m + 12, max(0.25, ln * s16 * 1.3))
-                lead.add(t0 + s * s16, bl, 0.09, 0.2)
-                wet.add(t0 + s * s16, bl, 0.08)
+                pk = pluck(m + 12, 0.2)
+                lead.add(t0 + s * s16, pk, 0.1, 0.2)
+                wet.add(t0 + s * s16, pk, 0.06)
         elif sec == "bridge":
             for s, ln, m in B2_BRIDGE_MELODY[idx]:
-                bl = bell(m, ln * s16 * 1.5) + 0.4 * bell(m - 12, ln * s16 * 1.5)
-                lead.add(t0 + s * s16, bl, 0.26)
-                wet.add(t0 + s * s16, bl, 0.26)
+                # 부드러운 신스 리드가 긴 음으로 노래한다 (전기 느낌을 낮춰 둥글게)
+                note = synth_lead(m, ln * s16 * 0.96, None, bite=0.25)
+                lead.add_stereo(t0 + s * s16, note, 0.2)
+                wet.add_stereo(t0 + s * s16, note, 0.2)
         elif build:
             # 화음 구성음을 8분음표로 타고 오르는 칩튠, 마디마다 한 층씩 높아진다
             for e in range(steps // 2):
