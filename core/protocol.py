@@ -100,6 +100,10 @@ class MatchRecord:
     shots: int                   # 승인된 발사 수
     hits: int                    # 그중 탱크에 맞은 수
     damage: int                  # 준 피해 합
+    mode: str = "duel"           # 'duel', 'ffa', 'team' (S-033)
+    ranked: bool = True          # False면 커스텀 방 (MMR, 경험치 없음)
+    mmr_delta: int = 0           # 이 판의 MMR 변화
+    place: int = 0               # 순위 (1이 가장 좋음), 모르면 0
 
 
 @dataclass(frozen=True)
@@ -127,6 +131,9 @@ class Hello:
     version: str                 # 클라이언트 코드 버전 (git 커밋 앞 7자리 등)
     token: str | None = None     # 재접속 때만
     session: str | None = None   # 로그인 세션 (S-030). 비밀번호가 있는 닉네임은 이것이 맞아야 들어온다
+    mode: str = ""               # 'duel', 'ffa', 'team' (S-033). 빈 값이면 호스트 기본 모드
+    room: str = ""               # 커스텀 방: ""이면 공개 매칭, "new"면 새 방 만들기, 그 밖에는 방 코드로 들어가기
+    friendly_fire: bool = True   # 새 커스텀 방의 아군 피해 (팀전에서만 의미 있음)
 
 
 @dataclass(frozen=True)
@@ -367,6 +374,8 @@ class Profile:
     progress: tuple[LevelProgress, ...]
     level: int = 1
     xp: int = 0
+    mmr: int = 1500              # MMR (TrueSkill mu, S-033)
+    mmr_sigma: int = 500         # 불확실도. 300보다 크면 배치 중
 
 
 @dataclass(frozen=True)
@@ -398,6 +407,8 @@ class History:
     intro: str = ""              # 한 줄 소개 (S-030)
     color: int = 0               # 프로필 색 번호 (S-030, client/theme.PROFILE_COLORS)
     has_account: bool = False    # 비밀번호가 있는 계정인지 (S-030)
+    mmr: int = 1500              # MMR (TrueSkill mu, S-033)
+    mmr_sigma: int = 500         # 불확실도. 300보다 크면 배치 중
 
 
 @dataclass(frozen=True)
@@ -426,9 +437,12 @@ class QueueStatus:
     """
 
     type: ClassVar[str] = "queue"
-    waiting: int                 # 대기열에 있는 사람 수 (나 포함)
+    waiting: int                 # 대기열에 있는 사람 수 (나 포함, 같은 모드만)
     level: int                   # 내 레벨
     gap: int                     # 지금 허용하는 레벨 차이
+    mode: str = "duel"           # 기다리는 모드 (S-033)
+    mmr: int = 1500              # 내 MMR
+    mmr_gap: int = -1            # 지금 허용하는 MMR 차이, -1이면 제한 없음
 
 
 @dataclass(frozen=True)
@@ -440,6 +454,34 @@ class Reward:
     xp: int                      # 얻은 뒤 누적 경험치
     level: int                   # 얻은 뒤 레벨
     prev_level: int              # 판 시작 때 레벨 (다르면 레벨 업)
+    mmr: int = 0                 # 판이 끝난 뒤 MMR (S-033). ranked가 아니면 그대로
+    mmr_delta: int = 0           # 이번 판 MMR 변화
+    place: int = 0               # 이번 판 순위 (1이 가장 좋음), 모르면 0
+    ranked: bool = True          # False면 커스텀 방 (MMR, 경험치 없음)
+
+
+@dataclass(frozen=True)
+class RoomInfo:
+    """커스텀 방 안내 (S-033). 방을 만들거나 누가 들어오고 나갈 때 방 안 모두에게 보낸다.
+
+    메시지 type 이름은 room. 정원이 차면 판이 바로 시작된다 (match_start).
+    """
+
+    type: ClassVar[str] = "room"
+    code: str                    # 방 코드 (친구에게 알려 줄 4글자)
+    mode: str
+    members: tuple[str, ...]     # 들어온 순서 (팀전은 1, 3번째가 A팀, 2, 4번째가 B팀)
+    capacity: int
+    owner: str
+    friendly_fire: bool = True
+
+
+@dataclass(frozen=True)
+class PlayerLeft:
+    """판 중에 나간 플레이어 (S-033). 재접속 시간이 지나면 그 탱크는 격파된 것으로 보고 판은 계속된다."""
+
+    type: ClassVar[str] = "player_left"
+    id: int                      # 탱크 id
 
 
 # ---------------------------------------------------------------------------
@@ -450,13 +492,13 @@ class Reward:
 Command = Union[Ready, Drive, Aim, Fire, FlightDone]
 
 # rules.apply가 돌려주는 출력
-Event = Union[MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired, MatchOver, ErrorMsg]
+Event = Union[MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired, MatchOver, ErrorMsg, PlayerLeft]
 
 ClientMessage = Union[Hello, Ready, Drive, Aim, Fire, FlightDone, Ping, StatsRequest, HistoryRequest,
                       Signup, Login, ProfileUpdate, DevSetXp]
 HostMessage = Union[
     Welcome, MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired,
-    MatchOver, Pong, ErrorMsg, Profile, Stats, QueueStatus, Reward, History, Account,
+    MatchOver, Pong, ErrorMsg, Profile, Stats, QueueStatus, Reward, History, Account, RoomInfo, PlayerLeft,
 ]
 Message = Union[ClientMessage, HostMessage]
 

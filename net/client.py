@@ -53,13 +53,17 @@ class NetClient:
     """호스트 하나와의 TCP 연결 (별도 스레드에서 돈다)."""
 
     def __init__(self, host: str, port: int, name: str = "플레이어", version: str = "dev",
-                 token: str | None = None, session: str | None = None):
+                 token: str | None = None, session: str | None = None, mode: str = "",
+                 room: str = "", friendly_fire: bool = True):
         self.host = host
         self.port = port
         self.name = name
         self.version = version
         self.token = token                 # welcome에서 받으면 바뀐다
         self.session = session             # 로그인 세션 (S-030). 가입한 닉네임은 이것이 있어야 들어간다
+        self.mode = mode                   # 'duel', 'ffa', 'team', 빈 값이면 호스트 기본 (S-033)
+        self.room = room                   # 커스텀 방: "" 공개 매칭, "new" 새 방, 그 밖에는 방 코드
+        self.friendly_fire = friendly_fire # 새 커스텀 방의 아군 피해
         self.player_id: int | None = None
         self.inbox: queue.Queue[tuple[float, Message | NetStatus]] = queue.Queue()
         self.rtts: deque[float] = deque(maxlen=RTT_KEEP)   # 왕복 지연 (초)
@@ -170,7 +174,8 @@ class NetClient:
         writer_task = asyncio.get_running_loop().create_task(self._write_loop(writer, self._out))
         ping_task: asyncio.Task | None = None
         try:
-            self._out.put_nowait(Hello(self.name, self.version, self.token, self.session))
+            self._out.put_nowait(Hello(self.name, self.version, self.token, self.session,
+                                          self.mode, self.room, self.friendly_fire))
             while True:
                 try:
                     _, msg = await read_message(reader)

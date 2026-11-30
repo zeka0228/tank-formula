@@ -36,7 +36,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
-from core import progression, rules
+from core import matchmaking, progression, rating, rules
 from core.protocol import (
     Account,
     CLIENT_TYPES,
@@ -64,6 +64,7 @@ from core.protocol import (
     QueueStatus,
     Ready,
     Reward,
+    RoomInfo,
     ShotFired,
     ShotRejected,
     Signup,
@@ -89,6 +90,10 @@ NAME_MIN, NAME_MAX = 2, 16  # 닉네임 길이 (10 데이터베이스 · players
 MAX_WAITING = 16            # --keep 호스트의 매칭 대기열 최대 인원
 ACCOUNT_TYPES = (Signup, Login, ProfileUpdate, DevSetXp)   # hello 없이도 받는 계정 요청 (S-030)
 MAX_ROOMS = 8               # 동시에 돌리는 방(판) 최대 개수 (t4g.micro 한 대 기준 넉넉한 값, 추측)
+MATCH_INTERVAL = 1.0        # 대기열이 그대로일 때 매칭 알고리즘을 다시 돌리는 주기 (초, codeground와 같음)
+MAX_LOBBIES = 16            # 동시에 열어 둘 수 있는 커스텀 방 수
+ROOM_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"   # 헷갈리는 0, O, 1, I 제외
+ROOM_CODE_LEN = 4
 
 
 def code_version() -> str:
@@ -119,8 +124,14 @@ class NullStore:
     def match_rewards(self, match_id: int) -> list[tuple[int, int, int, int]]:
         return []
 
-    def start_match(self, seed: int, level_id: int, players: list[Any], host_version: str) -> int | None:
+    def start_match(self, *args: Any, **kwargs: Any) -> int | None:
         return None
+
+    def player_rating(self, player_id: int) -> tuple[float, float]:
+        return rating.MU0, rating.SIGMA0
+
+    def match_ratings(self, match_id: int) -> list[tuple]:
+        return []
 
     def record_shot(self, *args: Any, **kwargs: Any) -> None:
         return None
@@ -199,6 +210,10 @@ class Slot:
     queued_at: float = 0.0                # 대기열에 들어온 시각 (monotonic)
     room: "Room | None" = None            # 들어간 방. 대기 중이면 None
     last_queue_info: tuple | None = None  # 마지막으로 보낸 queue 안내 (같은 내용을 반복해 보내지 않게)
+    mode: str = "duel"                    # 기다리는 모드 'duel', 'ffa', 'team' (S-033)
+    mu: float = rating.MU0                # MMR (TrueSkill mu, DB 없으면 기본값)
+    sigma: float = rating.SIGMA0          # MMR 불확실도
+    lobby: "Lobby | None" = None          # 들어간 커스텀 방 (판이 시작되기 전)
 
 
 class Room:
@@ -207,12 +222,43 @@ class Room:
     호스트는 방을 여러 개 동시에 돌릴 수 있다 (--keep일 때). 방마다 GameState와 DB 판 id가 따로 있다.
     """
 
-    def __init__(self, slots: list[Slot], level_id: int):
+    def __init__(self, slots: list[Slot], level_id: int, mode: str = "duel", teams: tuple[int, ...] = (),
+                 ranked: bool = True, friendly_fire: bool = True, code: str | None = None):
         self.slots = slots
         self.level_id = level_id
+        self.mode = mode                      # 'duel', 'ffa', 'team'
+        self.teams = teams                    # 자리별 팀 번호 (개인전은 빈 값)
+        self.ranked = ranked                  # False면 커스텀 방 (MMR, 경험치 없음)
+        self.friendly_fire = friendly_fire
+        self.code = code                      # 커스텀 방 코드 (공개 매칭은 None)
         self.state: GameState | None = None
         self.match_id: Any = None             # Store가 준 판 id
         self.over_at: float | None = None     # match_over를 보낸 시각
+        self.leavers: set[int] = set()        # 재접속 시간이 지나 격파 처리된 자리 id
+        self.places: tuple[int, ...] = ()     # 판이 끝난 뒤 탱크별 순위
+
+
+class Lobby:
+    """커스텀 방의 대기실 (S-033). 코드를 아는 사람만 들어오고, 정원이 차면 판(Room)이 된다.
+
+    slots의 순서가 들어온 순서이자 판의 자리 순서다. 팀전이면 1, 3번째가 A팀, 2, 4번째가 B팀.
+    """
+
+    def __init__(self, code: str, mode: str, friendly_fire: bool):
+        self.code = code
+        self.mode = mode
+        self.friendly_fire = friendly_fire
+        self.slots: list[Slot] = []
+
+    @property
+    def capacity(self) -> int:
+        return matchmaking.MODES[self.mode].players
+
+    def info(self) -> RoomInfo:
+        """방 안내 메시지. 방장은 가장 먼저 들어와 남아 있는 사람."""
+        owner = self.slots[0].name if self.slots else ""
+        return RoomInfo(self.code, self.mode, tuple(s.name for s in self.slots), self.capacity, owner,
+                        self.friendly_fire)
 
 
 # ---------------------------------------------------------------------------
@@ -238,11 +284,15 @@ class Host:
                  keep: bool = False, clock: Callable[[], float] = time.monotonic, dev_key: str | None = None):
         if players < 2:
             raise ValueError("플레이어는 2명 이상이어야 합니다")
+        # 예전 --players 값을 기본 모드로 바꾼다: 2명은 1대1, 4명은 4인 개인전 (S-033)
+        default_mode = {2: "duel", 4: "ffa"}.get(players)
+        if default_mode is None:
+            raise ValueError("판 인원은 2명(1대1) 또는 4명(4인 개인전)만 됩니다")
         self.port = port
         self.bind = bind
         self.level_id = level_id              # 고정 레벨. None이면 레벨 매칭
         self.fixed_seed = seed
-        self.capacity = players               # 판 하나의 인원
+        self.default_mode = default_mode      # hello에 모드가 없을 때 쓰는 모드
         self.store = store if store is not None else NullStore()
         self.keep = keep
         self.clock = clock
@@ -253,8 +303,11 @@ class Host:
         self.hello_timeout = HELLO_TIMEOUT
         self.linger = LINGER_AFTER_OVER
 
-        self.queue: list[Slot] = []           # 매칭 대기열 (먼저 온 순서)
+        self.queue: list[Slot] = []           # 공개 매칭 대기열 (모든 모드, 먼저 온 순서)
         self.rooms: list[Room] = []           # 진행 중인 방
+        self.lobbies: dict[str, Lobby] = {}   # 커스텀 방 대기실 (코드 → 방)
+        self._match_dirty = True              # 대기열이 바뀌어 매칭을 바로 다시 돌려야 하는지
+        self._last_match_at = -1e9            # 마지막으로 매칭 알고리즘을 돌린 시각
         self.matches_played = 0
         self.done = asyncio.Event()
         self._server: asyncio.base_events.Server | None = None
@@ -262,9 +315,15 @@ class Host:
 
     # 예전 단일 판 구조와 같은 이름으로 읽기 (테스트와 로그용) -------------------------
     @property
+    def capacity(self) -> int:
+        """기본 모드 한 판의 인원 (예전 이름)."""
+        return matchmaking.MODES[self.default_mode].players
+
+    @property
     def slots(self) -> list[Slot]:
-        """대기열과 모든 방의 자리를 합친 목록."""
-        return list(self.queue) + [s for room in self.rooms for s in room.slots]
+        """대기열, 커스텀 방 대기실, 모든 방의 자리를 합친 목록."""
+        return (list(self.queue) + [s for lobby in self.lobbies.values() for s in lobby.slots]
+                + [s for room in self.rooms for s in room.slots])
 
     @property
     def state(self) -> GameState | None:
@@ -387,7 +446,7 @@ class Host:
         return None
 
     def _accept_hello(self, conn: Conn, hello: Hello) -> bool:
-        """hello 처리. 새 자리(대기열) 또는 재접속. 받아들이면 True."""
+        """hello 처리. 새 자리(공개 대기열 또는 커스텀 방) 또는 재접속. 받아들이면 True."""
         if hello.token:
             slot = next((s for s in self.slots if s.token == hello.token), None)
             if slot is None:
@@ -400,11 +459,17 @@ class Host:
         if not NAME_MIN <= len(name) <= NAME_MAX:
             conn.send(ErrorMsg("bad_name", f"닉네임은 {NAME_MIN}~{NAME_MAX}자여야 합니다"))
             return False
+        mode = hello.mode or self.default_mode
+        if mode not in matchmaking.MODES:
+            conn.send(ErrorMsg("bad_mode", f"알 수 없는 모드입니다: {mode}"))
+            return False
+        room_code = hello.room.strip().upper()
         if self.keep:
-            full = len(self.queue) >= MAX_WAITING
+            full = len(self.queue) >= MAX_WAITING and not room_code
         else:
-            # 한 판만 하는 호스트: 판이 만들어졌거나 대기열이 정원만큼 찼으면 받지 않는다
-            full = bool(self.rooms) or self.matches_played > 0 or len(self.queue) >= self.capacity
+            # 한 판만 하는 호스트: 판이 만들어졌거나 대기 인원이 정원만큼 찼으면 받지 않는다
+            waiting = len(self.queue) + sum(len(lb.slots) for lb in self.lobbies.values())
+            full = bool(self.rooms) or self.matches_played > 0 or waiting >= matchmaking.MODES[mode].players
         if full:
             conn.send(ErrorMsg("full", "이미 판이 시작되었거나 자리가 없습니다"))
             return False
@@ -415,30 +480,96 @@ class Host:
         if self._db("session_status", name, hello.session) == "bad":
             conn.send(ErrorMsg("login_required", "가입한 닉네임입니다. 로그인한 뒤 접속해 주세요"))
             return False
+        # 커스텀 방: 만들거나 코드로 들어간다 (S-033)
+        lobby: Lobby | None = None
+        if room_code == "NEW":
+            if len(self.lobbies) >= MAX_LOBBIES:
+                conn.send(ErrorMsg("full", "커스텀 방이 너무 많습니다. 잠시 뒤 다시 시도해 주세요"))
+                return False
+            lobby = Lobby(self._new_code(), mode, hello.friendly_fire)
+            self.lobbies[lobby.code] = lobby
+        elif room_code:
+            lobby = self.lobbies.get(room_code)
+            if lobby is None:
+                conn.send(ErrorMsg("no_room", f"방 {room_code}이(가) 없습니다"))
+                return False
+            if len(lobby.slots) >= lobby.capacity:
+                conn.send(ErrorMsg("room_full", "방이 가득 찼습니다"))
+                return False
 
-        slot = Slot(id=len(self.queue), name=name, token=secrets.token_hex(16), conn=conn,
-                    queued_at=self.clock())
+        slot = Slot(id=0, name=name, token=secrets.token_hex(16), conn=conn, queued_at=self.clock(),
+                    mode=lobby.mode if lobby is not None else mode)
         conn.slot = slot
-        self.queue.append(slot)
         slot.db_id = self._db("upsert_player", name, slot.token)
         if slot.db_id is not None:
             xp = self._db("player_xp", slot.db_id)
             slot.xp = int(xp) if isinstance(xp, int) else 0
+            mmr = self._db("player_rating", slot.db_id)
+            if isinstance(mmr, tuple) and len(mmr) == 2:
+                slot.mu, slot.sigma = float(mmr[0]), float(mmr[1])
         slot.level = progression.level_for_xp(slot.xp)
+
+        if lobby is not None:
+            slot.lobby = lobby
+            slot.id = len(lobby.slots)
+            lobby.slots.append(slot)
+            conn.send(Welcome(slot.id, slot.token))
+            self._send_profile(slot)
+            log.info("커스텀 방 %s: '%s' 입장 (%d/%d)", lobby.code, name, len(lobby.slots), lobby.capacity)
+            self._lobby_changed(lobby)
+            return True
+
+        slot.id = len(self.queue)
+        self.queue.append(slot)
         conn.send(Welcome(slot.id, slot.token))
         self._send_profile(slot)
-        log.info("입장: %s → 대기 '%s' 레벨 %d (대기 %d명)", conn.peer, name, slot.level, len(self.queue))
-
+        log.info("입장: %s → %s 대기 '%s' 레벨 %d MMR %d (대기 %d명)", conn.peer, mode, name, slot.level,
+                 round(slot.mu), len(self.queue))
+        self._match_dirty = True
         self._try_match()
         self._send_queue_info()
         return True
 
+    def _new_code(self) -> str:
+        """겹치지 않는 커스텀 방 코드."""
+        while True:
+            code = "".join(secrets.choice(ROOM_CODE_CHARS) for _ in range(ROOM_CODE_LEN))
+            if code not in self.lobbies and all(r.code != code for r in self.rooms):
+                return code
+
+    def _lobby_changed(self, lobby: Lobby) -> None:
+        """커스텀 방 인원이 바뀌었다: 비었으면 없애고, 찼으면 판을 열고, 아니면 모두에게 안내한다."""
+        if not lobby.slots:
+            self.lobbies.pop(lobby.code, None)
+            log.info("커스텀 방 %s를 닫습니다 (빈 방)", lobby.code)
+            return
+        for i, s in enumerate(lobby.slots):
+            if s.id != i:
+                s.id = i
+                if s.conn is not None:
+                    s.conn.send(Welcome(s.id, s.token))
+        info = lobby.info()
+        for s in lobby.slots:
+            if s.conn is not None:
+                s.conn.send(info)
+        if len(lobby.slots) >= lobby.capacity and len(self.rooms) < MAX_ROOMS:
+            self.lobbies.pop(lobby.code, None)
+            spec = matchmaking.MODES[lobby.mode]
+            # 들어온 순서대로 팀을 번갈아 (A, B, A, B). 개인전은 팀 없음
+            teams = tuple(i % spec.n_teams for i in range(spec.players)) if spec.team_size > 1 else ()
+            group = list(lobby.slots)
+            for s in group:
+                s.lobby = None
+            self._create_room(group, lobby.mode, teams, ranked=False, friendly_fire=lobby.friendly_fire,
+                              code=lobby.code)
+
     def _send_profile(self, slot: Slot) -> None:
-        """welcome 직후 profile (DB의 레벨별 전적과 경험치). DB가 없으면 빈 목록, 레벨 1."""
+        """welcome 직후 profile (DB의 레벨별 전적, 경험치, MMR). DB가 없으면 빈 목록, 레벨 1."""
         progress = self._db("progress", slot.db_id) if slot.db_id is not None else None
         items = tuple(LevelProgress(int(a), int(b), int(c)) for a, b, c in (progress or []))
         if slot.conn is not None:
-            slot.conn.send(Profile(slot.name, items, level=slot.level, xp=slot.xp))
+            slot.conn.send(Profile(slot.name, items, level=slot.level, xp=slot.xp, mmr=round(slot.mu),
+                                   mmr_sigma=round(slot.sigma)))
 
     def _reattach(self, slot: Slot, conn: Conn) -> None:
         """재접속: 같은 자리로 돌려놓고 지금 상태를 다시 보낸다."""
@@ -452,6 +583,9 @@ class Host:
         conn.send(Welcome(slot.id, slot.token))
         self._send_profile(slot)
         log.info("재접속: %s → %d번 '%s'", conn.peer, slot.id, slot.name)
+        if slot.lobby is not None:
+            conn.send(slot.lobby.info())
+            return
         room = slot.room
         st = room.state if room is not None else None
         if st is None or st.phase == "lobby":
@@ -477,11 +611,19 @@ class Host:
         slot.conn = None
         log.info("끊김: %d번 '%s'", slot.id, slot.name)
         room = slot.room
-        if room is None:
+        if slot.lobby is not None:
+            # 커스텀 방 대기실: 자리를 빼고 남은 사람에게 알린다 (방장이 나가면 다음 사람이 방장)
+            lobby = slot.lobby
+            slot.lobby = None
+            if slot in lobby.slots:
+                lobby.slots.remove(slot)
+            self._lobby_changed(lobby)
+        elif room is None:
             # 대기 중: 자리를 비우고 뒤 사람들의 번호를 당긴다 (바뀐 번호는 welcome으로 다시 알림)
             if slot in self.queue:
                 self.queue.remove(slot)
             self._renumber_queue()
+            self._match_dirty = True
             self._send_queue_info()
         elif room.state is not None and room.state.phase == "lobby":
             # 방은 만들었지만 아직 시작 전: 방을 풀고 남은 사람은 대기열 앞으로 돌려보낸다
@@ -498,7 +640,10 @@ class Host:
                     s.conn.send(Welcome(s.id, s.token))
 
     def _dissolve(self, room: Room) -> None:
-        """시작 전 방을 없애고 연결된 사람을 대기열 앞으로 돌려보낸다 (먼저 보낸 ready는 유지)."""
+        """시작 전 방을 없애고 연결된 사람을 돌려보낸다 (먼저 보낸 ready는 유지).
+
+        공개 매칭 방은 대기열 앞으로, 커스텀 방은 같은 코드의 대기실로 돌아간다.
+        """
         if room in self.rooms:
             self.rooms.remove(room)
         back = [s for s in room.slots if s.conn is not None]
@@ -506,47 +651,96 @@ class Host:
             s.room = None
             s.pending_ready = True
             s.last_queue_info = None
+        log.info("시작 전 방을 풉니다: %s", ", ".join(s.name for s in room.slots))
+        if room.code is not None:
+            lobby = Lobby(room.code, room.mode, room.friendly_fire)
+            self.lobbies[room.code] = lobby
+            for s in back:
+                s.lobby = lobby
+                lobby.slots.append(s)
+            self._lobby_changed(lobby)
+            return
         self.queue[:0] = back
         self._renumber_queue()
-        log.info("시작 전 방을 풉니다: %s", ", ".join(s.name for s in room.slots))
+        self._match_dirty = True
         self._try_match()
         self._send_queue_info()
 
     # 매칭 ----------------------------------------------------------------------
-    def _try_match(self) -> None:
-        """대기열에서 판을 이룰 수 있는 사람들을 묶어 방을 만든다. 못 묶으면 그대로 둔다."""
-        while True:
-            if not self.keep and (self.rooms or self.matches_played > 0):
-                return   # 한 판만 하는 호스트
-            if len(self.rooms) >= MAX_ROOMS or len(self.queue) < self.capacity:
-                return
+    def _ticket(self, s: Slot, now: float, key: int = 0) -> matchmaking.Ticket:
+        """대기열 자리를 매칭 알고리즘 입력으로. key는 waiting 목록의 위치 (Slot은 해시가 안 됨)."""
+        return matchmaking.Ticket(key, s.mu, s.sigma, s.level, now - s.queued_at)
+
+    def _try_match(self, force: bool = False) -> None:
+        """모드별 대기열을 매칭 알고리즘(core/matchmaking.plan)으로 묶어 방을 만든다 (S-033).
+
+        대기열이 바뀌었을 때(_match_dirty)나 MATCH_INTERVAL초마다만 돌린다 (기다리는 동안 허용 폭이 넓어짐).
+        고정 레벨 호스트(--level)는 시험용이라 예전처럼 먼저 온 순서로 묶는다 (팀은 품질로 나눔).
+        """
+        if not self.keep and (self.rooms or self.matches_played > 0):
+            return   # 한 판만 하는 호스트
+        now = self.clock()
+        if not (force or self._match_dirty or now - self._last_match_at >= MATCH_INTERVAL):
+            return
+        self._match_dirty = False
+        self._last_match_at = now
+        for key, spec in matchmaking.MODES.items():
+            waiting = [s for s in self.queue if s.mode == key]
+            if len(waiting) < spec.players:
+                continue
             if self.level_id is not None:
-                group = self.queue[:self.capacity]       # 고정 레벨: 먼저 온 순서
-            else:
-                now = self.clock()
-                waiting = [progression.Waiting(i, s.level, now - s.queued_at) for i, s in enumerate(self.queue)]
-                keys = progression.pick_group(waiting, self.capacity)
-                if keys is None:
-                    return
-                group = [self.queue[i] for i in keys]
-            self._create_room(group)
+                while len(waiting) >= spec.players and len(self.rooms) < MAX_ROOMS:
+                    group, waiting = waiting[:spec.players], waiting[spec.players:]
+                    tickets = [self._ticket(s, now, i) for i, s in enumerate(group)]
+                    teams_t, _ = matchmaking.split_teams(tickets, spec)
+                    m = matchmaking.Match(tuple(tuple(t.key for t in team) for team in teams_t), 0.0, 0.0)
+                    self._create_room_from(group, m, spec)
+                continue
+            result = matchmaking.plan([self._ticket(s, now, i) for i, s in enumerate(waiting)], spec)
+            if result.matches:
+                log.info("매칭 %s: %s로 %d판 (J %.3f%s)", key, result.algo, len(result.matches), result.objective,
+                         f", 하한 {result.lower_bound:.3f}" if result.lower_bound is not None else "")
+            for m in result.matches:
+                if len(self.rooms) >= MAX_ROOMS:
+                    break
+                log.info("  품질 %.3f: %s", m.quality, " vs ".join(
+                    "+".join(f"{waiting[k].name}({round(waiting[k].mu)})" for k in team) for team in m.teams))
+                self._create_room_from(waiting, m, spec)
+
+    def _create_room_from(self, waiting: list[Slot], m: matchmaking.Match, spec: matchmaking.Mode) -> None:
+        """매칭 결과 m(key = waiting 위치)으로 공개 매칭 방을 만든다. 자리는 팀을 번갈아 앉힌다."""
+        seats = [waiting[k] for k in m.keys]
+        teams: tuple[int, ...] = ()
+        if spec.team_size > 1:
+            where = {k: ti for ti, team in enumerate(m.teams) for k in team}
+            teams = tuple(where[k] for k in m.keys)
+        self._create_room(seats, spec.key, teams, ranked=True)
 
     def _send_queue_info(self) -> None:
-        """대기 중인 사람마다 대기 인원과 지금 허용 레벨 차이를 알린다 (바뀌었을 때만)."""
+        """대기 중인 사람마다 같은 모드 대기 인원, 허용 레벨 차이, 허용 MMR 차이를 알린다 (바뀌었을 때만)."""
         now = self.clock()
         for s in self.queue:
-            gap = progression.allowed_gap(now - s.queued_at) if self.level_id is None else progression.MAX_LEVEL_GAP
-            info = (len(self.queue), s.level, gap)
+            waited = now - s.queued_at
+            if self.level_id is None:
+                gap = progression.allowed_gap(waited)
+                tol = matchmaking.mmr_tolerance(self._ticket(s, now))
+                mmr_gap = -1 if tol == float("inf") else round(tol)
+            else:
+                gap, mmr_gap = progression.MAX_LEVEL_GAP, -1
+            same = sum(1 for o in self.queue if o.mode == s.mode)
+            info = (same, s.level, gap, s.mode, round(s.mu), mmr_gap)
             if s.conn is not None and info != s.last_queue_info:
                 s.last_queue_info = info
                 s.conn.send(QueueStatus(*info))
 
-    def _create_room(self, group: list[Slot]) -> None:
-        """대기열에서 group을 빼서 방을 만들고 판을 연다. 미리 받은 ready를 적용한다."""
+    def _create_room(self, group: list[Slot], mode: str = "duel", teams: tuple[int, ...] = (),
+                     ranked: bool = True, friendly_fire: bool = True, code: str | None = None) -> None:
+        """group(자리 순서)으로 방을 만들고 판을 연다. 미리 받은 ready를 적용한다."""
         for s in group:
-            self.queue.remove(s)
+            if s in self.queue:
+                self.queue.remove(s)
         level = self.level_id if self.level_id is not None else progression.match_level(s.level for s in group)
-        room = Room(group, level)
+        room = Room(group, level, mode, teams, ranked, friendly_fire, code)
         self.rooms.append(room)
         for i, s in enumerate(group):
             s.room = room
@@ -556,9 +750,9 @@ class Host:
                     s.conn.send(Welcome(s.id, s.token))
         self._renumber_queue()
         seed = self.fixed_seed if self.fixed_seed is not None else secrets.randbelow(2**31)
-        room.state, events = rules.new_match(seed, level, [s.name for s in group])
-        log.info("판 생성: seed %d, 레벨 %d, %s", seed, level,
-                 ", ".join(f"{s.name}(Lv{s.level})" for s in group))
+        room.state, events = rules.new_match(seed, level, [s.name for s in group], teams or None, friendly_fire)
+        log.info("판 생성: %s%s, seed %d, 레벨 %d, %s", mode, "" if ranked else f" (커스텀 {code})", seed, level,
+                 ", ".join(f"{s.name}(Lv{s.level}, MMR {round(s.mu)})" for s in group))
         self._dispatch(room, events, None)
         for slot in group:
             if slot.pending_ready:
@@ -686,8 +880,11 @@ class Host:
             self._record_fire(room, before, cmd, slot, events)
         self._dispatch(room, events, slot)
 
-    def _dispatch(self, room: Room, events: list[Event], sender: Slot | None) -> None:
-        """Event 분배: 오류와 발사 거부는 보낸 사람에게만, 나머지는 방 안 모두에게."""
+    def _dispatch(self, room: Room, events: list[Event], sender: Slot | None, reason: str = "hp") -> None:
+        """Event 분배: 오류와 발사 거부는 보낸 사람에게만, 나머지는 방 안 모두에게.
+
+        reason은 이 Event들로 판이 끝날 때의 종료 이유 (나간 사람 처리로 끝나면 'disconnect').
+        """
         for ev in events:
             if isinstance(ev, (ErrorMsg, ShotRejected)):
                 if sender is not None and sender.conn is not None:
@@ -697,7 +894,7 @@ class Host:
             if isinstance(ev, MatchStart):
                 self._on_match_start(room)
             elif isinstance(ev, MatchOver):
-                self._on_match_over(room, ev.winner, "hp")
+                self._on_match_over(room, ev.winner, reason, ev.places)
 
     @staticmethod
     def _broadcast(room: Room, msg: Message) -> None:
@@ -711,17 +908,27 @@ class Host:
         st = room.state
         assert st is not None
         room.match_id = self._db("start_match", st.seed, st.level_id,
-                                 [s.db_id for s in room.slots], self.version)
+                                 [s.db_id for s in room.slots], self.version, room.mode, room.ranked,
+                                 room.teams or None)
         log.info("판 시작: %s", ", ".join(f"{s.id}번 {s.name}" for s in room.slots))
 
-    def _on_match_over(self, room: Room, winner: int | None, reason: str) -> None:
-        """판 종료: DB에 남기고 경험치를 알린 뒤, 잠깐 뒤 연결을 닫는다."""
+    def _on_match_over(self, room: Room, winner: int | None, reason: str,
+                       places: tuple[int, ...] = ()) -> None:
+        """판 종료: DB에 남기고 경험치와 MMR을 알린 뒤, 잠깐 뒤 연결을 닫는다.
+
+        places(탱크별 순위)는 DB에서 승패와 MMR 갱신에 쓴다 (S-033). 나간 사람은 leavers로 따로 넘긴다.
+        """
         st = room.state
         assert st is not None
         win_db = room.slots[winner].db_id if winner is not None else None
         final_hp = {s.db_id: st.tanks[s.id].hp for s in room.slots}
+        if not places:
+            places = rules.placements(st)
+        room.places = places
         if room.match_id is not None:
-            self._db("end_match", room.match_id, win_db, reason, final_hp)
+            place_db = {s.db_id: places[s.id] for s in room.slots}
+            leavers = tuple(room.slots[i].db_id for i in sorted(room.leavers))
+            self._db("end_match", room.match_id, win_db, reason, final_hp, place_db, leavers)
             self._send_rewards(room)
             self._db("backup")
         room.over_at = self.clock()
@@ -735,6 +942,7 @@ class Host:
         if not rows:
             return
         by_db = {row[0]: row for row in rows}
+        ratings = {r[0]: r for r in (self._db("match_ratings", room.match_id) or [])}
         for slot in room.slots:
             row = by_db.get(slot.db_id)
             if row is None:
@@ -742,9 +950,17 @@ class Host:
             _, gain, xp, level_before = row
             slot.xp = int(xp)
             slot.level = progression.level_for_xp(slot.xp)
+            delta = 0
+            rr = ratings.get(slot.db_id)
+            if rr is not None and rr[1] is not None and rr[2] is not None:
+                delta = round(rr[2] - rr[1])
+                slot.mu, slot.sigma = float(rr[2]), float(rr[3])
+            place = room.places[slot.id] if slot.id < len(room.places) else 0
             if slot.conn is not None:
-                slot.conn.send(Reward(int(gain), slot.xp, slot.level, int(level_before)))
-            log.info("경험치: %s +%d → %d (레벨 %d → %d)", slot.name, gain, slot.xp, level_before, slot.level)
+                slot.conn.send(Reward(int(gain), slot.xp, slot.level, int(level_before), round(slot.mu), delta,
+                                      place, room.ranked))
+            log.info("보상: %s 경험치 +%d → %d (레벨 %d → %d), MMR %+d → %d, %d등", slot.name, gain, slot.xp,
+                     level_before, slot.level, delta, round(slot.mu), place)
 
     def _record_fire(self, room: Room, before: GameState, cmd: Fire, slot: Slot, events: list[Event]) -> None:
         """발사 하나를 DB shots에 남긴다 (승인과 거부 모두)."""
@@ -789,28 +1005,29 @@ class Host:
             if room.over_at is not None and now - room.over_at >= self.linger:
                 room.over_at = None
                 self._finish(room)
-        # 기다리는 동안 허용 레벨 차이가 넓어지므로 매번 다시 묶어 본다
+        # 기다리는 동안 허용 폭이 넓어지므로 MATCH_INTERVAL마다 다시 묶어 본다
         if self.queue:
             self._try_match()
             self._send_queue_info()
 
     def _check_forfeit(self, room: Room, now: float) -> None:
-        """60초 넘게 돌아오지 않은 플레이어가 있으면 판을 끝낸다 (07 · 연결 끊김)."""
+        """60초 넘게 돌아오지 않은 플레이어의 탱크를 격파 처리한다 (07 · 연결 끊김, S-033).
+
+        rules.forfeit가 그 탱크를 꼴찌 순위로 격파하고 player_left를 낸다. 살아 있는 팀이 하나 이하가 되면
+        판이 끝나고(종료 이유 'disconnect'), 아니면 남은 사람끼리 계속한다 (4인, 2대2).
+        """
         st = room.state
         if st is None or st.phase not in ("aim", "flying"):
             return
         gone = [s for s in room.slots
-                if s.conn is None and s.disconnected_at is not None
+                if s.conn is None and s.disconnected_at is not None and s.id not in room.leavers
                 and now - s.disconnected_at >= self.reconnect_window]
         if not gone:
             return
-        # 남은 연결된 생존 플레이어가 하나면 그 사람이 승자, 아니면 무승부
-        present = [s.id for s in room.slots if s.conn is not None and st.tanks[s.id].hp > 0]
-        winner = present[0] if len(present) == 1 else None
-        room.state = replace(st, phase="over", winner=winner, deadline=None, flight_acks=frozenset())
         log.info("재접속 시간 초과: %s", ", ".join(s.name for s in gone))
-        self._broadcast(room, MatchOver(winner))
-        self._on_match_over(room, winner, "disconnect")
+        room.leavers.update(s.id for s in gone)
+        room.state, events = rules.forfeit(st, {s.id for s in gone}, now)
+        self._dispatch(room, events, None, reason="disconnect")
 
     def _finish(self, room: Room) -> None:
         """판이 끝난 뒤: 방의 연결을 닫고 방을 없앤다. keep이 아니면 호스트를 끝낸다."""

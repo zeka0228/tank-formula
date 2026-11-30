@@ -32,6 +32,7 @@ from core.protocol import (
     FlightDone,
     MatchOver,
     MatchStart,
+    PlayerLeft,
     Ready,
     ShotFired,
     ShotRejected,
@@ -488,6 +489,32 @@ def _on_flight_done(state: GameState, cmd: FlightDone, now: float) -> tuple[Game
     if len(acks) < len(state.tanks):
         return state, []
     return _end_turn(state, now)
+
+
+def forfeit(state: GameState, ids: list[int] | set[int], now: float) -> tuple[GameState, list[Event]]:
+    """재접속 시간이 지나도 돌아오지 않은 탱크를 격파된 것으로 처리한다 (S-033).
+
+    격파 턴은 -1로 남겨 같은 판에서 정상적으로 격파된 누구보다 낮은 순위가 되게 한다
+    (TrueSkill 2처럼 나간 사람은 꼴찌). 살아 있는 팀이 하나 이하가 되면 판이 끝나고,
+    나간 사람이 지금 차례였다면 다음 차례로 넘긴다. 이미 끝난 판이면 아무것도 하지 않는다.
+    """
+    if state.phase in ("lobby", "over"):
+        return state, []
+    tanks = list(state.tanks)
+    out = list(state.out_turn) if state.out_turn else [0] * len(tanks)
+    events: list[Event] = []
+    for i in sorted(ids):
+        if 0 <= i < len(tanks) and tanks[i].hp > 0:
+            tanks[i] = replace(tanks[i], hp=0)
+            out[i] = -1
+            events.append(PlayerLeft(i))
+    if not events:
+        return state, []
+    state = replace(state, tanks=tuple(tanks), out_turn=tuple(out))
+    if len(state.alive_teams()) <= 1 or (state.phase == "aim" and state.turn_player in ids):
+        state, more = _end_turn(state, now)
+        events += more
+    return state, events
 
 
 def placements(state: GameState) -> tuple[int, ...]:

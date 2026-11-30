@@ -54,6 +54,8 @@ SAMPLES = [
     p.Profile(nickname="B", progress=(), level=3, xp=420),
     p.QueueStatus(waiting=3, level=2, gap=1),
     p.Reward(xp_gain=100, xp=160, level=2, prev_level=1),
+    p.RoomInfo(code="AB12", mode="team", members=("가나", "bob"), capacity=4, owner="가나", friendly_fire=False),
+    p.PlayerLeft(id=3),
     p.HistoryRequest(nickname="alpha", limit=10),
     p.History(
         nickname="alpha", found=True, level=2, xp=200, wins=1, losses=1, draws=0, shots=6, hits=2,

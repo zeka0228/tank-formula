@@ -422,7 +422,7 @@ def test_migration_twice_is_safe(tmp_path):
         assert s.verify_token("alice", "t") == a
     conn = sqlite3.connect(path)
     assert apply_migrations(conn) == []
-    assert current_version(conn) == 3   # 001_init, 002_xp, 003_accounts
+    assert current_version(conn) == 5   # 001_init, 002_xp, 003_accounts, (004 이벤트 로그), 005_mmr
     assert conn.execute("SELECT COUNT(*) FROM schema_version").fetchone()[0] == 1
     conn.close()
 
@@ -684,3 +684,87 @@ def test_set_xp_unlocks_levels(store):
         with pytest.raises(AccountError) as e:
             store.set_xp(nick, xp)
         assert e.value.code == code
+
+
+# ---------------------------------------------------------------------------
+# MMR과 게임 모드 (S-033)
+# ---------------------------------------------------------------------------
+
+
+def _players(store, names):
+    return [store.upsert_player(n, f"tok-{n}") for n in names]
+
+
+def test_new_player_default_rating(store):
+    (p,) = _players(store, ["alice"])
+    assert store.player_rating(p) == (1500.0, 500.0)
+
+
+def test_duel_mmr_update_with_places(store):
+    """1대1 ranked: 이긴 사람 MMR이 오르고 진 사람이 내린다. 값은 core.rating과 같다."""
+    from core import rating
+    a, b = _players(store, ["alice", "bob"])
+    mid = store.start_match(1, 1, [a, b], "v", "duel", True)
+    store.end_match(mid, a, "hp", {a: 50, b: 0}, {a: 1, b: 2}, ())
+    store.flush()
+    exp_a, exp_b = rating.rate_ffa([rating.Rating(), rating.Rating()], [1, 2])
+    assert store.player_rating(a)[0] == pytest.approx(exp_a.mu, abs=0.01)
+    assert store.player_rating(b)[0] == pytest.approx(exp_b.mu, abs=0.01)
+    rows = store.match_ratings(mid)
+    assert rows[0][0] == a and rows[0][1] == 1500.0 and rows[0][4] == 1
+
+
+def test_ffa_places_and_history(store):
+    """4인: 순위로 승패를 정하고 (1등만 승), MMR은 순위 순서대로."""
+    ps = _players(store, ["p0", "p1", "p2", "p3"])
+    mid = store.start_match(1, 1, ps, "v", "ffa", True)
+    places = {ps[0]: 3, ps[1]: 1, ps[2]: 2, ps[3]: 4}
+    store.end_match(mid, ps[1], "hp", {p: 0 for p in ps}, places, ())
+    store.flush()
+    mus = [store.player_rating(p)[0] for p in ps]
+    assert mus[1] > mus[2] > mus[0] > mus[3]
+    h = store.history("p2")
+    assert (h.wins, h.losses, h.draws) == (0, 1, 0)
+    assert h.matches[0].mode == "ffa" and h.matches[0].place == 2 and h.matches[0].mmr_delta > 0
+    assert store.history("p1").wins == 1
+
+
+def test_team_win_counts_for_both_members(store):
+    """2대2: 이긴 팀 두 명 모두 승, MMR 상승."""
+    a1, b1, a2, b2 = _players(store, ["a1", "b1", "a2", "b2"])
+    mid = store.start_match(1, 1, [a1, b1, a2, b2], "v", "team", True, (0, 1, 0, 1))
+    store.end_match(mid, a1, "hp", {a1: 10, b1: 0, a2: 0, b2: 0}, {a1: 1, b1: 2, a2: 1, b2: 2}, ())
+    store.flush()
+    assert store.history("a2").wins == 1 and store.history("b1").losses == 1
+    assert store.player_rating(a2)[0] > 1500 > store.player_rating(b2)[0]
+    rewards = {r[0]: r[1] for r in store.match_rewards(mid)}
+    assert rewards[a2] == 100 and rewards[b1] == 40
+
+
+def test_custom_match_changes_nothing(store):
+    """커스텀 방(ranked=False): MMR과 경험치가 그대로, 기록에는 남는다."""
+    a, b = _players(store, ["alice", "bob"])
+    mid = store.start_match(1, 1, [a, b], "v", "duel", False)
+    store.end_match(mid, a, "hp", {a: 50, b: 0}, {a: 1, b: 2}, ())
+    store.flush()
+    assert store.player_rating(a) == (1500.0, 500.0)
+    assert all(r[1] == 0 for r in store.match_rewards(mid))
+    h = store.history("alice")
+    assert h.wins == 1 and h.matches[0].ranked is False and h.matches[0].mmr_delta == 0
+
+
+def test_leaver_gets_no_xp_others_normal(store):
+    """4인에서 한 명이 나가면 그 사람만 경험치 0, 나머지 진 사람은 평소처럼 40."""
+    ps = _players(store, ["p0", "p1", "p2", "p3"])
+    mid = store.start_match(1, 1, ps, "v", "ffa", True)
+    places = {ps[0]: 1, ps[1]: 2, ps[2]: 3, ps[3]: 4}
+    store.end_match(mid, ps[0], "hp", {p: 0 for p in ps}, places, (ps[3],))
+    store.flush()
+    gains = {r[0]: r[1] for r in store.match_rewards(mid)}
+    assert gains[ps[3]] == 0 and gains[ps[1]] == 40 and gains[ps[0]] == 100
+
+
+def test_history_mmr_fields(store):
+    (a,) = _players(store, ["alice"])
+    h = store.history("alice")
+    assert h.mmr == 1500 and h.mmr_sigma == 500
