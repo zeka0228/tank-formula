@@ -3,7 +3,7 @@
 로그인 없이 시작 → 계정 화면 → 홈(로그인 안 함) → 매칭 화면(로그인 요청) → 회원가입(확인 불일치 오류,
 그다음 성공: 비밀번호 없이 쓰던 alpha의 기록을 이어받음) → 프로필 → 프로필 편집(소개, 색 저장)
 → 개발자 모드로 bravo 레벨 2 → 대전 기록, 도감, 설정, 로컬 화면 → 로컬 대전 레벨 2 한 판
-→ 결과 창 → 홈 → 다시 로컬 → Esc 나가기 → 홈 → 매칭 시작 → 온라인 한 판 → 홈에서 새 기록 확인
+→ 결과 창 → 홈 → 다시 로컬 → Esc 나가기 → 홈 → 2대2 커스텀 방 만들고 나가기 → 매칭 시작 → 온라인 한 판 → 홈에서 새 기록 확인
 → 로그아웃 → 로그인.
 호스트(DB 포함)는 같은 프로세스의 스레드에서 돌고, 상대는 RemoteSession으로 직접 접속한다.
 
@@ -264,6 +264,24 @@ def main() -> int:
     m.open("match")
     step(2)
     assert m.match_btn.enabled
+    # 4-1. 커스텀 방 (S-034): 2대2를 골라 방을 만들고 코드 안내를 확인한 뒤 나간다
+    m._pick_mode("team")
+    assert m.ff_btn.enabled, "2대2에서 아군 피해 버튼이 꺼져 있다"
+    m.start_online(room="new")
+    end = time.monotonic() + 10
+    while time.monotonic() < end and (m.online_session is None or m.online_session.room_info is None):
+        step(1)
+    step(5)
+    shot("10a_custom_room")
+    info = m.online_session.room_info
+    assert info is not None and info.mode == "team" and info.capacity == 4, info
+    assert info.code in m.online_status.text + m.online_queue.text, m.online_status.text
+    m.cancel_online()
+    step(3)
+    m._pick_mode("duel")
+    assert not m.ff_btn.enabled and m.match_btn.enabled
+    time.sleep(0.3)          # 호스트가 나간 연결을 정리할 시간
+    step(3)
     m.start_online()
     end = time.monotonic() + 10
     while time.monotonic() < end and (m.online_session is None or m.online_session.queue_status is None):

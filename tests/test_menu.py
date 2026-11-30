@@ -177,3 +177,55 @@ def test_config_keeps_session_and_color(tmp_path):
     cfg.save(p)
     back = mm.ClientConfig.load(p)
     assert (back.session, back.color) == ("s" * 32, 3)
+
+
+# ---------------------------------------------------------------------------
+# 모드, MMR, 커스텀 방 문구 (S-032, S-034)
+# ---------------------------------------------------------------------------
+
+
+def test_outcome_for_modes():
+    # 1대1
+    assert mm.outcome_for(0, 0) == "승리" and mm.outcome_for(0, 1) == "패배"
+    assert mm.outcome_for(None, 0) == "무승부" and mm.outcome_for(1, None) == "판 종료"
+    # 4인 개인전은 순위
+    places = (3, 1, 4, 2)
+    assert mm.outcome_for(1, 1, places) == "1등 승리"
+    assert mm.outcome_for(1, 0, places) == "3등"
+    # 2대2 팀전은 내 팀 기준
+    teams = (0, 1, 0, 1)
+    assert mm.outcome_for(2, 0, (), teams) == "승리"
+    assert mm.outcome_for(2, 3, (), teams) == "패배"
+
+
+def test_winner_title_and_reward_mmr():
+    names = ["cat", "dog", "fox", "owl"]
+    assert mm.winner_title(1, names) == "dog 승리!"
+    assert mm.winner_title(2, names, (0, 1, 0, 1)) == "A팀 승리! (cat, fox)"
+    assert mm.winner_title(None, names) == "무승부"
+    lines = mm.reward_lines(100, 300, 2, 2, "승리", mmr=1532, mmr_delta=32)
+    assert lines[0] == "+100 XP (승리)" and "MMR 1532 (+32)" in lines
+    custom = mm.reward_lines(0, 300, 2, 2, "승리", ranked=False)
+    assert "커스텀" in custom[0] and len(custom) == 2
+
+
+def test_queue_and_room_lines():
+    from core.protocol import QueueStatus, RoomInfo
+    q = QueueStatus(waiting=3, level=2, gap=1, mode="team", mmr=1600, mmr_gap=-1)
+    line = mm.queue_line(q)
+    assert "2대2 팀전" in line and "MMR 1600" in line and "제한 없음" in line
+    info = RoomInfo(code="AB3K", mode="team", members=("cat", "dog"), capacity=4, owner="cat",
+                    friendly_fire=False)
+    text = mm.room_line(info)
+    assert "AB3K" in text and "2/4명" in text and "아군 피해 끔" in text
+    assert "아군 피해" not in mm.room_line(RoomInfo(code="ZZ22", mode="duel", members=("cat",),
+                                                    capacity=2, owner="cat", friendly_fire=True))
+
+
+def test_mmr_text_and_mode_rows():
+    assert mm.mmr_text(1500) == "MMR 1500"
+    assert mm.mmr_text(1500, 450).endswith("(배치 중)")
+    row = mm.match_row(_rec(mode="ffa", place=2, mmr_delta=-12))
+    assert row.detail.startswith("4인 개인전 2등 · ") and row.xp.endswith("MMR -12")
+    custom = mm.match_row(_rec(mode="team", ranked=False))
+    assert custom.detail.startswith("2대2 팀전 커스텀 · ")

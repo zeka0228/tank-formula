@@ -61,7 +61,7 @@ class NetClient:
         self.version = version
         self.token = token                 # welcome에서 받으면 바뀐다
         self.session = session             # 로그인 세션 (S-030). 가입한 닉네임은 이것이 있어야 들어간다
-        self.mode = mode                   # 'duel', 'ffa', 'team', 빈 값이면 호스트 기본 (S-033)
+        self.mode = mode                   # 'duel', 'ffa', 'team', 빈 값이면 호스트 기본 (S-034)
         self.room = room                   # 커스텀 방: "" 공개 매칭, "new" 새 방, 그 밖에는 방 코드
         self.friendly_fire = friendly_fire # 새 커스텀 방의 아군 피해
         self.player_id: int | None = None

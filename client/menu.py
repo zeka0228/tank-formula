@@ -167,6 +167,7 @@ class MainMenu(Entity):
         self.online_session = None          # 매칭 중인 RemoteSession
         self.online_events: list = []       # 판 시작 전에 받은 Event (게임 화면에 다시 넘긴다)
         self.online_started = 0.0
+        self.online_room = ""               # 매칭 중인 커스텀 방 ("" 공개, "new" 새 방, 코드)
         self.local_choice = self.cfg.local_level
         self.fields: list[InputField] = []  # 지금 화면의 입력칸 (Tab으로 돌아가며 옮긴다)
         self.account_mode = "login"         # 계정 화면: "login" 또는 "signup"
@@ -393,71 +394,141 @@ class MainMenu(Entity):
 
     # 매칭 시작 (온라인) -------------------------------------------------------------
     def _page_match(self, root) -> None:
+        """매칭 화면 (S-034): 모드 고르기(1대1, 4인 개인전, 2대2 팀전), 공개 매칭, 커스텀 방 만들기와 코드로 들어가기."""
         cfg = self.cfg
         x = 48 + 40
         W = screen_w_px()
-        label(root, "레벨이 비슷한 상대와 묶입니다. 처음에는 레벨 차 1까지, 20초 기다릴 때마다 1씩 넓어집니다. "
-                    "판 레벨은 두 사람 중 낮은 쪽이고, 끝나면 경험치를 받습니다.", x, TOP + 110, scale=0.72,
-              col=theme.TEXT_SUB, wordwrap=95)
+        label(root, "MMR(실력 점수)과 레벨이 비슷한 사람끼리 묶습니다. 오래 기다릴수록 허용 폭이 넓어지고, "
+                    "판 레벨은 참가자 중 낮은 쪽입니다. 친구와 하려면 오른쪽에서 커스텀 방을 만들어 코드를 알려 주세요.",
+              x, TOP + 100, scale=0.68, col=theme.TEXT_SUB, wordwrap=100)
+        # 모드 고르기
+        label(root, "모드", x, TOP + 165, scale=0.75, col=theme.TEXT_SUB)
+        self.mode_buttons = {}
+        for i, (key, name) in enumerate(mm.MODE_NAMES.items()):
+            self.mode_buttons[key] = make_button(root, name, x + 170 + i * 220, TOP + 165, 200, 52,
+                                                 on_click=(lambda k=key: self._pick_mode(k)), text_scale=0.85)
+        self._pick_mode(cfg.match_mode, sound=False)
+        # 내 정보
         bar = progression.xp_bar(cfg.xp)
-        label(root, "닉네임", x, TOP + 190, scale=0.7, col=theme.TEXT_SUB)
-        label(root, cfg.nickname if self.logged_in else "(로그인 안 함)", x, TOP + 226, scale=1.2,
+        label(root, "닉네임", x, TOP + 230, scale=0.7, col=theme.TEXT_SUB)
+        label(root, cfg.nickname if self.logged_in else "(로그인 안 함)", x, TOP + 266, scale=1.1,
               col=theme.TEXT if self.logged_in else theme.PINK)
-        label(root, "레벨", x + 380, TOP + 190, scale=0.7, col=theme.TEXT_SUB)
-        label(root, mm.level_title(bar.level), x + 380, TOP + 226, scale=1.2)
-        label(root, "호스트", x + 760, TOP + 190, scale=0.7, col=theme.TEXT_SUB)
-        label(root, f"{cfg.host}:{cfg.port}", x + 760, TOP + 226, scale=1.2)
-        make_button(root, "바꾸기", W - 48 - 40 - 70, TOP + 226, 140, 46, on_click=lambda: self.open("account"),
+        label(root, "레벨", x + 330, TOP + 230, scale=0.7, col=theme.TEXT_SUB)
+        label(root, mm.level_title(bar.level), x + 330, TOP + 266, scale=1.1)
+        label(root, "MMR", x + 630, TOP + 230, scale=0.7, col=theme.TEXT_SUB)
+        self.mmr_label = label(root, str(cfg.mmr), x + 630, TOP + 266, scale=1.1)
+        label(root, "호스트", x + 830, TOP + 230, scale=0.7, col=theme.TEXT_SUB)
+        label(root, f"{cfg.host}:{cfg.port}", x + 830, TOP + 266, scale=1.1)
+        make_button(root, "바꾸기", W - 48 - 40 - 70, TOP + 266, 140, 46, on_click=lambda: self.open("account"),
                     primary=False, text_scale=0.8)
-        self.online_status = label(root, "", x, TOP + 320, scale=0.95, col=theme.ACCENT_DARK, wordwrap=80)
-        self.online_queue = label(root, "", x, TOP + 370, scale=0.75, col=theme.TEXT_SUB, wordwrap=90)
-        self.match_btn = make_button(root, "매칭 시작", x + 160, TOP + 470, 320, 84, on_click=self.start_online,
-                                     text_scale=1.3)
-        self.cancel_btn = make_button(root, "매칭 취소", x + 160, TOP + 470, 320, 84, on_click=self.cancel_online,
+        self.online_status = label(root, "", x, TOP + 335, scale=0.95, col=theme.ACCENT_DARK, wordwrap=80)
+        self.online_queue = label(root, "", x, TOP + 380, scale=0.72, col=theme.TEXT_SUB, wordwrap=110)
+        # 공개 매칭 (왼쪽)
+        self.match_btn = make_button(root, "공개 매칭 시작", x + 170, TOP + 480, 340, 80,
+                                     on_click=self.start_online, text_scale=1.15)
+        self.cancel_btn = make_button(root, "매칭 취소", x + 170, TOP + 480, 340, 80, on_click=self.cancel_online,
                                       primary=False)
         self.cancel_btn.enabled = False
+        # 커스텀 방 (오른쪽)
+        cx = x + 420
+        label(root, "커스텀 방 (MMR, 경험치 변화 없음)", cx, TOP + 440, scale=0.72, col=theme.TEXT_SUB)
+        self.room_create_btn = make_button(root, "방 만들기", cx + 90, TOP + 490, 180, 52,
+                                           on_click=lambda: self.start_online(room="new"), primary=False,
+                                           text_scale=0.85)
+        self.ff_btn = make_button(root, "", cx + 300, TOP + 490, 200, 52, on_click=self._toggle_ff, primary=False,
+                                  text_scale=0.75)
+        self._toggle_ff(flip=False)
+        label(root, "방 코드", cx, TOP + 560, scale=0.72, col=theme.TEXT_SUB)
+        self.code_field = self._field(root, cx + 90, TOP + 560, "ABCDEFGHJKLMNPQRSTUVWXYZ23456789abcdefghjkmnpqrstuvwxyz",
+                                      cfg.room_code, w=160, on_submit=self._join_code)
+        self.room_join_btn = make_button(root, "들어가기", cx + 380, TOP + 560, 160, 52, on_click=self._join_code,
+                                         primary=False, text_scale=0.85)
         if not self.logged_in:
             self.online_status.text = "먼저 로그인하거나 회원가입해 주세요"
             self.online_status.color = theme.PINK
-            self.match_btn.enabled = False
-            make_button(root, "로그인 / 회원가입", x + 160, TOP + 570, 320, 56, on_click=lambda: self.open("account"),
+            for b in (self.match_btn, self.room_create_btn, self.room_join_btn):
+                b.enabled = False
+            make_button(root, "로그인 / 회원가입", x + 170, TOP + 580, 340, 56, on_click=lambda: self.open("account"),
                         primary=False)
 
-    def start_online(self) -> None:
-        """호스트에 접속한다. 접속과 대기는 update에서 살핀다 (화면이 멈추지 않게)."""
+    def _pick_mode(self, key: str, sound: bool = True) -> None:
+        """매칭 모드를 고른다 (공개 매칭과 새 커스텀 방에 쓰인다). 매칭 중에는 바꾸지 않는다."""
+        if self.online_session is not None or key not in mm.MODE_NAMES:
+            return
+        self.cfg.match_mode = key
+        self.cfg.save()
+        for k, b in self.mode_buttons.items():
+            b.color = theme.ACCENT if k == key else theme.BUTTON_SOFT
+            b.text_color = theme.TEXT_ON_ACCENT if k == key else theme.ACCENT_DARK
+        if hasattr(self, "ff_btn"):
+            self._toggle_ff(flip=False)
+        if sound:
+            self.shell.audio.play("click")
+
+    def _toggle_ff(self, flip: bool = True) -> None:
+        """새 커스텀 방의 아군 피해 켜고 끄기 (2대2에서만 보인다)."""
+        if flip:
+            self.cfg.friendly_fire = not self.cfg.friendly_fire
+            self.cfg.save()
+            self.shell.audio.play("click")
+        self.ff_btn.text = "아군 피해 켬" if self.cfg.friendly_fire else "아군 피해 끔"
+        self.ff_btn.enabled = self.cfg.match_mode == "team"
+
+    def _join_code(self) -> None:
+        """입력한 코드의 커스텀 방에 들어간다."""
+        code = "".join(c for c in self.code_field.text.upper() if c.isalnum())
+        if not code:
+            self.online_status.color = theme.DANGER
+            self.online_status.text = "방 코드를 적어 주세요"
+            self.shell.audio.play("error")
+            return
+        self.cfg.room_code = code
+        self.cfg.save()
+        self.start_online(room=code)
+
+    def start_online(self, room: str = "") -> None:
+        """호스트에 접속한다. room이 ""이면 공개 매칭, "new"면 새 커스텀 방, 그 밖에는 방 코드.
+
+        접속과 대기는 update에서 살핀다 (화면이 멈추지 않게).
+        """
         if self.online_session is not None or not self.logged_in:
             return
         from net.host import code_version
         from session import RemoteSession
         cfg = self.cfg
         self.online_events = []
-        s = RemoteSession(cfg.host, cfg.port, cfg.nickname, version=code_version(), session=cfg.session)
+        s = RemoteSession(cfg.host, cfg.port, cfg.nickname, version=code_version(), session=cfg.session,
+                          mode=cfg.match_mode, room=room, friendly_fire=cfg.friendly_fire)
         s.on_event(self.online_events.append)
         s.net.start()
         self.online_session = s
+        self.online_room = room
         self.online_started = _time.monotonic()
         self.online_status.color = theme.ACCENT_DARK
         self.online_status.text = f"{cfg.host}:{cfg.port}에 접속하는 중…"
         self.online_queue.text = ""
-        self.match_btn.enabled = False
+        for b in (self.match_btn, self.room_create_btn, self.room_join_btn):
+            b.enabled = False
         self.cancel_btn.enabled = True
+        self.cancel_btn.text = "방 나가기" if room else "매칭 취소"
         self.shell.audio.play("click")
 
     def cancel_online(self) -> None:
-        """매칭을 그만둔다 (대기열에서 빠진다)."""
+        """매칭을 그만둔다 (대기열이나 커스텀 방에서 빠진다)."""
         s = self.online_session
         self.online_session = None
         if s is not None:
             s.close()
         if self.page == "match":
-            self.match_btn.enabled = True
+            for b in (self.match_btn, self.room_create_btn, self.room_join_btn):
+                b.enabled = True
             self.cancel_btn.enabled = False
             self.online_status.color = theme.TEXT_SUB
             self.online_status.text = "매칭을 취소했습니다"
             self.online_queue.text = ""
 
     def _poll_online(self) -> None:
-        """접속 상태, 대기열 안내, 판 시작을 확인한다."""
+        """접속 상태, 대기열이나 방 안내, 판 시작을 확인한다."""
         s = self.online_session
         now = _time.monotonic()
         try:
@@ -472,19 +543,27 @@ class MainMenu(Entity):
             self.online_status.text = f"접속 실패: {reason}"
             self.shell.audio.play("error")
             return
-        if s.profile is not None and s.profile.xp != self.cfg.xp:
-            # 호스트가 알려 준 경험치가 원본이다
+        if s.profile is not None and (s.profile.xp, s.profile.mmr) != (self.cfg.xp, self.cfg.mmr):
+            # 호스트가 알려 준 경험치와 MMR이 원본이다
             self.cfg.xp = s.profile.xp
+            self.cfg.mmr = s.profile.mmr
             self.cfg.save()
             self._refresh_header()
+            if self.page == "match":
+                self.mmr_label.text = mm.mmr_text(s.profile.mmr, s.profile.mmr_sigma)[4:]
         if s.my_id is None:
             return
         waited = int(now - self.online_started)
-        q = s.queue_status
         self.online_status.color = theme.ACCENT_DARK
-        self.online_status.text = f"상대를 찾는 중… {waited}초"
-        if q is not None:
-            self.online_queue.text = f"대기 {q.waiting}명 · 내 레벨 {q.level} · 지금 허용 레벨 차 ±{q.gap}"
+        if s.room_info is not None:
+            info = s.room_info
+            self.online_status.text = (f"커스텀 방 {info.code} · 친구에게 이 코드를 알려 주세요 "
+                                       f"({len(info.members)}/{info.capacity}명, 다 모이면 시작)")
+            self.online_queue.text = mm.room_line(info)
+        else:
+            self.online_status.text = f"{mm.MODE_NAMES.get(self.cfg.match_mode, '')} 상대를 찾는 중… {waited}초"
+            if s.queue_status is not None:
+                self.online_queue.text = mm.queue_line(s.queue_status)
         if s.state is not None:
             # 판이 시작됐다: 지금까지 받은 Event와 함께 게임 화면으로 넘긴다
             self.online_session = None
@@ -1119,9 +1198,10 @@ class Shell(Entity):
         self._fetching = False
         if kind == "ok" and value.nickname == self.cfg.nickname:
             self.history = value
-            if value.found and (value.xp, value.color) != (self.cfg.xp, self.cfg.color):
+            if value.found and (value.xp, value.color, value.mmr) != (self.cfg.xp, self.cfg.color, self.cfg.mmr):
                 self.cfg.xp = value.xp   # 호스트 DB가 원본
                 self.cfg.color = value.color
+                self.cfg.mmr = value.mmr
                 self.cfg.save()
             from datetime import datetime
             self.history_status = datetime.now().strftime("%H:%M에 받음") if value.found else "호스트에 아직 기록 없음"
@@ -1188,8 +1268,10 @@ class Shell(Entity):
             self.refresh_history()
 
     def _reward(self, reward) -> None:
-        """온라인 판의 경험치를 설정 사본에 반영한다 (메인 화면 카드용)."""
+        """온라인 판의 경험치와 MMR을 설정 사본에 반영한다 (메인 화면 카드용)."""
         self.cfg.xp = reward.xp
+        if reward.ranked and reward.mmr:
+            self.cfg.mmr = reward.mmr
         self.cfg.save()
 
     def quit(self) -> None:

@@ -21,7 +21,7 @@ from typing import Sequence
 
 from core import formula, levels, trajectory
 from core.protocol import (
-    Drive, ErrorMsg, Fire, FlightDone, MatchOver, MatchStart, QueueStatus, Ready, Reward, ShotFired,
+    Drive, ErrorMsg, Fire, FlightDone, MatchOver, MatchStart, PlayerLeft, QueueStatus, Ready, Reward, ShotFired,
     ShotRejected, TankStateUpdate, Turn,
 )
 from core.rules import FUEL_PER_TURN, MAX_HP, GameState
@@ -327,6 +327,7 @@ class GameClient(Entity):
         self.on_again = on_again
         self.on_reward = on_reward
         self.reward: Reward | None = None
+        self.places: tuple[int, ...] = ()       # 판 종료 때 받은 탱크별 순위 (4인 개인전 결과 문구)
         self.result: ResultPanel | None = None
         self.confirm: ExitConfirm | None = None
 
@@ -437,6 +438,11 @@ class GameClient(Entity):
             self._fill_result()
         elif isinstance(ev, QueueStatus):
             pass
+        elif isinstance(ev, PlayerLeft):
+            # 60초 넘게 돌아오지 않은 플레이어는 격파 처리되고 판은 계속된다 (S-034)
+            self.shown_hp[ev.id] = 0
+            if state is not None:
+                self.panel.flash(f"{state.tanks[ev.id].name} 님이 나가 격파 처리되었습니다")
         elif isinstance(ev, ShotFired):
             self._start_flight(ev, state)
         elif isinstance(ev, MatchOver):
@@ -512,10 +518,14 @@ class GameClient(Entity):
     def _finish_match(self, ev: MatchOver, state: GameState | None) -> None:
         """판 종료 안내."""
         self.audio.play("win")
+        from client import menu_model as mm
+
+        self.places = tuple(ev.places)
         if ev.winner is None:
             self.message = "무승부"
         elif state is not None:
-            self.message = f"{state.tanks[ev.winner].name} 승리!"
+            # 팀전이면 팀 이름과 팀원을, 개인전이면 승자 이름을 띄운다 (S-032)
+            self.message = mm.winner_title(ev.winner, [t.name for t in state.tanks], tuple(state.teams))
         else:
             self.message = "판이 끝났습니다"
 
@@ -532,8 +542,10 @@ class GameClient(Entity):
         title = self.message or "판이 끝났습니다"
         if self.reward is not None:
             r = self.reward
-            outcome = mm.outcome_for(winner, self.my_id)
-            self.result.set_text(title, mm.reward_lines(r.xp_gain, r.xp, r.level, r.prev_level, outcome))
+            teams = tuple(state.teams) if state is not None else ()
+            outcome = mm.outcome_for(winner, self.my_id, self.places, teams)
+            self.result.set_text(title, mm.reward_lines(r.xp_gain, r.xp, r.level, r.prev_level, outcome,
+                                                        r.mmr, r.mmr_delta, r.ranked))
             self.result.show_bar(progression.xp_bar(r.xp).ratio)
         elif self.my_id is not None:
             self.result.set_text(title, ["경험치를 받는 중…", "(호스트에 DB가 없으면 경험치가 쌓이지 않습니다)"])
