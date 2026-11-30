@@ -1,44 +1,552 @@
 """SQLite 저장소 (10 데이터베이스). 담당: 에이전트 F.
 
-호스트만 읽고 쓴다. 쓰기는 전용 스레드 하나 + 큐로 처리해 게임 루프를 막지 않는다.
-stub: 에이전트 F가 구현한다. ShotRecord의 필드도 F가 정한다 (계약 밖, db.py 안에서만 쓰임).
+호스트만 읽고 쓴다. 클라이언트는 DB를 보지 않고 네트워크 메시지(profile, stats)로만 결과를 받는다.
+
+구조
+- 연결(sqlite3.Connection)은 전용 DB 스레드 하나만 만들고 쓴다. 모든 작업은 큐로 그 스레드에 넘긴다.
+  그래서 잠금 없이도 작업 순서가 호출 순서와 같고, 방금 넣은 쓰기를 다음 읽기가 반드시 본다.
+- 돌려받을 값이 없는 쓰기(record_shot, end_match)는 큐에 넣고 바로 돌아온다 (게임 루프가 기다리지 않음).
+- 값을 돌려받는 호출(upsert_player, start_match, verify_token, progress, ...)은 결과가 나올 때까지 기다린다.
+  asyncio 호스트에서는 `await store.call("upsert_player", nick, token)`처럼 써서 루프를 막지 않는다.
+- 큐에 넣은 쓰기가 실패해도 게임은 멈추지 않는다. 로그를 남기고 `failed_writes`를 하나 올린다.
+
+마이그레이션
+- `net/migrations/NNN_이름.sql` 파일을 번호 순으로, schema_version보다 큰 것만 적용한다.
+  같은 DB를 두 번 열어도 이미 적용한 파일은 건너뛴다.
 """
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
+import logging
+import queue
+import re
+import sqlite3
+import threading
+from concurrent.futures import Future
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
 
-from core.types import ShotSpec
+from core.levels import LEVELS, MAX_LEVEL
+from core.protocol import FuncCount, LevelProgress, MatchSummary, ShotFired
+from core.types import FormulaError, Impact, ShotSpec
+
+log = logging.getLogger(__name__)
+
+# 마이그레이션 SQL 파일이 있는 폴더와 파일 이름 형식 (001_init.sql)
+MIGRATIONS_DIR = Path(__file__).with_name("migrations")
+_MIGRATION_NAME = re.compile(r"^(\d{3})_[A-Za-z0-9_]+\.sql$")
+
+# 판 종료 이유 (matches.end_reason)
+END_REASONS = frozenset({"hp", "forfeit", "disconnect"})
+
+# 닉네임 길이 (10 데이터베이스 · 스키마: 2~16자)
+NICK_MIN, NICK_MAX = 2, 16
+
+# 통계에서 세는 함수 이름: 어느 레벨에서든 허용되는 함수 전부. 이름순으로 고정한다.
+KNOWN_FUNCS: tuple[str, ...] = tuple(sorted(set().union(*(lv.funcs for lv in LEVELS))))
+
+# 큐를 닫을 때 쓰는 표식
+_STOP = object()
+
+
+def _now() -> str:
+    """현재 시각을 ISO 8601 UTC 문자열로 (초 단위, 끝에 Z)."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def hash_token(token: str) -> str:
+    """재접속 토큰의 sha256 16진 문자열. DB에는 이것만 저장한다."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
 class ShotRecord:
-    """shots 테이블 한 줄에 들어갈 발사 결과. stub: 에이전트 F가 필드를 채운다."""
+    """shots 테이블 한 줄에 들어갈 발사 결과 (입력 수식은 ShotSpec으로 따로 받는다).
+
+    직접 만들기보다 아래 두 생성 함수를 쓴다.
+    - `ShotRecord.fired(event, canonical, slot_players)`: 승인된 발사 (rules가 낸 ShotFired 이벤트에서)
+    - `ShotRecord.rejected(errors)`: 거부된 발사 (ShotRejected의 errors에서)
+
+    hit_player_id는 맞은 탱크 주인의 DB player id다 (탱크 id가 아님).
+    """
+
+    accepted: bool
+    cost: int = 0
+    canonical: tuple[str, ...] = ()          # 정규화 식 (x, y, z). 거부된 발사는 빈 튜플이나 ("", "", "")
+    error_codes: tuple[str, ...] = ()        # 거부 이유 코드 (03장 오류 코드 표)
+    impact: Impact | None = None             # 거부된 발사는 None
+    hit_player_id: int | None = None         # impact.kind가 "tank"일 때 맞은 플레이어의 DB id
+    damage_total: int = 0                    # 이 발사로 모든 탱크가 받은 피해 합
+
+    @classmethod
+    def fired(cls, event: ShotFired, canonical: tuple[str, str, str],
+              slot_players: list[int] | tuple[int, ...]) -> "ShotRecord":
+        """승인된 발사. canonical은 compile_shot 결과의 canonical을 넘긴다
+        (ShotFired 메시지에는 정규화 식이 없어서 따로 받는다).
+        slot_players는 start_match에 넘긴 것과 같은 목록이다 (탱크 id → DB player id)."""
+        hit = event.impact.tank_id if event.impact.kind == "tank" else None
+        return cls(
+            accepted=True,
+            cost=event.cost,
+            canonical=tuple(canonical),
+            impact=event.impact,
+            hit_player_id=slot_players[hit] if hit is not None else None,
+            damage_total=sum(d.amount for d in event.damages),
+        )
+
+    @classmethod
+    def rejected(cls, errors: tuple[FormulaError, ...] | list[FormulaError]) -> "ShotRecord":
+        """거부된 발사. 오류 코드만 남긴다 (안내 문구는 저장하지 않음)."""
+        return cls(accepted=False, error_codes=tuple(e.code for e in errors))
 
 
 class Store:
-    """플레이어, 판, 발사 기록 저장소."""
+    """플레이어, 판, 발사 기록 저장소.
 
-    def __init__(self, path: str):
-        # 파일이 없으면 만들고 마이그레이션을 적용한다
-        self.path = path
+    사용 순서 (호스트):
+        store = Store("data/tank.db")
+        pid = store.upsert_player(nick, token)          # 처음 접속
+        pid = store.verify_token(nick, token)           # 재접속, 틀리면 None
+        mid = store.start_match(seed, level, [p0, p1], host_version)   # 리스트 순서 = 탱크 id
+        store.record_shot(mid, turn_no, pid, spec, ShotRecord.fired(ev, canonical, [p0, p1]))  # 기다리지 않음
+        store.end_match(mid, winner_pid, "hp", {p0: 0, p1: 40})                        # 기다리지 않음
+        store.close()
+    """
+
+    def __init__(self, path: str, migrations_dir: Path | str = MIGRATIONS_DIR):
+        # 파일이 없으면 만들고 마이그레이션을 적용한다. 부모 폴더(data/)도 없으면 만든다.
+        self.path = str(path)
+        self.failed_writes = 0              # 큐에 넣은 쓰기 중 실패한 수 (게임은 계속 진행)
+        self._queue: queue.Queue = queue.Queue()
+        self._closed = False
+        if self.path != ":memory:":
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+
+        # DB 스레드를 띄우고 연결과 마이그레이션이 끝날 때까지 기다린다 (실패하면 여기서 예외)
+        ready: Future = Future()
+        self._thread = threading.Thread(
+            target=self._worker, args=(ready, Path(migrations_dir)), name="tank-db", daemon=True
+        )
+        self._thread.start()
+        ready.result()
+
+    # ------------------------------------------------------------------
+    # DB 스레드
+    # ------------------------------------------------------------------
+
+    def _worker(self, ready: Future, migrations_dir: Path) -> None:
+        """DB 스레드 본체: 연결을 열고, 마이그레이션 후 큐의 작업을 하나씩 실행한다."""
+        try:
+            conn = sqlite3.connect(self.path, isolation_level=None)   # 트랜잭션은 직접 연다
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA foreign_keys=ON")
+            apply_migrations(conn, migrations_dir)
+        except BaseException as exc:  # 시작 실패는 생성자에게 그대로 전한다
+            ready.set_exception(exc)
+            return
+        self._conn = conn
+        ready.set_result(None)
+
+        while True:
+            item = self._queue.get()
+            if item is _STOP:
+                break
+            fn, args, fut = item
+            try:
+                result = fn(conn, *args)
+            except Exception as exc:
+                if fut is None:
+                    # 기다리는 쪽이 없는 쓰기: 게임을 멈추지 않고 기록만 남긴다
+                    self.failed_writes += 1
+                    log.exception("DB 쓰기 실패: %s", getattr(fn, "__name__", fn))
+                else:
+                    fut.set_exception(exc)
+            else:
+                if fut is not None:
+                    fut.set_result(result)
+        conn.close()
+
+    def _submit(self, fn: Callable[..., Any], *args: Any, wait: bool) -> Future | None:
+        """작업을 DB 스레드 큐에 넣는다. wait=True면 결과를 받을 Future를 돌려준다."""
+        if self._closed:
+            raise RuntimeError("닫힌 Store입니다")
+        fut: Future | None = Future() if wait else None
+        self._queue.put((fn, args, fut))
+        return fut
+
+    def _call(self, fn: Callable[..., Any], *args: Any) -> Any:
+        """DB 스레드에서 fn을 실행하고 결과를 기다린다."""
+        fut = self._submit(fn, *args, wait=True)
+        assert fut is not None
+        return fut.result()
+
+    async def call(self, method: str, *args: Any) -> Any:
+        """asyncio에서 값을 돌려받는 메서드를 루프를 막지 않고 부른다.
+
+        예: `pid = await store.call("verify_token", nick, token)`
+        """
+        if method not in _ASYNC_METHODS:
+            raise ValueError(f"call로 부를 수 없는 메서드입니다: {method}")
+        fut = self._submit(_ASYNC_METHODS[method], *args, wait=True)
+        assert fut is not None
+        return await asyncio.wrap_future(fut)
+
+    def flush(self) -> None:
+        """지금까지 큐에 넣은 작업이 모두 끝날 때까지 기다린다 (테스트와 백업 전에 쓴다)."""
+        self._call(lambda conn: None)
+
+    def close(self) -> None:
+        """남은 쓰기를 모두 처리하고 연결을 닫는다. 두 번 불러도 괜찮다."""
+        if self._closed:
+            return
+        self._closed = True
+        self._queue.put(_STOP)
+        self._thread.join()
+
+    def __enter__(self) -> "Store":
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+    # ------------------------------------------------------------------
+    # 공개 메서드 (10 데이터베이스 · 코드 구조)
+    # ------------------------------------------------------------------
 
     def upsert_player(self, nickname: str, token: str) -> int:
-        raise NotImplementedError("에이전트 F가 구현할 예정")
+        """플레이어를 만들거나 찾아서 id를 돌려준다. 이미 있는 닉네임이면 토큰 해시를 새 토큰으로 바꾼다.
+
+        호스트는 접속마다 재접속 토큰을 새로 만들므로, 마지막 접속의 토큰만 verify_token을 통과한다.
+        계정 비밀번호가 없는 구조라 같은 닉네임으로 접속하면 같은 플레이어로 본다 (명세 변경 기록 참고).
+        닉네임 길이가 틀리거나 토큰이 비면 ValueError.
+        """
+        return self._call(_upsert_player, nickname, token)
 
     def verify_token(self, nickname: str, token: str) -> int | None:
-        raise NotImplementedError("에이전트 F가 구현할 예정")
+        """재접속 확인. 닉네임과 토큰이 맞으면 player_id, 아니면 None."""
+        return self._call(_verify_token, nickname, token)
 
     def start_match(self, seed: int, level_id: int, players: list[int], host_version: str) -> int:
-        raise NotImplementedError("에이전트 F가 구현할 예정")
+        """판을 만들고 match_id를 돌려준다. players의 순서가 slot(탱크 id)이다."""
+        return self._call(_start_match, seed, level_id, list(players), host_version)
 
     def record_shot(self, match_id: int, turn_no: int, player_id: int, spec: ShotSpec,
                     result: ShotRecord) -> None:
-        raise NotImplementedError("에이전트 F가 구현할 예정")
+        """발사 한 번을 기록한다. 큐에 넣고 바로 돌아온다."""
+        self._submit(_record_shot, match_id, turn_no, player_id, spec, result, wait=False)
 
     def end_match(self, match_id: int, winner_id: int | None, reason: str, final_hp: dict[int, int]) -> None:
-        raise NotImplementedError("에이전트 F가 구현할 예정")
+        """판을 끝내고 승패와 레벨 진행을 갱신한다. 큐에 넣고 바로 돌아온다.
+
+        final_hp의 키는 player_id다. winner_id가 None이면 무승부로 보고 승패를 세지 않는다.
+        """
+        if reason not in END_REASONS:
+            raise ValueError(f"end_reason은 {sorted(END_REASONS)} 중 하나여야 합니다: {reason!r}")
+        self._submit(_end_match, match_id, winner_id, reason, dict(final_hp), wait=False)
 
     def progress(self, player_id: int) -> list[tuple[int, int, int]]:
-        """(level, wins, losses) 목록."""
-        raise NotImplementedError("에이전트 F가 구현할 예정")
+        """(level, wins, losses) 목록, 레벨 순. 해금된 레벨만 나온다."""
+        return self._call(_progress, player_id)
+
+    # profile / stats 메시지용 (07 네트워크, 10 데이터베이스 · 네트워크 메시지 추가)
+
+    def profile_progress(self, player_id: int) -> tuple[LevelProgress, ...]:
+        """profile 메시지의 progress 필드."""
+        return self._call(_profile_progress, player_id)
+
+    def recent_matches(self, player_id: int, limit: int = 10) -> tuple[MatchSummary, ...]:
+        """stats 메시지의 recent 필드: 끝난 판만, 최근 것부터."""
+        return self._call(_recent_matches, player_id, limit)
+
+    def top_funcs(self, player_id: int | None = None, limit: int = 5) -> tuple[FuncCount, ...]:
+        """stats 메시지의 top_funcs 필드: 승인된 발사 중 그 함수를 쓴 발사 수, 많은 순.
+
+        player_id가 None이면 전체 플레이어 기준.
+        """
+        return self._call(_top_funcs, player_id, limit)
+
+    def stats(self, player_id: int) -> tuple[tuple[MatchSummary, ...], tuple[FuncCount, ...]]:
+        """stats 메시지 한 번에 필요한 (recent 최근 10판, top_funcs 이 플레이어의 상위 5개)."""
+        return self._call(_stats, player_id)
+
+    def backup(self, dest: str | None = None) -> str:
+        """DB를 dest 파일로 백업하고 그 경로를 돌려준다. 큐에 쌓인 쓰기가 끝난 뒤의 상태가 들어간다.
+
+        dest를 안 주면 DB 파일 옆에 backup-YYYYMMDD.db (같은 날은 덮어씀).
+        sqlite3 명령줄 도구 대신 파이썬 sqlite3의 backup API를 쓴다 (EC2에 따로 설치할 필요 없음).
+        """
+        if dest is None:
+            if self.path == ":memory:":
+                raise ValueError("메모리 DB는 백업 경로를 지정해야 합니다")
+            day = datetime.now(timezone.utc).strftime("%Y%m%d")
+            dest = str(Path(self.path).with_name(f"backup-{day}.db"))
+        return self._call(_backup, dest)
+
+
+# ----------------------------------------------------------------------
+# 마이그레이션
+# ----------------------------------------------------------------------
+
+
+def _list_migrations(migrations_dir: Path) -> list[tuple[int, Path]]:
+    """폴더의 마이그레이션 파일을 (번호, 경로)로 번호순 정렬. 번호가 겹치면 ValueError."""
+    found: dict[int, Path] = {}
+    for p in sorted(migrations_dir.iterdir()):
+        m = _MIGRATION_NAME.match(p.name)
+        if not m:
+            continue
+        n = int(m.group(1))
+        if n in found:
+            raise ValueError(f"마이그레이션 번호가 겹칩니다: {found[n].name}, {p.name}")
+        found[n] = p
+    return sorted(found.items())
+
+
+def current_version(conn: sqlite3.Connection) -> int:
+    """적용된 마이그레이션 번호. schema_version 테이블이 없으면 0."""
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_version'"
+    ).fetchone()
+    if row is None:
+        return 0
+    row = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()
+    return row[0] or 0
+
+
+def apply_migrations(conn: sqlite3.Connection, migrations_dir: Path = MIGRATIONS_DIR) -> list[int]:
+    """아직 적용하지 않은 마이그레이션을 번호순으로 적용하고, 적용한 번호 목록을 돌려준다.
+
+    파일 하나는 트랜잭션 하나로 실행한다. 중간에 실패하면 그 파일은 통째로 되돌리고 예외를 낸다.
+    """
+    applied: list[int] = []
+    version = current_version(conn)
+    for n, path in _list_migrations(Path(migrations_dir)):
+        if n <= version:
+            continue
+        sql = path.read_text(encoding="utf-8")
+        try:
+            # executescript는 열린 트랜잭션을 먼저 커밋하므로 BEGIN과 COMMIT을 스크립트 안에 둔다
+            conn.executescript(
+                "BEGIN;\n" + sql
+                + f"\n;DELETE FROM schema_version;\nINSERT INTO schema_version (version) VALUES ({n});\nCOMMIT;"
+            )
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        applied.append(n)
+    return applied
+
+
+# ----------------------------------------------------------------------
+# DB 스레드에서만 실행되는 함수들. 첫 인자는 그 스레드의 연결이다.
+# ----------------------------------------------------------------------
+
+
+class _Tx:
+    """`with _Tx(conn):` 블록을 트랜잭션 하나로 묶는다. 예외가 나면 되돌린다."""
+
+    def __init__(self, conn: sqlite3.Connection):
+        self.conn = conn
+
+    def __enter__(self) -> sqlite3.Connection:
+        self.conn.execute("BEGIN")
+        return self.conn
+
+    def __exit__(self, exc_type: Any, *_: Any) -> None:
+        self.conn.execute("ROLLBACK" if exc_type else "COMMIT")
+
+
+def _check_nickname(nickname: str) -> None:
+    """닉네임 길이 검사 (앞뒤 공백은 허용하지 않는다)."""
+    if not isinstance(nickname, str) or nickname != nickname.strip():
+        raise ValueError("닉네임 앞뒤에 공백을 둘 수 없습니다")
+    if not NICK_MIN <= len(nickname) <= NICK_MAX:
+        raise ValueError(f"닉네임은 {NICK_MIN}~{NICK_MAX}자여야 합니다")
+
+
+def _upsert_player(conn: sqlite3.Connection, nickname: str, token: str) -> int:
+    _check_nickname(nickname)
+    if not token:
+        raise ValueError("토큰이 비어 있습니다")
+    h = hash_token(token)
+    with _Tx(conn):
+        row = conn.execute("SELECT id, token_hash FROM players WHERE nickname = ?", (nickname,)).fetchone()
+        if row is not None:
+            # 같은 닉네임: 같은 플레이어로 보고 재접속 토큰만 이번 접속 것으로 바꾼다
+            if row[1] != h:
+                conn.execute("UPDATE players SET token_hash = ? WHERE id = ?", (h, row[0]))
+            return row[0]
+        now = _now()
+        pid = conn.execute(
+            "INSERT INTO players (nickname, token_hash, created_at) VALUES (?, ?, ?)",
+            (nickname, h, now),
+        ).lastrowid
+        # 새 플레이어는 레벨 1이 열린 상태로 시작한다
+        conn.execute(
+            "INSERT INTO level_progress (player_id, level_id, unlocked_at) VALUES (?, 1, ?)", (pid, now)
+        )
+        return pid
+
+
+def _verify_token(conn: sqlite3.Connection, nickname: str, token: str) -> int | None:
+    row = conn.execute("SELECT id, token_hash FROM players WHERE nickname = ?", (nickname,)).fetchone()
+    if row is None or not token or row[1] != hash_token(token):
+        return None
+    return row[0]
+
+
+def _start_match(conn: sqlite3.Connection, seed: int, level_id: int, players: list[int],
+                 host_version: str) -> int:
+    if len(players) < 2 or len(set(players)) != len(players):
+        raise ValueError("판에는 서로 다른 플레이어가 2명 이상 있어야 합니다")
+    with _Tx(conn):
+        mid = conn.execute(
+            "INSERT INTO matches (seed, level_id, host_version, started_at) VALUES (?, ?, ?, ?)",
+            (seed, level_id, host_version, _now()),
+        ).lastrowid
+        conn.executemany(
+            "INSERT INTO match_players (match_id, player_id, slot) VALUES (?, ?, ?)",
+            [(mid, pid, slot) for slot, pid in enumerate(players)],
+        )
+        return mid
+
+
+def _record_shot(conn: sqlite3.Connection, match_id: int, turn_no: int, player_id: int,
+                 spec: ShotSpec, result: ShotRecord) -> None:
+    hit_pid = result.hit_player_id
+    imp = result.impact
+    conn.execute(
+        """INSERT INTO shots (match_id, turn_no, player_id, x_src, y_src, z_src, canonical, cost,
+                              accepted, error_codes, impact_kind, impact_t, impact_x, impact_y, impact_z,
+                              hit_player_id, damage_total, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            match_id, turn_no, player_id, spec.x, spec.y, spec.z,
+            json.dumps(list(result.canonical), ensure_ascii=False),
+            result.cost,
+            1 if result.accepted else 0,
+            None if result.accepted else json.dumps(list(result.error_codes)),
+            imp.kind if imp else None, imp.t if imp else None,
+            imp.pos[0] if imp else None, imp.pos[1] if imp else None, imp.pos[2] if imp else None,
+            hit_pid, result.damage_total, _now(),
+        ),
+    )
+
+
+def _end_match(conn: sqlite3.Connection, match_id: int, winner_id: int | None, reason: str,
+               final_hp: dict[int, int]) -> None:
+    with _Tx(conn):
+        row = conn.execute("SELECT level_id, ended_at FROM matches WHERE id = ?", (match_id,)).fetchone()
+        if row is None:
+            raise ValueError(f"없는 판입니다: {match_id}")
+        level_id, ended_at = row
+        if ended_at is not None:
+            raise ValueError(f"이미 끝난 판입니다: {match_id}")  # 승패를 두 번 세지 않는다
+        pids = [r[0] for r in conn.execute("SELECT player_id FROM match_players WHERE match_id = ?", (match_id,))]
+        if winner_id is not None and winner_id not in pids:
+            raise ValueError(f"판에 없는 승자입니다: {winner_id}")
+        now = _now()
+        conn.execute(
+            "UPDATE matches SET ended_at = ?, winner_id = ?, end_reason = ? WHERE id = ?",
+            (now, winner_id, reason, match_id),
+        )
+        for pid, hp in final_hp.items():
+            conn.execute(
+                "UPDATE match_players SET final_hp = ? WHERE match_id = ? AND player_id = ?", (hp, match_id, pid)
+            )
+        if winner_id is None:
+            return  # 무승부는 승패를 세지 않는다
+        for pid in pids:
+            won = pid == winner_id
+            # 이 레벨 줄이 없으면(다른 사람이 연 레벨로 들어온 경우) 만들고 승패를 더한다
+            conn.execute(
+                """INSERT INTO level_progress (player_id, level_id, wins, losses, unlocked_at)
+                   VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT (player_id, level_id)
+                   DO UPDATE SET wins = wins + excluded.wins, losses = losses + excluded.losses""",
+                (pid, level_id, int(won), int(not won), now),
+            )
+        # 이기면 다음 레벨을 연다 (이미 열려 있으면 그대로)
+        if level_id < MAX_LEVEL:
+            conn.execute(
+                """INSERT INTO level_progress (player_id, level_id, unlocked_at) VALUES (?, ?, ?)
+                   ON CONFLICT (player_id, level_id) DO NOTHING""",
+                (winner_id, level_id + 1, now),
+            )
+
+
+def _progress(conn: sqlite3.Connection, player_id: int) -> list[tuple[int, int, int]]:
+    return [
+        tuple(r) for r in conn.execute(
+            "SELECT level_id, wins, losses FROM level_progress WHERE player_id = ? ORDER BY level_id", (player_id,)
+        )
+    ]
+
+
+def _profile_progress(conn: sqlite3.Connection, player_id: int) -> tuple[LevelProgress, ...]:
+    return tuple(LevelProgress(level=l, wins=w, losses=lo) for l, w, lo in _progress(conn, player_id))
+
+
+def _recent_matches(conn: sqlite3.Connection, player_id: int, limit: int) -> tuple[MatchSummary, ...]:
+    rows = conn.execute(
+        """SELECT m.id, m.level_id, m.winner_id IS ? AS won, m.ended_at
+           FROM matches m JOIN match_players mp ON mp.match_id = m.id
+           WHERE mp.player_id = ? AND m.ended_at IS NOT NULL
+           ORDER BY m.ended_at DESC, m.id DESC LIMIT ?""",
+        (player_id, player_id, limit),
+    )
+    return tuple(MatchSummary(match_id=r[0], level_id=r[1], won=bool(r[2]), ended_at=r[3]) for r in rows)
+
+
+# 함수 이름 목록을 SQL 안의 임시 표로 만든다: VALUES ('abs'), ('cos'), ...
+_FUNCS_VALUES = ", ".join(f"('{name}')" for name in KNOWN_FUNCS)
+
+
+def _top_funcs(conn: sqlite3.Connection, player_id: int | None, limit: int) -> tuple[FuncCount, ...]:
+    # canonical은 JSON 문자열(["sin(t)", ...])이라 함수 이름 앞에는 항상 글자가 아닌 문자가 온다.
+    # '[^a-z]' 조건으로 sin이 asin 같은 더 긴 이름 안에서 잘못 세지는 것을 막는다.
+    # 같은 발사에서 여러 번 써도 한 번으로 센다 (= 그 함수를 쓴 발사 수).
+    rows = conn.execute(
+        f"""WITH funcs(name) AS (VALUES {_FUNCS_VALUES})
+            SELECT f.name, COUNT(*) AS n
+            FROM funcs f JOIN shots s
+              ON s.accepted = 1 AND s.canonical GLOB '*[^a-z]' || f.name || '(*'
+            WHERE ?1 IS NULL OR s.player_id = ?1
+            GROUP BY f.name ORDER BY n DESC, f.name LIMIT ?2""",
+        (player_id, limit),
+    )
+    return tuple(FuncCount(name=r[0], count=r[1]) for r in rows)
+
+
+def _stats(conn: sqlite3.Connection, player_id: int) -> tuple[tuple[MatchSummary, ...], tuple[FuncCount, ...]]:
+    return _recent_matches(conn, player_id, 10), _top_funcs(conn, player_id, 5)
+
+
+def _backup(conn: sqlite3.Connection, dest: str) -> str:
+    Path(dest).parent.mkdir(parents=True, exist_ok=True)
+    target = sqlite3.connect(dest)
+    try:
+        conn.backup(target)
+    finally:
+        target.close()
+    return dest
+
+
+# Store.call로 부를 수 있는 (값을 돌려주는) 메서드
+_ASYNC_METHODS: dict[str, Callable[..., Any]] = {
+    "upsert_player": _upsert_player,
+    "verify_token": _verify_token,
+    "start_match": lambda conn, seed, level, players, ver: _start_match(conn, seed, level, list(players), ver),
+    "progress": _progress,
+    "profile_progress": _profile_progress,
+    "recent_matches": lambda conn, pid, limit=10: _recent_matches(conn, pid, limit),
+    "top_funcs": lambda conn, pid=None, limit=5: _top_funcs(conn, pid, limit),
+    "stats": _stats,
+    "backup": _backup,
+}
