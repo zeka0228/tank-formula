@@ -51,6 +51,10 @@ def build_parser() -> argparse.ArgumentParser:
     host.add_argument("--dev-key", default=None,
                       help="개발자 모드 열쇠. 주면 메인 화면 개발자 페이지에서 경험치를 바꿀 수 있다 "
                            "(없으면 환경 변수 TANK_DEV_KEY, 그것도 없으면 끔)")
+    host.add_argument("--debug-port", type=int, default=None,
+                      help="디버그 창(로그, DB, 네트워크 현황)을 이 포트에 연다. 예: 7780 (없으면 열지 않음)")
+    host.add_argument("--debug-bind", default="127.0.0.1",
+                      help="디버그 창 주소 (기본 127.0.0.1, 같은 PC만). 다른 주소면 --dev-key가 필요")
 
     join = sub.add_parser("join", help="호스트에 접속")
     join.add_argument("ip", help="호스트 주소")
@@ -67,6 +71,13 @@ def build_parser() -> argparse.ArgumentParser:
     ping.add_argument("ip", help="호스트 주소")
     ping.add_argument("--port", type=int, default=DEFAULT_PORT)
     ping.add_argument("--count", type=int, default=20, help="측정 횟수")
+
+    debug = sub.add_parser("debug", help="디버그 창 열기 (로그, DB 현황, 네트워크 현황)")
+    debug.add_argument("--url", default=None,
+                       help="호스트 디버그 주소 (예: http://127.0.0.1:7780). 없으면 이 PC의 7780")
+    debug.add_argument("--db", default=None, help="호스트 없이 DB 파일만 본다 (예: data/tank.db)")
+    debug.add_argument("--port", type=int, default=7781, help="--db로 볼 때 이 PC에서 쓸 포트")
+    debug.add_argument("--no-browser", action="store_true", help="브라우저를 열지 않고 주소만 출력")
 
     xp = sub.add_parser("xp", help="관리용: 플레이어 경험치를 더하거나 뺀다 (호스트를 끈 상태에서)")
     xp.add_argument("nickname", help="닉네임")
@@ -109,7 +120,25 @@ def run_host_mode(args: argparse.Namespace) -> int:
     """host: 화면 없는 호스트 서버를 띄운다. ursina 없이 돈다 (EC2용). 담당: 에이전트 E."""
     from net.host import run_host
     run_host(args.port, args.db, level_id=args.level, seed=args.seed, players=args.players,
-             bind=args.bind, keep=args.keep, dev_key=args.dev_key or os.environ.get("TANK_DEV_KEY") or None)
+             bind=args.bind, keep=args.keep, dev_key=args.dev_key or os.environ.get("TANK_DEV_KEY") or None,
+             debug_port=args.debug_port, debug_bind=args.debug_bind)
+    return 0
+
+
+def run_debug_mode(args: argparse.Namespace) -> int:
+    """debug: 디버그 창을 브라우저로 연다. --db면 호스트 없이 DB 파일만 읽기 전용으로 띄운다. 담당: 에이전트 F."""
+    from net import debug
+    if args.db:
+        try:
+            debug.serve_db(args.db, port=args.port, open_browser=not args.no_browser)
+        except FileNotFoundError as exc:
+            print(exc)
+            return 2
+        return 0
+    url = args.url or f"http://127.0.0.1:{debug.DEFAULT_DEBUG_PORT}/"
+    print(f"디버그 창: {url}")
+    if not args.no_browser:
+        debug.open_window(url)
     return 0
 
 
@@ -189,6 +218,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_ping_mode(args)
     if args.mode == "xp":
         return run_xp_mode(args)
+    if args.mode == "debug":
+        return run_debug_mode(args)
     print(f"'{args.mode}' 모드는 아직 구현 안 됨")
     return 0
 
