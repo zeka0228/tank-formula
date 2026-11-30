@@ -13,8 +13,8 @@
 BGM "맑은 날 운동회" (가제): D장조, 164 BPM, 40마디(약 59초) 반복. 신스 중심 편곡
 (유니즌 톱니파 리드와 화음, 8분음표로 끊는 화음, 펌핑, 칩튠 아르페지오, 반짝이는 고음).
   전주 4 → 절 8 → 빌드업 4 → 드롭 8 → 쉬어 가기 4 → 빌드업 4 → 드롭 8 → (처음으로)
-  뼈대는 응원 박수 리듬 "짝 짝 / 짝짝짝 / 짝짝짝짝 / 짝짝" (누구나 쓰는 응원 리듬, `CHEER`).
-  빌드업은 스네어 연타 두 마디 뒤 박수만 남는 두 마디, 짧은 정적, 그리고 드롭.
+  빌드업은 스네어 연타 두 마디 뒤, 응원 박수 "팡 팡 / 파파팡 / 파파파파 / 팡 팡"만 남는 두 마디
+  (누구나 쓰는 응원 리듬, `CHEER`. 곡에서 여기에만 나온다), 짧은 정적, 그리고 드롭.
 """
 
 from __future__ import annotations
@@ -429,14 +429,17 @@ def cheer_clap(strong: float = 1.0) -> np.ndarray:
 
     손뼉 여섯 번을 0~25 ms 사이에 흩뿌려 겹치면 한 사람이 아니라 응원석이 치는 것처럼 들린다.
     """
-    n = int(0.34 * SR)
+    n = int((0.34 if strong > 0 else 0.16) * SR)
     out = np.zeros(n)
-    for _ in range(6):
+    for _ in range(6 if strong > 0 else 3):
         k = int(RNG.uniform(0, 0.025) * SR)
         lo = RNG.uniform(700, 1100)
         out[k:] += bandpass(noise(n - k), lo, lo * 6) * decay(n - k, RNG.uniform(0.04, 0.075)) * RNG.uniform(0.6, 1.0)
     t = np.arange(n) / SR
-    drum = sine(75 + 90 * np.exp(-t / 0.03), n) * decay(n, 0.09) * 1.1     # 큰북
+    drum = sine(75 + 90 * np.exp(-t / 0.03), n) * decay(n, 0.09) * 1.1     # 큰북 (센 박수 '팡'에만)
+    if strong <= 0:
+        # 약한 박수 '파': 큰북 없이 손뼉만, 짧고 가볍게
+        return fade_edges(highpass(out, 900) * 0.5 * decay(n, 0.04), 1)
     return fade_edges(np.tanh((out * 0.5 + drum * strong) * 1.4), 1)
 
 
@@ -517,14 +520,11 @@ BREAK_MELODY = [
     [(0, 4, 78), (4, 4, 76), (8, 8, 73)],
     [(0, 4, 74), (4, 4, 78), (8, 8, 83)],
 ]
-# 응원 박수 리듬 "짝 짝 / 짝짝짝 / 짝짝짝짝 / 짝짝" (누구나 쓰는 응원 리듬). 두 마디 한 묶음, 16분 위치
-CHEER = [[0, 4, 8, 10, 12], [0, 2, 4, 6, 8, 12]]
-# 드롭 앞 네 마디의 가락: 응원 리듬 그대로 리드가 노래한다 (마디마다 CHEER 위치에 한 음씩)
-CHEER_MELODY = [
-    [83, 83, 81, 83, 86],
-    [85, 85, 83, 81, 88, 85],
-    [81, 81, 78, 81, 85],
-    [86, 86, 85, 83, 90, 86],
+# 응원 박수 리듬 "팡 팡 / 파파팡 / 파파파파 / 팡 팡" (누구나 쓰는 응원 리듬). 빌드업 끝 두 마디에만 나온다.
+# 두 마디 한 묶음, (16분 위치, 센 박수인지). 센 박수 '팡'은 큰북과 함께 크게, 약한 박수 '파'는 손뼉만 가볍게
+CHEER = [
+    [(0, True), (4, True), (8, False), (10, False), (12, True)],
+    [(0, False), (2, False), (4, False), (6, False), (8, True), (12, True)],
 ]
 STAB_STEPS = [0, 3, 6, 8, 11, 14]      # 화음을 찍는 16분 위치 (3-3-2 엇박)
 ARP_ORDER = [0, 1, 2, 3, 2, 1, 0, 2]   # 아르페지오가 화음 구성음을 도는 순서
@@ -545,16 +545,18 @@ def render_bgm() -> np.ndarray:
     # lead는 펌핑을 덜 받게 따로 모은다 (선율이 킥에 묻혀 출렁이지 않게)
     lead = Mix(total)
     k_snd, c_snd, h_snd, oh_snd = kick(), clap(), hat(), hat(True)
-    cheer_snd = [cheer_clap() for _ in range(4)]     # 조금씩 다른 박수 네 가지를 돌려 쓴다
+    strong_snd = [cheer_clap(1.0) for _ in range(3)]     # 센 박수 '팡' (조금씩 다른 세 가지를 돌려 쓴다)
+    weak_snd = [cheer_clap(0.0) for _ in range(3)]       # 약한 박수 '파'
 
-    def add_cheer(t0: float, idx: int, gain: float, room: float = 0.3) -> None:
-        """한 마디 분량의 응원 박수를 넣는다. 묶음의 마지막 박수는 조금 더 세게."""
-        steps = CHEER[idx % 2]
-        for j, st in enumerate(steps):
-            snd = cheer_snd[(j + idx) % 4]
-            g = gain * (1.15 if j == len(steps) - 1 else 1.0)
-            drums.add(t0 + st * S16, snd, g, pan=0.25 * np.sin(j * 2.1 + idx))
-            wet.add(t0 + st * S16, snd, g * room)
+    def add_cheer(t0: float, idx: int, gain: float) -> None:
+        """한 마디 분량의 응원 박수를 넣는다. '팡'은 크고 울림이 길게, '파'는 작고 마르게 해서 구분한다."""
+        for j, (st, strong) in enumerate(CHEER[idx % 2]):
+            if strong:
+                drums.add(t0 + st * S16, strong_snd[j % 3], gain)
+                wet.add(t0 + st * S16, strong_snd[j % 3], gain * 0.55)
+            else:
+                drums.add(t0 + st * S16, weak_snd[j % 3], gain * 0.95, pan=0.3 if j % 2 else -0.3)
+                wet.add(t0 + st * S16, weak_snd[j % 3], gain * 0.08)
 
     def add_lead(t: float, note: np.ndarray, gain: float, echo: bool = True) -> None:
         """리드 음 하나를 넣고, 잔향과 점8분 메아리(왼쪽 → 오른쪽)를 붙인다."""
@@ -582,8 +584,8 @@ def render_bgm() -> np.ndarray:
             if not (sec == "intro" and idx < 2) and not brk and not last_pre:
                 drums.add(tb, k_snd, 1.0 if chorus or pre else 0.8)
             if beat in (1, 3) and sec not in ("intro", "pre", "break"):
-                drums.add(tb, c_snd, 0.45 if chorus else 0.5)
-                wet.add(tb, c_snd, 0.2)
+                drums.add(tb, c_snd, 0.75 if chorus else 0.5)
+                wet.add(tb, c_snd, 0.25)
             # 엇박 열린 하이햇 ('쿵-치-쿵-치')
             if not (sec == "intro" and idx < 1) and not last_pre:
                 drums.add(tb + BEAT / 2, oh_snd, 0.34 if chorus else (0.14 if brk else 0.24), pan=0.2)
@@ -598,13 +600,6 @@ def render_bgm() -> np.ndarray:
         if chorus and idx % 4 == 3:
             for j in range(8):
                 drums.add(t0 + 12 * S16 + j * S16 / 2, h_snd, 0.1 + 0.02 * j, pan=0.3)
-        # 응원 박수: 전주는 박수로 시작하고, 드롭 내내 깔리고, 쉬어 가는 구간에는 작게 남는다
-        if sec == "intro":
-            add_cheer(t0, idx, 0.55, room=0.45)
-        elif chorus:
-            add_cheer(t0, idx, 0.6)
-        elif brk:
-            add_cheer(t0, idx, 0.3, room=0.6)
         # 빌드업 앞 두 마디: 스네어 연타가 8분 → 16분으로 빨라지고, 커지고, 음이 높아진다
         if pre and idx < 2:
             hits = [j * 2.0 for j in range(8)] if idx == 0 else [float(j) for j in range(16)]
@@ -613,10 +608,10 @@ def render_bgm() -> np.ndarray:
                 sn = roll_snare(k)
                 drums.add(t0 + h16 * S16, sn, 0.3 + 0.6 * k, pan=0.15 * np.sin(h16))
                 wet.add(t0 + h16 * S16, sn, 0.1 + 0.15 * k)
-        # 빌드업 뒤 두 마디: 다른 악기는 모두 멈추고 응원 박수만 크게 "짝 짝 / 짝짝짝 / 짝짝짝짝 / 짝짝"
-        # 마지막 "짝짝" 뒤 16분 세 개만큼 정적이 흐르고 드롭이 터진다
+        # 빌드업 뒤 두 마디: 다른 악기는 모두 멈추고 응원 박수만 "팡 팡 / 파파팡 / 파파파파 / 팡 팡"
+        # 마지막 "팡" 뒤 16분 세 개만큼 정적이 흐르고 드롭이 터진다
         if last_pre:
-            add_cheer(t0, idx, 0.95 + 0.1 * (idx - 2), room=0.5)
+            add_cheer(t0, idx, 1.0)
         # 후렴 직전 한 박: 짧은 필인 (마디 끝 16분 3개)
         if (sec == "intro" and idx == 3) or (sec == "verse" and idx == 7):
             for j, s in enumerate((13, 14, 15)):
@@ -627,7 +622,7 @@ def render_bgm() -> np.ndarray:
             # 드롭: 크래시 + 충격음 + 내려가는 잡음이 한꺼번에 터진다
             drums.add(t0, crash(3.2), 0.6)
             drums.add(t0, drop_impact(), 1.3)
-            wet.add(t0, cheer_snd[0], 0.8)
+            wet.add(t0, strong_snd[0], 0.8)
             music.add(t0, downlifter(2.0), 0.5)
 
         # 베이스 -------------------------------------------------------------
@@ -658,13 +653,10 @@ def render_bgm() -> np.ndarray:
             if idx % 2 == 1:
                 cut = int(3 * BEAT * SR)
                 gate[cut:] = gate_wobble(n - cut, S16)
-            music.add_stereo(t0, ch * gate[:, None], 0.5)
-            # 그 위에 응원 리듬 그대로 화음을 크게 찍는다 (박수와 같은 자리). 다음 박수까지 멀면 길게 끈다
-            steps = CHEER[idx % 2]
-            for j, st in enumerate(steps):
-                gap = (steps[j + 1] if j + 1 < len(steps) else 16) - st
-                stab = synth_chord(tones + [tones[0] + 12], S16 * min(gap, 4) * 0.8)
-                music.add_stereo(t0 + st * S16, stab, 0.42)
+            music.add_stereo(t0, ch * gate[:, None], 0.62)
+            # 그 위에 3-3-2 엇박으로 한 옥타브 위 화음을 짧게 찍는다
+            for s in STAB_STEPS:
+                music.add_stereo(t0 + s * S16, synth_chord([m + 12 for m in tones[:3]], S16 * 1.8), 0.2)
         elif brk:
             music.add_stereo(t0, pad_chord(tones, BAR * 1.02), 0.4)
         elif pre:
@@ -706,14 +698,7 @@ def render_bgm() -> np.ndarray:
         # 선율 ---------------------------------------------------------------
         if chorus:
             prev = None
-            if idx < 4:
-                # 드롭 앞 네 마디: 리드가 응원 리듬 그대로 노래한다
-                steps = CHEER[idx % 2]
-                notes = [(st, min((steps[j + 1] if j + 1 < len(steps) else 16) - st, 4), CHEER_MELODY[idx][j])
-                         for j, st in enumerate(steps)]
-            else:
-                notes = CHORUS_MELODY[idx]
-            for s, ln, m in notes:
+            for s, ln, m in CHORUS_MELODY[idx]:
                 add_lead(t0 + s * S16, synth_lead(m, ln * S16 * 0.94, prev), 0.36)
                 if sec == "chorus2":
                     # 두 번째 후렴은 한 옥타브 위 칩튠 소리를 겹쳐 더 화려하게
