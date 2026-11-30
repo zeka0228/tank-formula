@@ -71,6 +71,7 @@ HELLO_TIMEOUT = 10.0        # 접속 후 hello를 기다리는 시간 (초)
 DRIVE_RATE_LIMIT = 30       # drive 초당 최대 개수
 MAX_BAD_MESSAGES = 20       # 형식이 틀린 메시지를 이만큼 보내면 연결을 끊는다
 LINGER_AFTER_OVER = 3.0     # match_over 뒤 연결을 닫기 전 기다리는 시간 (초)
+MAX_PROBE_PINGS = 100       # hello 전에 답해 주는 ping 수 (지연 측정 전용 접속)
 NAME_MIN, NAME_MAX = 2, 16  # 닉네임 길이 (10 데이터베이스 · players)
 
 
@@ -275,13 +276,8 @@ class Host:
         conn.writer_task.add_done_callback(self._tasks.discard)
         log.info("접속: %s", conn.peer)
         try:
-            try:
-                _, first = await asyncio.wait_for(read_message(reader), self.hello_timeout)
-            except asyncio.TimeoutError:
-                conn.send(ErrorMsg("timeout", "hello를 받지 못해 연결을 끊습니다"))
-                return
-            except ProtocolError as exc:
-                conn.send(ErrorMsg(exc.code, f"잘못된 메시지: {exc.message}"))
+            first = await self._wait_hello(conn)
+            if first is None:
                 return
             if not isinstance(first, Hello):
                 conn.send(ErrorMsg("bad_hello", "첫 메시지는 hello여야 합니다"))
@@ -294,6 +290,27 @@ class Host:
         finally:
             self._on_disconnect(conn)
             conn.close()
+
+    async def _wait_hello(self, conn: Conn) -> Message | None:
+        """첫 메시지를 기다린다. hello 전에 온 ping에는 pong으로 답한다 (main.py ping의 지연 측정용).
+
+        자리를 차지하지 않고 왕복 지연만 재는 접속을 허용하기 위함이다. ping은 MAX_PROBE_PINGS개까지.
+        시간 초과나 형식 오류면 오류를 보내고 None.
+        """
+        for _ in range(MAX_PROBE_PINGS + 1):
+            try:
+                _, msg = await asyncio.wait_for(read_message(conn.reader), self.hello_timeout)
+            except asyncio.TimeoutError:
+                conn.send(ErrorMsg("timeout", "hello를 받지 못해 연결을 끊습니다"))
+                return None
+            except ProtocolError as exc:
+                conn.send(ErrorMsg(exc.code, f"잘못된 메시지: {exc.message}"))
+                return None
+            if not isinstance(msg, Ping):
+                return msg
+            conn.send(Pong(msg.client_time, self.clock()))
+        conn.send(ErrorMsg("bad_hello", "hello 없이 ping이 너무 많습니다"))
+        return None
 
     def _accept_hello(self, conn: Conn, hello: Hello) -> bool:
         """hello 처리. 새 자리 또는 재접속. 받아들이면 True."""

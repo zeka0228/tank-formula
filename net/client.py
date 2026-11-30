@@ -221,3 +221,26 @@ class NetClient:
             if self._out is not None:
                 self._out.put_nowait(Ping(time.monotonic()))
             await asyncio.sleep(PING_INTERVAL)
+
+
+async def measure_rtt(host: str, port: int, count: int = 20, interval: float = 0.1) -> list[float]:
+    """hello 없이 ping만 count번 보내 왕복 지연(초) 목록을 돌려준다.
+
+    호스트는 hello 전의 ping에 pong으로 답하므로 자리를 차지하지 않는다 (main.py ping).
+    """
+    reader, writer = await asyncio.wait_for(
+        asyncio.open_connection(host, port, limit=STREAM_LIMIT), CONNECT_TIMEOUT,
+    )
+    set_nodelay(writer)
+    rtts: list[float] = []
+    try:
+        for i in range(count):
+            await write_message(writer, Ping(time.monotonic()), i + 1)
+            _, msg = await asyncio.wait_for(read_message(reader), CONNECT_TIMEOUT)
+            if isinstance(msg, Pong):
+                rtts.append(max(0.0, time.monotonic() - msg.client_time))
+            await asyncio.sleep(interval)
+    finally:
+        writer.close()
+    return rtts
+
