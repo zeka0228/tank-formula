@@ -367,9 +367,14 @@ def gate_wobble(n: int, step: float, floor: float = 0.12) -> np.ndarray:
     return attack * (floor + (1 - floor) * (1 - t) ** 1.6)
 
 
-def synth_lead(midi: float, length: float, prev: float | None = None) -> np.ndarray:
-    """신스 리드 (스테레오): 유니즌 톱니파 + 한 옥타브 위 사각파.
+def synth_lead(midi: float, length: float, prev: float | None = None, bite: float = 1.0) -> np.ndarray:
+    """신스 리드 (스테레오): 전기가 흐르는 듯한 전자음 리드.
 
+    유니즌 톱니파에 세 가지를 겹쳐 "찌릿한" 느낌을 낸다.
+      - FM 층: 사인파의 위상을 두 배 빠른 사인파로 흔든다. 음 머리에서 세게 흔들려 "쨍" 하고 튄다
+      - 펄스 폭이 흔들리는 사각파 (PWM): 소리가 계속 꿈틀거린다
+      - 필터 훑기: 음 머리에서 밝게 열렸다가 닫히고, 그 자리에 좁은 대역을 세워 "와우" 하는 공명을 만든다
+    마지막에 tanh로 눌러 찌그러뜨려 거친 배음을 더한다. bite는 이 전기 느낌의 세기 (0이면 부드럽다).
     prev(바로 앞 음)가 있으면 그 음에서 미끄러져 들어온다 (포르타멘토). 길게 끄는 음에는 비브라토.
     """
     n = int(length * SR)
@@ -378,10 +383,25 @@ def synth_lead(midi: float, length: float, prev: float | None = None) -> np.ndar
     glide = midi + (start - midi) * np.exp(-t / 0.022)    # 음 높이가 0.02초쯤에 걸쳐 목표 음으로 붙는다
     vib = 0.16 * np.sin(2 * np.pi * 6.0 * t) * np.clip((t - 0.16) / 0.12, 0, 1)
     f = hz(glide + vib)
+    phase = 2 * np.pi * np.cumsum(f) / SR
     body = unison_saw(f, n, 5, 0.17)
-    top = square(f * 2, n, 0.5)[:, None] * 0.28           # 칩튠 같은 맑은 윗소리
-    out = lowpass(body + top, 9000)
-    return out * fade_edges(adsr(n, 0.004, 0.06, 0.78, 0.04), 1)[:, None]
+    # FM 층: 흔드는 세기가 음 머리에서 크고 금방 줄어든다
+    index = bite * (1.2 + 3.2 * np.exp(-t / 0.05))
+    fm = np.sin(phase + index * np.sin(2 * phase))
+    # PWM 층: 펄스 폭이 0.2~0.5 사이를 오간다 (톱니파 둘의 차로 만든다)
+    width = 0.35 + 0.15 * np.sin(2 * np.pi * 3.1 * t)
+    frac = (phase / (2 * np.pi)) % 1.0
+    pwm = lowpass(np.where(frac < width, 1.0, -1.0), 11000)
+    mono_layer = (fm * 0.5 * bite + pwm * 0.32)[:, None]
+    raw = body + mono_layer
+    # 필터 훑기: 어두운 소리와 밝은 소리를 포락선으로 섞고, 2.4 kHz 언저리 공명을 음 머리에 얹는다
+    sweep = np.exp(-t / 0.09)[:, None]
+    dark = lowpass(raw, 2600)
+    bright = lowpass(raw, 12000)
+    reso = bandpass(raw, 1900, 3000) * 1.6 * bite
+    out = dark * (1 - 0.75 * sweep) + bright * (0.45 + 0.55 * sweep) * 0.75 + reso * (0.35 + 0.65 * sweep)
+    out = np.tanh(out * (1.0 + 0.9 * bite)) / np.tanh(1.0 + 0.9 * bite)   # 찌그러뜨려 거친 배음을 더한다
+    return out * fade_edges(adsr(n, 0.003, 0.06, 0.8, 0.04), 1)[:, None]
 
 
 def chip(midi: float, length: float, width: float = 0.25) -> np.ndarray:
@@ -517,13 +537,13 @@ BREAK_MELODY = [
     [(0, 4, 78), (4, 4, 76), (8, 8, 73)],
     [(0, 4, 74), (4, 4, 78), (8, 8, 83)],
 ]
-# 응원 박수 리듬 (경기장에서 누구나 치는 "짝 짝 / 짝짝짝 / 짝짝짝 짝 / (쉬고) 짝 짝" 박수). 빌드업 끝 두 마디에만 나온다.
+# 응원 박수 리듬 (경기장에서 누구나 치는 "짝 짝 / 짝짝짝 / 짝짝짝 짝 / (쉬고) 짝  짝" 박수). 빌드업 끝 두 마디에만 나온다.
 # 4/4 두 마디, (16분 위치, 강세). 악보로는
 #   첫 마디:  ♩  ♩>  ♪>♪  ♩>          (4분, 4분, 8분 둘, 4분)
-#   둘째 마디: ♪>♪♪  ♩>  (쉼)  ♪ ♪>   (8분 셋, 4분, 8분 쉼표, 마지막 8분 둘이 "렛츠 고" 자리)
+#   둘째 마디: ♪>♪♪  ♪>  (쉼)  ♪ ♩>   (8분 넷, 셋째 박은 쉬고, 셋째 박 뒤 반 박과 넷째 박이 "렛츠 고" 자리)
 CHEER = [
     [(0, False), (4, True), (8, True), (10, False), (12, True)],
-    [(0, True), (2, False), (4, False), (6, True), (12, False), (14, True)],
+    [(0, True), (2, False), (4, False), (6, True), (10, False), (12, True)],
 ]
 STAB_STEPS = [0, 3, 6, 8, 11, 14]      # 화음을 찍는 16분 위치 (3-3-2 엇박)
 ARP_ORDER = [0, 1, 2, 3, 2, 1, 0, 2]   # 아르페지오가 화음 구성음을 도는 순서
@@ -708,15 +728,19 @@ def render_bgm() -> np.ndarray:
                     lead.add(t0 + 12 * S16 + j * S16 / 2, c, 0.13, -0.5 + j / 7)
                     wet.add(t0 + 12 * S16 + j * S16 / 2, c, 0.05)
         elif sec == "verse":
-            # 절: 칩튠 리드 + 한 옥타브 위 벨을 얇게
+            # 절: 칩튠 리드 + 전자음 리드 + 한 옥타브 위 벨을 얇게
+            vprev = None
             for s, ln, m in VERSE_MELODY[idx]:
                 c = chip(m, ln * S16 * 0.9)
                 lead.add(t0 + s * S16, c, 0.2, -0.1)
                 lead.add(t0 + (s + 3) * S16, c, 0.05, 0.7)
                 wet.add(t0 + s * S16, c, 0.07)
                 bl = bell(m + 12, max(0.3, ln * S16 * 1.4))
-                lead.add(t0 + s * S16, bl, 0.1, 0.2)
-                wet.add(t0 + s * S16, bl, 0.1)
+                lead.add(t0 + s * S16, bl, 0.06, 0.2)
+                wet.add(t0 + s * S16, bl, 0.08)
+                # 같은 가락을 전자음 리드로 얇게 겹친다 (절에서도 신스 느낌이 나도록)
+                add_lead(t0 + s * S16, synth_lead(m, ln * S16 * 0.9, vprev, bite=0.7), 0.12, echo=False)
+                vprev = m
         elif brk:
             # 쉬어 가는 구간: 벨이 긴 음으로 천천히 노래한다
             for s, ln, m in BREAK_MELODY[idx]:
