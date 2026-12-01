@@ -502,6 +502,66 @@ def queue_line(q) -> str:
             f" · 레벨 {q.level} ({'같은 레벨만' if q.gap == 0 else f'±{q.gap}'})")
 
 
+@dataclass(frozen=True)
+class RoomSeat:
+    """커스텀 방 대기실 참가자 한 줄 (S-068). 빈 자리는 name이 ""."""
+
+    name: str
+    owner: bool
+    ready: bool
+    me: bool
+    team: str            # 2대2면 "A팀"/"B팀", 아니면 ""
+
+
+def room_settings_rows(info) -> list[tuple[str, str, str]]:
+    """커스텀 방 설정 줄 (S-068): (항목 key, 제목, 지금 값 글자). info는 protocol.RoomInfo."""
+    from core import match_settings as ms
+    st = info.settings
+    level = ms.resolve_level(st, info.auto_level)
+    rows = []
+    for key, title in ms.TITLES.items():
+        value = getattr(st, key)
+        hint = info.auto_level if key == "level" else level
+        rows.append((key, title, ms.value_text(key, value, hint)))
+    return rows
+
+
+def room_seats(info, me: str) -> list[RoomSeat]:
+    """커스텀 방 참가자 줄. 정원만큼 (모자란 자리는 빈 자리). 팀전은 들어온 순서로 A, B, A, B."""
+    ready = tuple(info.ready) + (False,) * (len(info.members) - len(info.ready))
+    out = []
+    for i in range(info.capacity):
+        team = ("A팀" if i % 2 == 0 else "B팀") if info.mode == "team" else ""
+        if i < len(info.members):
+            name = info.members[i]
+            out.append(RoomSeat(name, name == info.owner, bool(ready[i]), name == me, team))
+        else:
+            out.append(RoomSeat("", False, False, False, team))
+    return out
+
+
+def room_status(info, me: str) -> str:
+    """커스텀 방 안내 한 줄: 몇 명 모였고 몇 명 준비했는지, 무엇을 기다리는지."""
+    n, cap = len(info.members), info.capacity
+    ready = sum(1 for r in info.ready if r)
+    if n < cap:
+        wait = f"{cap - n}명 더 들어오면"
+    elif ready < n:
+        wait = f"{n - ready}명이 더 준비하면"
+    else:
+        wait = "곧"
+    owner = "설정은 방장만 바꿀 수 있습니다." if info.owner != me else "설정을 바꾸면 모두의 준비가 풀립니다."
+    return f"{n}/{cap}명 · 준비 {ready}/{n}명 · {wait} 시작합니다. {owner}"
+
+
+def my_ready(info, me: str) -> bool:
+    """방 안내에서 내 준비 완료 여부."""
+    for name, r in zip(info.members, info.ready):
+        if name == me:
+            return bool(r)
+    return False
+
+
 def room_line(info) -> str:
     """커스텀 방 안내 한 줄. info는 protocol.RoomInfo."""
     ff = "" if info.mode != "team" else (" · 아군 피해 켬" if info.friendly_fire else " · 아군 피해 끔")

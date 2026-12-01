@@ -234,6 +234,29 @@ def test_queue_and_room_lines():
                                                     capacity=2, owner="cat", friendly_fire=True))
 
 
+def test_room_lobby_rows():
+    """커스텀 방 대기실 (S-068): 설정 줄, 참가자 줄(빈 자리, 팀, 준비), 안내 글."""
+    from core.match_settings import MatchSettings
+    from core.protocol import RoomInfo
+    info = RoomInfo(code="AB3K", mode="team", members=("cat", "dog", "fox"), capacity=4, owner="cat",
+                    ready=(True, False, True), settings=MatchSettings(turn_time=30, hp=200), auto_level=2,
+                    max_level=2)
+    rows = mm.room_settings_rows(info)
+    assert [r[0] for r in rows] == ["level", "turn_time", "cost_cap", "fuel", "hp"]
+    assert rows[0][2] == "자동 (Lv 2)" and rows[1][2] == "30초" and rows[2][2] == "레벨 기본 (14)"
+    assert rows[4][2] == "200"
+    seats = mm.room_seats(info, "dog")
+    assert [s.team for s in seats] == ["A팀", "B팀", "A팀", "B팀"]
+    assert seats[0].owner and seats[0].ready and seats[1].me and not seats[1].ready
+    assert seats[3].name == ""
+    assert mm.my_ready(info, "fox") and not mm.my_ready(info, "dog") and not mm.my_ready(info, "nobody")
+    text = mm.room_status(info, "dog")
+    assert "3/4명" in text and "준비 2/3명" in text and "1명 더 들어오면" in text and "방장만" in text
+    full = RoomInfo(code="AB3K", mode="duel", members=("cat", "dog"), capacity=2, owner="cat", ready=(True, False))
+    assert "1명이 더 준비하면" in mm.room_status(full, "cat")
+    assert mm.room_seats(full, "cat")[0].team == ""
+
+
 def test_mmr_text_and_mode_rows():
     assert mm.mmr_text(1500) == "MMR 1500"
     assert mm.mmr_text(1500, 450).endswith("(배치 중)")

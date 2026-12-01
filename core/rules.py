@@ -21,6 +21,7 @@ from functools import lru_cache
 from typing import Literal
 
 from core import armor, curve, formula, items, levels, obstacles, trajectory
+from core.match_settings import DEFAULT as DEFAULT_SETTINGS, MatchSettings
 from core.protocol import (
     Aim,
     Command,
@@ -47,7 +48,7 @@ from core.terrain import Terrain
 from core.armor import ArmorHit
 from core.curve import CurveBonus
 from core.items import ItemDrop, ItemPickup
-from core.types import TankState, Vec3
+from core.types import LevelSpec, TankState, Vec3
 
 # 수치 (05 · 수치, 모두 추측 값이라 C가 조정할 수 있다)
 MAX_HP = 100
@@ -73,6 +74,10 @@ EXPLODING_KINDS = frozenset({"tank", "terrain", "timeout", "broken", "obstacle"}
 
 # 비용 이월 (17 · 2절): 이번 발에서 남긴 비용의 절반을 다음 자기 턴 한도에 더한다
 CARRY_MAX = 10              # 이월 상한. 레벨 한도의 절반을 넘지 않는다 (carry_limit)
+
+# 판 설정 기본값(S-068)은 위 상수와 같아야 공개 매칭 규칙이 그대로다
+assert (DEFAULT_SETTINGS.hp, DEFAULT_SETTINGS.fuel, DEFAULT_SETTINGS.turn_time) == \
+    (MAX_HP, FUEL_PER_TURN, TURN_TIME_LIMIT), "match_settings.DEFAULT와 rules 상수가 어긋남"
 
 Phase = Literal["lobby", "aim", "flying", "over"]
 
@@ -112,6 +117,8 @@ class GameState:
     next_item: int = 0                         # 다음에 떨어질 아이템의 id
     # 아래는 17 공중 장애물과 궤적 보상에서 추가
     carry: tuple[int, ...] = ()                # 탱크별 다음 자기 턴에 더해질 비용 이월 (비어 있으면 모두 0)
+    # 아래는 S-068 커스텀 방 판 설정에서 추가 (공개 매칭은 기본값 = 위 상수들)
+    settings: MatchSettings = DEFAULT_SETTINGS  # 턴 시간, 비용 한도, 연료, 체력
 
     def tank(self, tank_id: int) -> TankState:
         """id로 탱크를 찾는다. 탱크 id는 tanks 안의 위치와 같다."""
@@ -154,12 +161,14 @@ def _layout(state: GameState) -> obstacles.Layout:
     return obstacles.layout(state.seed, state.level_id)
 
 
-def carry_limit(level_id: int) -> int:
-    """레벨의 비용 이월 상한 = min(CARRY_MAX, 레벨 기본 한도의 절반).
+def carry_limit(level_id: int, base_cap: int | None = None) -> int:
+    """레벨의 비용 이월 상한 = min(CARRY_MAX, 기본 한도의 절반).
 
     레벨 1(한도 8)에 +10을 얹으면 한도가 두 배가 넘어 레벨 차이가 무너지므로 절반으로 묶는다.
+    base_cap: 커스텀 방에서 비용 한도를 바꿨으면 그 값 (S-068). None이면 레벨 기본 한도.
     """
-    return min(CARRY_MAX, levels.get_level(level_id).cost_cap // 2)
+    cap = base_cap if base_cap else levels.get_level(level_id).cost_cap
+    return min(CARRY_MAX, cap // 2)
 
 
 def carry_of(state: GameState, tank_id: int) -> int:
@@ -167,9 +176,34 @@ def carry_of(state: GameState, tank_id: int) -> int:
     return state.carry[tank_id] if state.carry else 0
 
 
-def next_carry(level_id: int, cap: int, cost: int) -> int:
+def next_carry(level_id: int, cap: int, cost: int, base_cap: int | None = None) -> int:
     """이번 발의 한도 cap과 비용 cost로 다음 턴 이월량을 구한다: (남은 비용) // 2, carry_limit까지."""
-    return max(0, min(carry_limit(level_id), (cap - cost) // 2))
+    return max(0, min(carry_limit(level_id, base_cap), (cap - cost) // 2))
+
+
+def level_spec(state: GameState) -> LevelSpec:
+    """이 판의 레벨 규칙. 커스텀 방에서 비용 한도를 바꿨으면(S-068) 그 한도로 바꿔 끼운다.
+
+    포신 파손과 비용 이월은 여기에 넣지 않는다 (턴마다 따로 더하고 뺀다).
+    """
+    level = levels.get_level(state.level_id)
+    cap = state.settings.cost_cap
+    return replace(level, cost_cap=cap) if cap and cap != level.cost_cap else level
+
+
+def turn_time(state: GameState) -> float:
+    """이 판의 턴 제한 시간 (초). 공개 매칭은 TURN_TIME_LIMIT."""
+    return float(state.settings.turn_time)
+
+
+def fuel_per_turn(state: GameState) -> float:
+    """이 판의 턴당 이동 연료 (m). 공개 매칭은 FUEL_PER_TURN."""
+    return float(state.settings.fuel)
+
+
+def max_hp(state: GameState) -> int:
+    """이 판의 시작 체력이자 최대 체력. 공개 매칭은 MAX_HP."""
+    return int(state.settings.hp)
 
 
 def _set_carry(state: GameState, tank_id: int, value: int) -> GameState:
@@ -266,13 +300,15 @@ def _spawn_positions(seed: int, count: int, terrain: Terrain,
 
 
 def new_match(seed: int, level_id: int, names: list[str], teams: tuple[int, ...] | list[int] | None = None,
-              friendly_fire: bool = True) -> tuple[GameState, list[Event]]:
+              friendly_fire: bool = True, settings: MatchSettings = DEFAULT_SETTINGS) -> tuple[GameState, list[Event]]:
     """새 판을 만든다. 탱크 시작 위치는 seed로 정하고 지형에 붙인다. phase는 lobby.
 
     탱크 id는 names의 순서(0, 1, ...)다. lobby에서는 아직 Event가 없고,
     모든 플레이어가 ready를 보내면 match_start와 turn이 나온다.
     teams: 탱크별 팀 번호 (0부터 빈틈없이, 팀이 2개 이상). None이나 빈 값이면 개인전.
     friendly_fire: False면 같은 팀에는 피해가 없다 (S-032, 공개 팀전 기본은 True).
+    settings: 커스텀 방의 판 설정 (S-068). 체력과 연료로 탱크를 만들고, 턴 시간과 비용 한도는 판 내내 쓴다.
+        settings.level은 여기서 보지 않는다 (판 레벨은 level_id로 이미 정해서 넘긴다).
     """
     if len(names) < 2:
         raise ValueError("플레이어는 2명 이상이어야 합니다")
@@ -286,7 +322,7 @@ def new_match(seed: int, level_id: int, names: list[str], teams: tuple[int, ...]
         pass  # A의 levels가 아직 stub이면 검사를 건너뛴다
     terrain = _terrain(seed, level_id)
     tanks = tuple(
-        TankState(id=i, name=name, pos=pos, yaw=yaw, hp=MAX_HP, fuel=FUEL_PER_TURN)
+        TankState(id=i, name=name, pos=pos, yaw=yaw, hp=int(settings.hp), fuel=float(settings.fuel))
         for i, (name, (pos, yaw)) in enumerate(zip(names, _spawn_positions(seed, len(names), terrain, team_t)))
     )
     n_teams = (max(team_t) + 1) if team_t else len(tanks)
@@ -297,6 +333,7 @@ def new_match(seed: int, level_id: int, names: list[str], teams: tuple[int, ...]
         repair_kits=(armor.REPAIR_KITS,) * len(tanks),
         boosts=(0,) * len(tanks),
         carry=(0,) * len(tanks),
+        settings=settings,
     )
     return state, []
 
@@ -369,12 +406,18 @@ def _on_ready(state: GameState, pid: int, now: float) -> tuple[GameState, list[E
     state = replace(state, ready=ready)
     if len(ready) < len(state.tanks):
         return state, []
-    state = replace(state, phase="aim", deadline=now + TURN_TIME_LIMIT)
+    state = replace(state, phase="aim", deadline=now + turn_time(state))
     events: list[Event] = [
-        MatchStart(state.seed, state.level_id, state.tanks, state.turn_player, state.teams, state.friendly_fire),
-        Turn(state.turn_player, state.turn_no, TURN_TIME_LIMIT),
+        match_start_event(state),
+        Turn(state.turn_player, state.turn_no, turn_time(state)),
     ]
     return state, events
+
+
+def match_start_event(state: GameState) -> MatchStart:
+    """지금 상태의 match_start. 판 설정(S-068)은 기본값이 아닐 때만 의미가 있지만 늘 같이 보낸다."""
+    return MatchStart(state.seed, state.level_id, state.tanks, state.turn_player, state.teams,
+                      state.friendly_fire, state.settings)
 
 
 def _on_drive(state: GameState, cmd: Drive) -> tuple[GameState, list[Event]]:
@@ -489,7 +532,8 @@ def _on_fire(state: GameState, cmd: Fire, now: float) -> tuple[GameState, list[E
     if rejected:
         return state, rejected
 
-    level = levels.get_level(state.level_id)
+    level = level_spec(state)   # 커스텀 방에서 바꾼 비용 한도 (S-068)
+    base_cap = level.cost_cap
     if "barrel" in state.effects:
         # 포신 파손: 이번 턴 비용 한도가 줄어든다 (14 · 6절). 호스트가 검사하므로 우회할 수 없다
         level = replace(level, cost_cap=armor.damaged_cost_cap(level.cost_cap))
@@ -570,7 +614,7 @@ def _on_fire(state: GameState, cmd: Fire, now: float) -> tuple[GameState, list[E
             extra.append(_module_event(state, hit_id, (armor_hit.module,), "hit"))
 
     # 비용 이월 (17): 이번 한도에서 남긴 비용의 절반을 다음 자기 턴에 더한다
-    state = _set_carry(state, shooter.id, next_carry(state.level_id, level.cost_cap, compiled.cost))
+    state = _set_carry(state, shooter.id, next_carry(state.level_id, level.cost_cap, compiled.cost, base_cap))
     state = replace(
         state,
         tanks=tuple(tanks),
@@ -643,7 +687,7 @@ def _on_repair(state: GameState, cmd: Repair) -> tuple[GameState, list[Event]]:
     state = replace(state, repair_kits=tuple(all_kits), effects=())
     tank = state.tank(pid)
     # 궤도 파손으로 막혀 있던 턴이면 연료를 원래대로 풀어 준 뒤 수리 몫을 뺀다
-    fuel = FUEL_PER_TURN if "tracks" in broken and tank.fuel == 0.0 else tank.fuel
+    fuel = fuel_per_turn(state) if "tracks" in broken and tank.fuel == 0.0 else tank.fuel
     state = _replace_tank(state, replace(tank, fuel=max(0.0, fuel - armor.REPAIR_FUEL)))
     return state, [_module_event(state, pid, tuple(broken), "repair"), _tank_update(state, pid)]
 
@@ -691,9 +735,9 @@ def _pick_items(state: GameState, tank_id: int) -> tuple[GameState, list[Event]]
         tank = state.tank(tank_id)
         extra: list[Event] = []
         if item.kind == "heal":
-            if tank.hp >= MAX_HP:
+            if tank.hp >= max_hp(state):
                 continue
-            state = _replace_tank(state, replace(tank, hp=items.heal(tank.hp, MAX_HP)))
+            state = _replace_tank(state, replace(tank, hp=items.heal(tank.hp, max_hp(state))))
         elif item.kind == "repair":
             if not can_take_repair(state, tank_id):
                 continue
@@ -885,18 +929,18 @@ def _end_turn(state: GameState, now: float) -> tuple[GameState, list[Event]]:
     nxt = _next_player(state)
     # 다음 차례 탱크의 부서진 부위가 이번 턴 효과가 된다 (고칠 때까지 매번, S-044). 궤도 파손이면 연료 0
     effects = armor.sorted_modules(state.modules[nxt]) if state.modules else ()
-    fuel = 0.0 if "tracks" in effects else FUEL_PER_TURN
+    fuel = 0.0 if "tracks" in effects else fuel_per_turn(state)
     state = _replace_tank(state, replace(state.tank(nxt), fuel=fuel))
     state = replace(
         state,
         phase="aim",
         turn_player=nxt,
         turn_no=state.turn_no + 1,
-        deadline=now + TURN_TIME_LIMIT,
+        deadline=now + turn_time(state),
         flight_acks=frozenset(),
         effects=effects,
     )
-    events: list[Event] = [_tank_update(state, nxt), Turn(nxt, state.turn_no, TURN_TIME_LIMIT, effects,
+    events: list[Event] = [_tank_update(state, nxt), Turn(nxt, state.turn_no, turn_time(state), effects,
                                                                           carry_of(state, nxt))]
     # 아이템 드롭 (15): 정해진 턴이 시작될 때 맵에 떨어진다. 공격력 증가 턴이 줄었으면 그것도 알린다
     layout = _layout(state)
