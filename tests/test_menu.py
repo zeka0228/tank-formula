@@ -112,7 +112,7 @@ def test_wrap():
 
 
 def test_gui_menu_flow():
-    """실제 Ursina 창에서 메인 화면 ↔ 로컬 대전 ↔ 온라인 매칭 화면 전환 (tests/gui_menu_flow.py).
+    """실제 Ursina 창에서 메인 화면 ↔ 오프라인 대전 ↔ 온라인 매칭 화면 전환 (tests/gui_menu_flow.py).
 
     Linux는 xvfb-run이 있을 때, 다른 OS는 TANK_GUI_TEST=1일 때만 돈다.
     """
@@ -275,3 +275,26 @@ def test_server_text_hides_address():
     assert mm.server_text(local) == "로컬 서버 (이 PC)"
     old = mm.ClientConfig(host="127.0.0.1", port=7777)      # target 없는 예전 설정 파일
     assert mm.server_text(old) == "로컬 서버 (이 PC)"
+
+
+def test_config_ai_choice_roundtrip_and_clamp(tmp_path):
+    """AI 대전에서 고른 레벨과 난이도를 기억한다 (18). 틀린 값은 기본값으로."""
+    path = tmp_path / "client.json"
+    cfg = mm.ClientConfig(ai_level=3, ai_difficulty="hard")
+    cfg.save(path)
+    back = mm.ClientConfig.load(path)
+    assert (back.ai_level, back.ai_difficulty) == (3, "hard")
+    path.write_text(json.dumps({"ai_level": 9, "ai_difficulty": "impossible"}), encoding="utf-8")
+    back = mm.ClientConfig.load(path)
+    assert (back.ai_level, back.ai_difficulty) == (5, "normal")
+
+
+def test_ai_difficulty_names_match_core():
+    """메뉴의 난이도 목록과 core.ai의 목록이 같다 (메뉴는 core.ai를 import하지 않으므로 따로 확인)."""
+    from core import ai
+    assert mm.AI_DIFFICULTIES == ai.DIFFICULTIES
+    assert mm.AI_DIFFICULTY_NAMES == ai.DIFFICULTY_NAMES
+    for key in mm.AI_DIFFICULTIES:
+        for level in range(1, 6):
+            assert mm.ai_difficulty_text(key, level).startswith(mm.AI_DIFFICULTY_NAMES[key])
+    assert "휘는" not in mm.ai_difficulty_text("hard", 2) and "휘는" in mm.ai_difficulty_text("hard", 4)
