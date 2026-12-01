@@ -80,6 +80,7 @@ SAMPLES = [
     p.Turret(player_id=0, turret=-30.0, elev=12.5),
     p.Repair(player_id=1),
     p.ModuleState(id=1, broken=("tracks", "turret"), changed=("turret",), reason="hit", kits=2),
+    p.Leave(),   # 스스로 나가기 (B-024)
 ]
 
 
