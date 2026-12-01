@@ -734,3 +734,13 @@ def test_missing_chars_only_fills_lost_keystrokes():
     assert input_panel.missing_chars(["t", "*"], []) == ["t", "*"]
     assert input_panel.missing_chars(["2", "2"], ["2"]) == ["2"]
     assert input_panel.missing_chars([], ["x"]) == []
+
+
+def test_delete_forward_removes_char_right_of_cursor():
+    """B-020: Del은 커서 오른쪽 글자를 지우고, 커서 위치는 그대로다."""
+    assert input_panel.delete_forward("sin(t)", 0, 0) == "in(t)"
+    assert input_panel.delete_forward("sin(t)", 3, 0) == "sint)"
+    assert input_panel.delete_forward("sin(t)", 6, 0) == "sin(t)"     # 맨 끝: 그대로
+    assert input_panel.delete_forward("", 0, 0) == ""
+    assert input_panel.delete_forward("ab\ncd", 2, 0) == "abcd"      # 줄 끝: 다음 줄을 끌어올림
+    assert set(input_panel.DELETE_KEYS) == {"delete", "delete hold"}

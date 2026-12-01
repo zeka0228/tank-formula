@@ -870,11 +870,11 @@ def test_history_without_db_is_empty(host_factory):
 
 
 def test_signup_login_and_hello_needs_session(host_factory, sessions, tmp_path):
-    from core.protocol import DevSetXp, Login, ProfileUpdate, Signup
+    from core.protocol import Login, ProfileUpdate, Signup
     from net.client import account_request, fetch_history
     store = _store_with_xp(tmp_path)
     try:
-        h = host_factory(store=store, keep=True, dev_key="열쇠")
+        h = host_factory(store=store, keep=True)
         ask = lambda msg: asyncio.run(account_request("127.0.0.1", h.port, msg))   # noqa: E731
         r = ask(Signup("alpha", "pw1234"))
         assert r.ok and r.action == "signup" and len(r.session) == 32
@@ -898,11 +898,6 @@ def test_signup_login_and_hello_needs_session(host_factory, sessions, tmp_path):
         assert r.ok and r.nickname == "alpha"
         hist = asyncio.run(fetch_history("127.0.0.1", h.port, "alpha"))
         assert (hist.intro, hist.color, hist.has_account) == ("안녕", 2, True)
-        # 개발자 경험치
-        assert ask(DevSetXp("alpha", 400, "틀림")).code == "bad_dev_key"
-        r = ask(DevSetXp("alpha", 400, "열쇠"))
-        assert r.ok and r.xp == 400
-        assert asyncio.run(fetch_history("127.0.0.1", h.port, "alpha")).level == 3
         # 가입하지 않은 닉네임은 예전처럼 손님으로 들어온다
         guest = sessions(h.port, "guest1")
         assert guest.connect()
@@ -911,19 +906,55 @@ def test_signup_login_and_hello_needs_session(host_factory, sessions, tmp_path):
         store.close()
 
 
-def test_account_requests_without_db_or_dev_key(host_factory, tmp_path):
-    from core.protocol import DevSetXp, Signup
+def test_account_requests_without_db(host_factory):
+    from core.protocol import DevSetLevel, Signup
     from net.client import account_request
     h = host_factory()
     r = asyncio.run(account_request("127.0.0.1", h.port, Signup("alpha", "pw1234")))
     assert not r.ok and r.code == "no_db"
-    store = _store_with_xp(tmp_path, alpha=0)
+    r = asyncio.run(account_request("127.0.0.1", h.port, DevSetLevel("alpha", "x", 3)))
+    assert not r.ok and r.code == "no_db"
+
+
+def test_dev_set_level_only_for_dev_role(host_factory, sessions, tmp_path):
+    """개발자 모드 (S-061): DB 역할이 dev인 계정이 자기 세션으로만 레벨을 정한다. 클라이언트 말은 믿지 않는다."""
+    from core.protocol import DevSetLevel, Signup
+    from net.client import account_request, fetch_history
+    store = _store_with_xp(tmp_path)
     try:
-        h2 = host_factory(store=store)
-        r = asyncio.run(account_request("127.0.0.1", h2.port, DevSetXp("alpha", 400, "")))
-        assert not r.ok and r.code == "dev_disabled"
+        h = host_factory(store=store, keep=True)
+        ask = lambda msg: asyncio.run(account_request("127.0.0.1", h.port, msg))   # noqa: E731
+        session = ask(Signup("alpha", "pw1234")).session
+        # 보통 계정은 거절
+        assert ask(DevSetLevel("alpha", session, 3)).code == "not_dev"
+        assert fetch_dev(h.port, "alpha") is False
+        store.set_dev("alpha", True)
+        assert asyncio.run(fetch_history("127.0.0.1", h.port, "alpha")).dev is True
+        # 세션이 틀리면 개발자 계정이어도 거절
+        assert ask(DevSetLevel("alpha", "0" * 32, 3)).code == "bad_session"
+        assert ask(DevSetLevel("alpha", session, 6)).code == "bad_level"
+        assert ask(DevSetLevel("alpha", session, 0)).code == "bad_level"
+        r = ask(DevSetLevel("alpha", session, 4))
+        assert r.ok and r.xp == 750 and r.nickname == "alpha"
+        assert asyncio.run(fetch_history("127.0.0.1", h.port, "alpha")).level == 4
+        r = ask(DevSetLevel("alpha", session, 1))       # 내리기도 된다
+        assert r.ok and r.xp == 0
+        # 매칭이나 판 중에는 못 바꾼다
+        s = sessions(h.port, "alpha", session=session)
+        assert s.connect() and pump([s], lambda: s.my_id is not None)
+        assert ask(DevSetLevel("alpha", session, 5)).code == "in_match"
+        s.close()
+        # 끄면 다시 거절
+        assert pump([], lambda: h.call(lambda: len(h.host.queue)) == 0)
+        store.set_dev("alpha", False)
+        assert ask(DevSetLevel("alpha", session, 5)).code == "not_dev"
     finally:
         store.close()
+
+
+def fetch_dev(port: int, nickname: str) -> bool:
+    from net.client import fetch_history
+    return asyncio.run(fetch_history("127.0.0.1", port, nickname)).dev
 
 
 def test_turret_syncs_to_host_and_other_client(host_factory, sessions):

@@ -8,14 +8,15 @@
 화면 왼쪽 위 "뒤로"나 Esc로 홈에 돌아온다.
 
     홈 ─┬─ 매칭 시작 (온라인)        ─ 대기 → 게임 화면
-        ├─ 로컬 대전                  ─ 레벨 고르기 → 게임 화면
+        ├─ 오프라인 대전              ─ 레벨 고르기 → 게임 화면 (한 PC 둘이 번갈아, 서버 없이)
+        ├─ AI 대전                    ─ 레벨 × 난이도(쉬움, 보통, 어려움) 고르기 → 게임 화면 (18 AI 대전)
         ├─ 프로필                     ─ 전적, 승률, 명중률, 자주 쓴 함수, 해금 → 프로필 편집 / 대전 기록
         ├─ 대전 기록                  ─ 최근 판 (상대, 결과, 경험치, 명중)
         ├─ 함수 도감 · 연습           ─ 슬라이더 연습장 (계수를 끌어 궤적 보기, S-047)
         ├─ 프로필 편집                ─ 닉네임, 한 줄 소개, 프로필 색, 비밀번호 (호스트 DB에 저장)
         ├─ 설정                       ─ 소리, 배경 음악 고르기, 음량, FPS
         ├─ 계정                       ─ 로그인 / 회원가입 (호스트 주소 포함), 로그아웃 (S-030)
-        └─ 개발자 모드 (TANK_DEV=1)   ─ 아무 플레이어의 경험치·레벨 정하기 (호스트 --dev-key 필요)
+        └─ 개발자 모드 (개발자 계정)  ─ 내 레벨을 1~5로 정하기 (DB에 개발자 표시가 켜진 계정만, S-061)
 
 프로필과 대전 기록은 호스트 DB에서 온다. 매칭 대기열에 들어가지 않는 조회 전용 연결
 (history_request)을 별도 스레드에서 보내고, 받은 값은 Shell.history에 둔다.
@@ -86,6 +87,22 @@ def make_button(parent, text: str, x_px: float, y_px: float, w_px: float, h_px: 
     if on_click is not None:
         b.on_click = on_click
     return b
+
+
+def style_toggle(b: Button, on: bool, enabled: bool = True) -> None:
+    """켬/끔 버튼 색 (S-059, QA): 켜면 진한 민트 바탕, 끄면 진한 회색 바탕, 둘 다 흰 글자.
+
+    옅은 보조 버튼 색으로는 켬과 끔이 구분되지 않는다는 의견에 따라 두 상태 모두 진한 색으로 칠한다.
+    쓸 수 없을 때(예: 2대2가 아닐 때 아군 피해)만 옅은 색.
+    """
+    if not enabled:
+        b.color = theme.BUTTON_SOFT
+        if b.text_entity is not None:
+            b.text_color = theme.TEXT_SUB
+        return
+    b.color = theme.TOGGLE_ON if on else theme.TOGGLE_OFF
+    if b.text_entity is not None:
+        b.text_color = theme.TEXT_ON_ACCENT
 
 
 def label(parent, text: str, x_px: float, y_px: float, scale: float = 0.8, col=None, origin=(-0.5, 0),
@@ -209,7 +226,7 @@ def arrow_button(parent, x_px: float, y_px: float, direction: int, on_click: Cal
 class MainMenu(Entity):
     """메인 화면. 화면(page) 하나를 그리고, 홈 ↔ 각 화면을 오간다. 버튼은 shell(Shell)의 메서드를 부른다."""
 
-    TITLES = {"home": "", "match": "매칭 시작", "local": "로컬 대전", "profile": "프로필", "history": "대전 기록",
+    TITLES = {"home": "", "match": "매칭 시작", "local": "오프라인 대전", "ai": "AI 대전", "profile": "프로필", "history": "대전 기록",
               "dex": "함수 도감 · 연습", "lab": "슬라이더 연습장", "edit": "프로필 편집", "settings": "설정",
               "slots": "퀵슬롯 등록",
               "account": "계정", "dev": "개발자 모드"}
@@ -225,6 +242,8 @@ class MainMenu(Entity):
         self.online_started = 0.0
         self.online_room = ""               # 매칭 중인 커스텀 방 ("" 공개, "new" 새 방, 코드)
         self.local_choice = self.cfg.local_level
+        self.ai_choice = self.cfg.ai_level              # AI 대전에서 고른 레벨
+        self.ai_difficulty = self.cfg.ai_difficulty     # AI 대전에서 고른 난이도 ("easy" 등)
         self.fields: list[InputField] = []  # 지금 화면의 입력칸 (Tab으로 돌아가며 옮긴다)
         self.account_mode = "login"         # 계정 화면: "login" 또는 "signup"
         self.busy = False                   # 호스트에 계정 요청을 보내고 답을 기다리는 중
@@ -407,21 +426,35 @@ class MainMenu(Entity):
         label(root, "레벨이 비슷한 상대와 온라인 대전", cx + cw / 2, my + 92, scale=0.7,
               col=theme.TEXT_ON_ACCENT, origin=(0, 0)).z = -0.05
         big.highlight_color = theme.ACCENT_DARK
-        make_button(root, "종료", cx + 70, 900 - 60, 140, 46, on_click=self.shell.quit, primary=False,
-                    text_scale=0.8)
-        make_button(root, "로그아웃" if self.logged_in else "로그인", cx + 230, 900 - 60, 160, 46,
-                    on_click=self.logout if self.logged_in else (lambda: self.open("account")), primary=False,
-                    text_scale=0.8)
         if self.shell.dev:
-            # TANK_DEV=1일 때만 보이는 개발자 모드 입구
-            make_button(root, "개발자 모드", cx + 410, 900 - 60, 180, 46, on_click=lambda: self.open("dev"),
-                        col=theme.PURPLE_TEXT, text_scale=0.8)
+            # 개발자 계정이면 아래 줄에 버튼 4개: 종료, 로그아웃, 개발자 모드, 디버깅 보기 (S-061, S-062).
+            # 카드 폭(cw = 520) 안에 들어가게 버튼 폭을 122로 줄인다
+            bw, gap = 122, 10
+            xs = [cx + bw / 2 + i * (bw + gap) for i in range(4)]
+            make_button(root, "종료", xs[0], 900 - 60, bw, 46, on_click=self.shell.quit, primary=False,
+                        text_scale=0.8)
+            make_button(root, "로그아웃", xs[1], 900 - 60, bw, 46, on_click=self.logout, primary=False,
+                        text_scale=0.8)
+            # 개발자 모드와 디버깅 보기 입구는 호스트가 history에 dev=True를 줄 때만 보인다 (players.role).
+            # 보이는 것은 화면 표시일 뿐이고, 실제 자료는 호스트가 요청마다 DB에서 개발자인지 다시 확인한다
+            make_button(root, "개발자 모드", xs[2], 900 - 60, bw, 46, on_click=lambda: self.open("dev"),
+                        col=theme.PURPLE_TEXT, text_scale=0.75)
+            make_button(root, "디버깅 보기", xs[3], 900 - 60, bw, 46, on_click=self.open_debug,
+                        col=theme.PURPLE_TEXT, text_scale=0.75)
+        else:
+            make_button(root, "종료", cx + 70, 900 - 60, 140, 46, on_click=self.shell.quit, primary=False,
+                        text_scale=0.8)
+            make_button(root, "로그아웃" if self.logged_in else "로그인", cx + 230, 900 - 60, 160, 46,
+                        on_click=self.logout if self.logged_in else (lambda: self.open("account")), primary=False,
+                        text_scale=0.8)
 
-        # 메뉴 칸 8개 (2열 × 4행). 퀵슬롯 등록이 들어오며 3행에서 4행으로 늘고 칸 높이를 104에서 80으로 줄였다 (S-049)
+        # 메뉴 칸 8개 (2열 × 4행). 퀵슬롯 등록이 들어오며 3행에서 4행으로 늘고 칸 높이를 104에서 80으로 줄였다 (S-049).
+        # AI 대전은 오프라인 대전 오른쪽 (S-060)
         gx = 600
         gw = (W - gx - 48 - 20) / 2
         # 칸마다 탱크 색 계열의 파스텔 (띠 색, 바탕 색)
-        items = [("local", "로컬 대전", "한 PC에서 둘이 번갈아 쏘기", theme.MINT, theme.MINT_SOFT),
+        items = [("local", "오프라인 대전", "한 PC에서 둘이 번갈아 쏘기", theme.MINT, theme.MINT_SOFT),
+                 ("ai", "AI 대전", "레벨과 난이도를 골라 AI와 1대1", theme.LAVENDER, theme.LAVENDER_SOFT),
                  ("profile", "프로필", "레벨, 전적, 명중률, 자주 쓴 함수", theme.ACCENT, theme.SKY_SOFT),
                  ("history", "대전 기록", "최근 판과 얻은 경험치", theme.CREAM, theme.CREAM_SOFT),
                  ("dex", "함수 도감 · 연습", "레벨별 함수와 예시 식", theme.LAVENDER, theme.LAVENDER_SOFT),
@@ -497,6 +530,10 @@ class MainMenu(Entity):
         self.cancel_btn = make_button(root, "매칭 취소", x + 170, TOP + 480, 340, 80, on_click=self.cancel_online,
                                       primary=False)
         self.cancel_btn.enabled = False
+        # 레벨 다른 사람과 매칭하지 않기 (S-059): 켜면 같은 레벨하고만, 끄면 기다릴수록 레벨 차를 넓힌다
+        self.level_btn = make_button(root, "", x + 170, TOP + 565, 340, 52, on_click=self._toggle_level,
+                                     text_scale=0.78)
+        self._toggle_level(flip=False)
         # 커스텀 방 (오른쪽)
         cx = x + 420
         label(root, "커스텀 방 (MMR, 경험치 변화 없음)", cx, TOP + 440, scale=0.72, col=theme.TEXT_SUB)
@@ -516,7 +553,7 @@ class MainMenu(Entity):
             self.online_status.color = theme.PINK
             for b in (self.match_btn, self.room_create_btn, self.room_join_btn):
                 b.enabled = False
-            make_button(root, "로그인 / 회원가입", x + 170, TOP + 580, 340, 56, on_click=lambda: self.open("account"),
+            make_button(root, "로그인 / 회원가입", x + 170, TOP + 640, 340, 56, on_click=lambda: self.open("account"),
                         primary=False)
 
     def _pick_mode(self, key: str, sound: bool = True) -> None:
@@ -541,6 +578,19 @@ class MainMenu(Entity):
             self.shell.audio.play("click")
         self.ff_btn.text = "아군 피해 켬" if self.cfg.friendly_fire else "아군 피해 끔"
         self.ff_btn.enabled = self.cfg.match_mode == "team"
+        style_toggle(self.ff_btn, self.cfg.friendly_fire, self.ff_btn.enabled)
+
+    def _toggle_level(self, flip: bool = True) -> None:
+        """공개 매칭의 "레벨 다른 사람과 매칭하지 않기" 켜고 끄기 (S-059). 매칭 중에는 바꾸지 않는다."""
+        if flip:
+            if self.online_session is not None:
+                return
+            self.cfg.same_level = not self.cfg.same_level
+            self.cfg.save()
+            self.shell.audio.play("click")
+        on = self.cfg.same_level
+        self.level_btn.text = "레벨 다른 사람과 매칭 안 함: " + ("켬" if on else "끔")
+        style_toggle(self.level_btn, on, True)
 
     def _join_code(self) -> None:
         """입력한 코드의 커스텀 방에 들어간다."""
@@ -566,7 +616,8 @@ class MainMenu(Entity):
         cfg = self.cfg
         self.online_events = []
         s = RemoteSession(cfg.host, cfg.port, cfg.nickname, version=code_version(), session=cfg.session,
-                          mode=cfg.match_mode, room=room, friendly_fire=cfg.friendly_fire)
+                          mode=cfg.match_mode, room=room, friendly_fire=cfg.friendly_fire,
+                          same_level=cfg.same_level)
         s.on_event(self.online_events.append)
         s.net.start()
         self.online_session = s
@@ -638,7 +689,7 @@ class MainMenu(Entity):
             s._handlers.remove(self.online_events.append)
             self.shell.start_online(s, list(self.online_events))
 
-    # 로컬 대전 -------------------------------------------------------------------
+    # 오프라인 대전 ----------------------------------------------------------------
     def _page_local(self, root) -> None:
         x = 48 + 40
         label(root, "한 PC에서 두 사람이 번갈아 쏩니다. 경험치는 온라인 대전에서만 쌓이고, "
@@ -652,9 +703,11 @@ class MainMenu(Entity):
             lv = entry.level
             open_ = lv in allowed
             text = f"Lv{lv} {entry.name}" if open_ else f"Lv{lv} 잠김"
+            # 잠긴 레벨은 on_click을 아예 달지 않는다. Ursina Button.disabled는 겉모습만 바꾸고
+            # 클릭은 그대로 on_click으로 넘기기 때문 (B-018)
             b = make_button(root, text, x + 95 + i * 210, TOP + 240, 190, 60,
-                            on_click=(lambda v=lv: self._pick_local(v)), primary=lv == self.local_choice,
-                            text_scale=0.85)
+                            on_click=(lambda v=lv: self._pick_local(v)) if open_ else None,
+                            primary=lv == self.local_choice, text_scale=0.85)
             if not open_:
                 b.disabled = True
                 b.color = theme.FIELD_LOCKED
@@ -666,6 +719,8 @@ class MainMenu(Entity):
         make_button(root, "대전 시작", x + 160, TOP + 470, 320, 84, on_click=self._start_local, text_scale=1.3)
 
     def _pick_local(self, level: int, sound: bool = True) -> None:
+        if level not in mm.local_levels(self.cfg.xp, dev=self.shell.dev):
+            return                              # 잠긴 레벨은 고를 수 없다
         self.local_choice = level
         for lv, b in self.level_buttons.items():
             if b.disabled:
@@ -683,6 +738,82 @@ class MainMenu(Entity):
         self.cfg.local_level = self.local_choice
         self.cfg.save()
         self.shell.start_local(self.local_choice)
+
+    # AI 대전 (18) ---------------------------------------------------------------
+    def _page_ai(self, root) -> None:
+        """레벨(연 레벨까지)과 난이도를 골라 AI와 1대1. 서버 없이 이 PC에서만 돈다."""
+        x = 48 + 40
+        label(root, "AI와 1대1로 겨룹니다. AI도 그 레벨에서 열린 함수와 비용 한도만 씁니다. "
+                    "서버 없이 이 PC에서 돌고 경험치는 쌓이지 않습니다.", x, TOP + 100, scale=0.72,
+              col=theme.TEXT_SUB, wordwrap=95)
+        allowed = mm.local_levels(self.cfg.xp, dev=self.shell.dev)
+        if self.ai_choice not in allowed:
+            self.ai_choice = allowed[-1]
+        if self.ai_difficulty not in mm.AI_DIFFICULTIES:
+            self.ai_difficulty = "normal"
+        label(root, "레벨 고르기", x, TOP + 160, scale=0.85)
+        self.ai_level_buttons = {}
+        for i, entry in enumerate(mm.ENCYCLOPEDIA):
+            lv = entry.level
+            open_ = lv in allowed
+            text = f"Lv{lv} {entry.name}" if open_ else f"Lv{lv} 잠김"
+            # 잠긴 레벨은 on_click을 달지 않는다 (B-018과 같은 규칙: Button.disabled는 클릭을 막지 않음)
+            b = make_button(root, text, x + 95 + i * 210, TOP + 215, 190, 60,
+                            on_click=(lambda v=lv: self._pick_ai(v)) if open_ else None,
+                            primary=lv == self.ai_choice, text_scale=0.85)
+            if not open_:
+                b.disabled = True
+                b.color = theme.FIELD_LOCKED
+                b.text_color = theme.TEXT_SUB
+            self.ai_level_buttons[lv] = b
+        label(root, "난이도", x, TOP + 285, scale=0.85)
+        self.ai_diff_buttons = {}
+        for i, key in enumerate(mm.AI_DIFFICULTIES):
+            self.ai_diff_buttons[key] = make_button(
+                root, mm.AI_DIFFICULTY_NAMES[key], x + 95 + i * 210, TOP + 340, 190, 60,
+                on_click=(lambda k=key: self._pick_ai_difficulty(k)), primary=key == self.ai_difficulty,
+                text_scale=0.9)
+        self.ai_desc = label(root, "", x, TOP + 410, scale=0.72, col=theme.TEXT_SUB)
+        self.ai_diff_desc = label(root, "", x, TOP + 450, scale=0.72, col=theme.CANON)
+        self._pick_ai(self.ai_choice, sound=False)
+        make_button(root, "AI와 대전 시작", x + 160, TOP + 545, 320, 84, on_click=self._start_ai, text_scale=1.2)
+
+    def _paint_choice(self, buttons: dict, chosen) -> None:
+        """고른 버튼만 진한 색으로 (잠긴 버튼은 그대로)."""
+        for key, b in buttons.items():
+            if b.disabled:
+                continue
+            b.color = theme.ACCENT if key == chosen else theme.BUTTON_SOFT
+            b.text_color = theme.TEXT_ON_ACCENT if key == chosen else theme.ACCENT_DARK
+
+    def _pick_ai(self, level: int, sound: bool = True) -> None:
+        """AI 대전 레벨 고르기. 잠긴 레벨은 버튼이 눌려도 무시한다 (연 레벨까지만, Q-015와 같은 규칙)."""
+        if level not in mm.local_levels(self.cfg.xp, dev=self.shell.dev):
+            return
+        self.ai_choice = level
+        self._paint_choice(self.ai_level_buttons, level)
+        entry = mm.ENCYCLOPEDIA[level - 1]
+        self.ai_desc.text = mm.wrap(f"{entry.desc}  (비용 한도 {get_level(level).cost_cap})", 90)
+        self._pick_ai_difficulty(self.ai_difficulty, sound=False)
+        if sound:
+            self.shell.audio.play("click")
+
+    def _pick_ai_difficulty(self, key: str, sound: bool = True) -> None:
+        self.ai_difficulty = key
+        self._paint_choice(self.ai_diff_buttons, key)
+        self.ai_diff_desc.text = mm.wrap(mm.ai_difficulty_text(key, self.ai_choice), 90)
+        if sound:
+            self.shell.audio.play("click")
+
+    def _start_ai(self) -> None:
+        # 시작할 때도 한 번 더 확인한다: 잠긴 레벨로는 시작하지 않는다
+        allowed = mm.local_levels(self.cfg.xp, dev=self.shell.dev)
+        if self.ai_choice not in allowed:
+            self.ai_choice = allowed[-1]
+        self.cfg.ai_level = self.ai_choice
+        self.cfg.ai_difficulty = self.ai_difficulty
+        self.cfg.save()
+        self.shell.start_ai(self.ai_choice, self.ai_difficulty)
 
     # 프로필 ---------------------------------------------------------------------
     def _page_profile(self, root) -> None:
@@ -1074,47 +1205,61 @@ class MainMenu(Entity):
         self.cfg.session = ""
         self.cfg.save()
         self.shell.history = None
+        self.shell.dev = False           # 개발자 모드는 로그인한 개발자 계정에만 (S-061)
+        self.shell.stop_debug_window()   # 디버깅 보기 창도 닫는다 (로그아웃한 세션으로 계속 묻지 않게, S-062)
         self.notice_text = notice
         self._refresh_header()
         self.account_mode = "login"
         self.open("account")
 
-    # 개발자 모드 (TANK_DEV=1) -----------------------------------------------------------
+    # 디버깅 보기 (개발자 계정, S-062) --------------------------------------------------
+    def open_debug(self) -> None:
+        """홈 화면의 디버깅 보기 버튼: 브라우저에 디버그 창(네트워크, DB, 로그)을 연다.
+
+        개발자가 아니게 됐으면(로그아웃 등) 아무것도 하지 않는다. 결과 한 줄을 홈 화면 아래에 보여 준다.
+        """
+        if not self.shell.dev:
+            return
+        msg = self.shell.open_debug()
+        self.notice_text = msg
+        self.open("home", sound=False)
+
+    # 개발자 모드 (개발자 계정, S-061) ---------------------------------------------------
     def _page_dev(self, root) -> None:
-        """아무 플레이어의 경험치를 정한다 (S-030). 호스트를 --dev-key로 띄웠을 때만 받아들여진다."""
+        """개발자 계정이 자기 레벨을 1~5로 정한다.
+
+        입구는 호스트가 history에 dev=True를 줄 때만 보이지만, 그것은 화면 표시일 뿐이다.
+        실제로 바꿀지는 호스트가 DB에서 세션과 역할(players.role = 'dev')을 확인해 정한다.
+        """
         x = 48 + 40
         cfg = self.cfg
-        label(root, f"호스트 {cfg.host}:{cfg.port} 의 DB를 바로 바꿉니다. 시연 준비와 테스트용입니다.", x, TOP + 110,
-              scale=0.72, col=theme.TEXT_SUB)
-        label(root, "대상 닉네임", x, TOP + 170, scale=0.72)
-        self.nick_field = self._field(root, x, TOP + 210, mm.NICK_CHARS, cfg.nickname, on_submit=self.dev_apply)
-        label(root, "경험치 (0~99999)", x, TOP + 266, scale=0.72)
-        self.xp_field = self._field(root, x, TOP + 306, "0123456789", str(cfg.xp), w=240, on_submit=self.dev_apply)
+        label(root, f"{cfg.nickname} 계정의 레벨을 바로 정합니다. 시연 준비와 테스트용입니다 "
+                    f"({mm.server_text(cfg, True)} DB에 저장).", x, TOP + 110, scale=0.72, col=theme.TEXT_SUB)
+        self.dev_now = label(root, "", x, TOP + 170, scale=0.9)
+        self._dev_show_level()
+        label(root, "정할 레벨 (그 레벨이 시작되는 경험치로 맞춥니다. 매칭과 로컬 대전, 도감이 이 레벨을 따릅니다)",
+              x, TOP + 230, scale=0.66, col=theme.TEXT_SUB)
         for i, need in enumerate(progression.LEVEL_XP):
-            lv = i + 1
-            make_button(root, f"Lv{lv}", x + 320 + i * 96, TOP + 306, 86, 48,
-                        on_click=(lambda v=need: self._dev_fill(v)), primary=False, text_scale=0.85)
-        label(root, "개발자 열쇠 (호스트 --dev-key, 환경 변수 TANK_DEV_KEY면 자동으로 채움)", x, TOP + 362, scale=0.72)
-        self.key_field = self._field(root, x, TOP + 402, mm.PASSWORD_CHARS, os.environ.get("TANK_DEV_KEY", ""),
-                                     hide=True, on_submit=self.dev_apply)
-        self.edit_status = label(root, "", x, TOP + 462, scale=0.75, col=theme.TEXT_SUB)
-        make_button(root, "적용", x + 110, TOP + 540, 220, 64, on_click=self.dev_apply, text_scale=1.1)
+            lv = progression.MIN_LEVEL + i
+            make_button(root, f"Lv{lv}", x + 60 + i * 140, TOP + 300, 120, 72,
+                        on_click=(lambda v=lv: self.dev_apply(v)), primary=(lv == cfg.level), text_scale=1.1)
+            label(root, f"경험치 {need}", x + 60 + i * 140, TOP + 356, scale=0.58, col=theme.TEXT_SUB,
+                  origin=(0, 0))
+        self.edit_status = label(root, "", x, TOP + 420, scale=0.75, col=theme.TEXT_SUB)
+        label(root, "개발자 표시는 호스트 DB에서만 켜고 끕니다: python -X utf8 -I main.py dev 닉네임 on|off --db <DB 파일>",
+              x, TOP + 480, scale=0.58, col=theme.TEXT_SUB)
 
-    def _dev_fill(self, xp: int) -> None:
-        self.xp_field.text = str(xp)
+    def _dev_show_level(self) -> None:
+        self.dev_now.text = f"지금: {mm.level_title(self.cfg.level)} · 경험치 {self.cfg.xp}"
 
-    def dev_apply(self) -> None:
-        from core.protocol import DevSetXp
+    def dev_apply(self, level: int) -> None:
+        """레벨 버튼: 호스트에 dev_set_level을 보낸다."""
+        from core.protocol import DevSetLevel
         if self.busy:
-            return
-        target = self.nick_field.text.strip()
-        xp = mm.parse_xp(self.xp_field.text)
-        if not target or xp is None:
-            self._say("닉네임과 경험치(0~99999)를 확인해 주세요")
             return
         self._say("호스트에 보내는 중…", wait=True)
         self.busy = True
-        self.shell.account(DevSetXp(target, xp, self.key_field.text), self._dev_done)
+        self.shell.account(DevSetLevel(self.cfg.nickname, self.cfg.session, level), self._dev_done)
 
     def _dev_done(self, res) -> None:
         self.busy = False
@@ -1124,13 +1269,14 @@ class MainMenu(Entity):
         if not res.ok:
             self._say(res.message or res.code)
             return
-        lv = progression.level_for_xp(res.xp)
-        self._say(f"{res.nickname}: 경험치 {res.xp} ({mm.level_title(lv)})", ok=True)
-        if res.nickname == self.cfg.nickname:
-            self.cfg.xp = res.xp
-            self.cfg.save()
-            self._refresh_header()
-            self.shell.refresh_history(force=True)
+        self.cfg.xp = res.xp
+        self.cfg.save()
+        self._say(f"{mm.level_title(self.cfg.level)}로 바꿨습니다 (경험치 {res.xp})", ok=True)
+        if self.page == "dev":
+            self.open("dev", sound=False)      # 버튼 강조를 새 레벨로
+            self._say(f"{mm.level_title(self.cfg.level)}로 바꿨습니다 (경험치 {res.xp})", ok=True)
+        self._refresh_header()
+        self.shell.refresh_history(force=True)
 
     # 퀵슬롯 등록 (S-049) -------------------------------------------------------------
     def _page_slots(self, root) -> None:
@@ -1415,7 +1561,6 @@ class Shell(Entity):
         local_server: 이 프로세스가 띄운 net.endpoint.LocalServer. 창을 닫을 때 멈춘다.
         """
         super().__init__(eternal=True)
-        from client import dev_update
         self.cfg = cfg if cfg is not None else mm.ClientConfig.load()
         self.target = target
         self.local_server = local_server
@@ -1426,8 +1571,10 @@ class Shell(Entity):
             if target.kind == "local":
                 notice = target.reason
                 if local_server is not None and local_server.error:
-                    notice = f"{target.reason}. {local_server.error} (로컬 대전은 할 수 있습니다)"
-        self.dev = dev_update.is_dev_mode()
+                    notice = f"{target.reason}. {local_server.error} (오프라인 대전과 AI 대전은 할 수 있습니다)"
+        # 개발자 모드 (S-061): 로그인한 계정이 호스트 DB에서 개발자 계정일 때만 True. history를 받으면 정해진다
+        self.dev = False
+        self.debug_window = None              # 디버깅 보기 창 (net.debug.DebugWindow, S-062). 처음 누를 때 만든다
         self.audio = audio.AudioPlayer()
         if self.cfg.muted and not self.audio.muted:
             self.audio.toggle_mute()
@@ -1435,7 +1582,7 @@ class Shell(Entity):
         self.audio.set_bgm(self.cfg.bgm_track)
         self.audio.start_bgm()
         self.session = None
-        self.local_seed: int | None = None    # 로컬 대전 지형 시드 고정 (테스트용, None이면 무작위)
+        self.local_seed: int | None = None    # 오프라인·AI 대전 지형 시드 고정 (테스트용, None이면 무작위)
         self.view: Entity | None = None
         self.history = None                   # 마지막으로 받은 protocol.History
         self.history_status = ""              # "불러오는 중…", "11/30 18:05에 받음", 실패 이유
@@ -1519,6 +1666,11 @@ class Shell(Entity):
         self._fetching = False
         if kind == "ok" and value.nickname == self.cfg.nickname:
             self.history = value
+            dev = bool(value.found and value.dev and self.cfg.session)
+            if dev != self.dev:
+                self.dev = dev
+                if isinstance(self.view, MainMenu) and self.view.page == "home":
+                    self.view.open("home", sound=False)   # 개발자 모드 입구를 보이거나 숨긴다
             if value.found and (value.xp, value.color, value.mmr) != (self.cfg.xp, self.cfg.color, self.cfg.mmr):
                 self.cfg.xp = value.xp   # 호스트 DB가 원본
                 self.cfg.color = value.color
@@ -1564,13 +1716,38 @@ class Shell(Entity):
 
     def _run_local(self, level: int) -> None:
         from session import LocalSession
+        # 마지막 관문: 어느 경로로 들어왔든 경험치로 연 레벨까지만 (개발 모드는 전부) (B-018)
+        level = mm.allowed_local_level(level, self.cfg.xp, dev=self.dev)
         from client.app import GameClient
         self._clear()
         seed = self.local_seed if self.local_seed is not None else random.randrange(1_000_000)
         session = LocalSession(seed=seed, level_id=level, names=["1P", "2P"])
         self.session = session
         self.view = GameClient(session, None, show_fps=self.cfg.show_fps, audio_player=self.audio, save_formulas=True,
-                               on_exit=self._game_exit, on_again=lambda: self.start_local(level))
+                               on_exit=self._game_exit, on_again=lambda: self.start_local(level),
+                               dev_tools=self.dev)
+
+    def start_ai(self, level: int, difficulty: str) -> None:
+        self._later(lambda: self._run_ai(level, difficulty))
+
+    def _run_ai(self, level: int, difficulty: str) -> None:
+        """AI 대전 (18): 나는 탱크 0, AI는 탱크 1. 온라인처럼 내 탱크만 조작하고 카메라도 내 탱크를 따라간다."""
+        from session import AiSession
+        from client.app import GameClient
+        # 마지막 관문: 경험치로 연 레벨까지만 (오프라인 대전과 같은 규칙, B-018)
+        level = mm.allowed_local_level(level, self.cfg.xp, dev=self.dev)
+        self._clear()
+        seed = self.local_seed if self.local_seed is not None else random.randrange(1_000_000)
+        session = AiSession(seed=seed, level_id=level, difficulty=difficulty,
+                            player_name=self.cfg.nickname if self.logged_in_any() else "플레이어")
+        self.session = session
+        self.view = GameClient(session, AiSession.HUMAN_ID, show_fps=self.cfg.show_fps, audio_player=self.audio,
+                               save_formulas=True, on_exit=self._game_exit,
+                               on_again=lambda: self.start_ai(level, difficulty), dev_tools=self.dev)
+
+    def logged_in_any(self) -> bool:
+        """로그인해 있으면 True (AI 대전에서 내 탱크 이름을 닉네임으로)."""
+        return bool(self.cfg.nickname and self.cfg.session)
 
     def start_online(self, session, events: list) -> None:
         self._later(lambda: self._run_online(session, events))
@@ -1580,7 +1757,7 @@ class Shell(Entity):
         self._clear()
         self.session = session
         self.view = GameClient(session, session.my_id, show_fps=self.cfg.show_fps, audio_player=self.audio, save_formulas=True,
-                               on_exit=self._game_exit, replay=events, on_reward=self._reward)
+                               on_exit=self._game_exit, replay=events, on_reward=self._reward, dev_tools=self.dev)
 
     def _game_exit(self) -> None:
         """게임 화면에서 나가면 홈으로. 온라인 판이었으면 기록을 새로 받는다."""
@@ -1598,8 +1775,34 @@ class Shell(Entity):
 
     def quit(self) -> None:
         self._clear()
+        self.stop_debug_window()
         self.stop_local_server()
         application.quit()
+
+    # 디버깅 보기 (S-062) ---------------------------------------------------------------
+    def open_debug(self, open_browser: bool = True) -> str:
+        """디버그 창을 브라우저로 연다. 화면에 보여 줄 한 줄을 돌려준다.
+
+        창의 작은 서버는 이 PC(127.0.0.1)에만 열리고, 자료는 게임이 접속한 호스트(EC2 또는 로컬 서버)에
+        debug_request로 받아 온다. 호스트가 요청마다 개발자인지 DB에서 확인한다.
+        """
+        cfg = self.cfg
+        if not (self.dev and cfg.nickname and cfg.session):
+            return "개발자 계정으로 로그인해야 디버깅 보기를 쓸 수 있습니다"
+        from net.debug import DebugWindow
+        if self.debug_window is None:
+            self.debug_window = DebugWindow()
+        try:
+            self.debug_window.open(cfg.host, cfg.port, cfg.nickname, cfg.session, open_browser=open_browser)
+        except Exception as exc:          # 포트를 못 여는 등: 게임은 계속된다
+            return f"디버깅 보기 창을 열지 못했습니다 ({type(exc).__name__})"
+        return "브라우저에 디버깅 보기 창을 열었습니다 (네트워크, DB, 로그)"
+
+    def stop_debug_window(self) -> None:
+        """디버깅 보기 창의 서버를 닫는다."""
+        if self.debug_window is not None:
+            self.debug_window.stop()
+            self.debug_window = None
 
     def stop_local_server(self) -> None:
         """이 프로세스가 띄운 로컬 서버를 멈추고 DB를 닫는다 (S-051)."""

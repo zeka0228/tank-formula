@@ -47,7 +47,6 @@ SERVER_FILE = _server_file()
 LOCAL_DB = ROOT / "data" / "local.db"
 LOCAL_HOST = "127.0.0.1"
 DEFAULT_PORT = 7777
-LOCAL_DEV_KEY = "local"          # 로컬 서버의 개발자 모드 열쇠 (127.0.0.1에만 열리므로 고정값으로 둔다)
 PROBE_TIMEOUT = 1.5              # EC2 응답을 기다리는 시간(초). 넘으면 로컬로 간다
 LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
 
@@ -173,10 +172,9 @@ class LocalServer:
     같은 포트에 이미 우리 호스트가 떠 있으면 (같은 PC에서 켠 다른 게임 창) 새로 띄우지 않고 그것을 쓴다.
     """
 
-    def __init__(self, port: int = DEFAULT_PORT, db_path: Path | str = LOCAL_DB, dev_key: str | None = None):
+    def __init__(self, port: int = DEFAULT_PORT, db_path: Path | str = LOCAL_DB):
         self.port = port
         self.db_path = Path(db_path)
-        self.dev_key = dev_key or os.environ.get("TANK_DEV_KEY") or LOCAL_DEV_KEY
         self.owned = False               # 이 프로세스가 띄웠는지 (False면 다른 창의 서버를 빌려 씀)
         self.error = ""
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -207,7 +205,7 @@ class LocalServer:
 
             async def go() -> None:
                 try:
-                    host = Host(port=self.port, bind=LOCAL_HOST, store=self._store, keep=True, dev_key=self.dev_key)
+                    host = Host(port=self.port, bind=LOCAL_HOST, store=self._store, keep=True)
                     await host.start()
                 except Exception as exc:  # 포트를 다른 프로그램이 쓰는 등
                     self.error = f"로컬 서버를 띄우지 못했습니다: {exc}"

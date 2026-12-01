@@ -291,9 +291,15 @@ class TerrainView(Entity):
 
 
 class AxisArrows(Entity):
-    """수식 좌표축 화살표 (목업 11번): x 포신 방향 빨강, y 위 초록, z 오른쪽 파랑. 포신과 같이 돈다 (S-041)."""
+    """수식 좌표축 화살표 (목업 11번): x 포신 방향 빨강, y 위 초록, z 오른쪽 파랑 (S-041).
 
-    LENGTH = 2.2
+    포신 회전축(barrel_pivot)에 붙여 포신과 같이 돈다. x 화살표는 포신과 완전히 겹치고 포구보다 길게 튀어나온다.
+    탱크 몸 안을 지나가도 보이도록 항상 위에 그린다 (QA Q-017, 예전에는 탱크 왼쪽 3.6 m 옆에 따로 떠 있었다).
+    """
+
+    # 축마다 화살표 길이 (m). x는 포신 끝(trajectory.BARREL_LENGTH 2.4 m)보다 1.4 m 더 튀어나온다
+    LENGTHS = {"x": trajectory.BARREL_LENGTH + 1.4, "y": 3.0, "z": 3.0}
+    THICK = 0.09                      # 화살대 굵기
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -306,17 +312,17 @@ class AxisArrows(Entity):
         for key, label, direction, rot in specs:
             d = UVec3(*direction)
             col = AXIS_COLORS[key]
-            # 화살대: 원점에서 방향으로 늘인 가는 상자
-            shaft = Entity(parent=self, model="cube", color=col, unlit=True,
-                           position=d * self.LENGTH / 2,
-                           scale=UVec3(0.06, 0.06, 0.06) + UVec3(abs(d.x), abs(d.y), abs(d.z)) * (self.LENGTH - 0.06))
-            shaft.always_on_top = False
+            length = self.LENGTHS[key]
+            # 화살대: 원점에서 방향으로 늘인 가는 상자. 포신·몸에 가려지지 않게 항상 위에 그린다
+            Entity(parent=self, model="cube", color=col, unlit=True, always_on_top=True,
+                   position=d * length / 2,
+                   scale=UVec3(self.THICK, self.THICK, self.THICK) + UVec3(abs(d.x), abs(d.y), abs(d.z)) * (length - self.THICK))
             # 화살촉: 원뿔 (기본 원뿔은 +y를 향하므로 rot으로 돌린다)
-            Entity(parent=self, model=Cone(8, radius=0.18, height=0.45), color=col, unlit=True,
-                   position=d * self.LENGTH, rotation=rot)
+            Entity(parent=self, model=Cone(8, radius=0.2, height=0.5), color=col, unlit=True, always_on_top=True,
+                   position=d * length, rotation=rot)
             # 글자를 직접 billboard로 만들면 뒤집혀 보이므로, billboard 뿌리 아래에 글자를 붙인다
             # 지형에 가려 글자 아래쪽이 잘리지 않도록 항상 위에 그린다
-            holder = Entity(parent=self, position=d * (self.LENGTH + 0.6) + UVec3(0, 0.25, 0), billboard=True)
+            holder = Entity(parent=self, position=d * (length + 0.6) + UVec3(0, 0.25, 0), billboard=True)
             Text(label, parent=holder, scale=15, color=col, origin=(0, 0), always_on_top=True)
 
 
@@ -591,18 +597,15 @@ class TankView(Entity):
             self.marker.y = 4.2 + 0.18 * math.sin(self._clock * 3)
 
     def set_aim(self, turret_deg: float, pitch_deg: float) -> None:
-        """포탑 회전각(오른쪽 +)과 포신 앙각(위 +)을 반영한다. 수식 좌표축 화살표도 같이 돌린다 (S-041)."""
+        """포탑 회전각(오른쪽 +)과 포신 앙각(위 +)을 반영한다. 좌표축 화살표는 barrel_pivot에 붙어 있어 저절로 같이 돈다."""
         self.turret.rotation_y = turret_deg
         self.barrel_pivot.rotation_x = -pitch_deg
-        if self.axes is not None:
-            self.axes.rotation = (-pitch_deg, turret_deg, 0)
 
     def show_axes(self, visible: bool) -> None:
         """수식 좌표축 화살표를 켜고 끈다. 차례인 탱크에만 보인다."""
         if visible and self.axes is None:
-            # 탱크 왼쪽 앞에 둔다 (카메라가 뒤 왼쪽 위라 잘 보이는 자리)
-            self.axes = AxisArrows(parent=self, position=(-3.6, 1.0, 0.0),
-                                   rotation=(self.barrel_pivot.rotation_x, self.turret.rotation_y, 0))
+            # 포신 회전축(포탑 회전 중심)에 붙인다: x 화살표가 포신과 겹치고, 포신을 돌리면 같이 돈다 (Q-017)
+            self.axes = AxisArrows(parent=self.barrel_pivot)
         if self.axes is not None:
             self.axes.enabled = visible
 

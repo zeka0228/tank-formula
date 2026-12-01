@@ -2,7 +2,7 @@
 
 로그인 없이 시작 → 계정 화면 → 홈(로그인 안 함) → 매칭 화면(로그인 요청) → 회원가입(확인 불일치 오류,
 그다음 성공: 비밀번호 없이 쓰던 alpha의 기록을 이어받음) → 프로필 → 프로필 편집(소개, 색 저장)
-→ 개발자 모드로 bravo 레벨 2 → 대전 기록, 도감, 설정, 로컬 화면 → 로컬 대전 레벨 2 한 판
+→ 개발자 모드로 bravo 레벨 2 → 대전 기록, 도감, 설정, 오프라인 화면 → 오프라인 대전 레벨 2 한 판
 → 결과 창 → 홈 → 다시 로컬 → Esc 나가기 → 홈 → 2대2 커스텀 방 만들고 나가기 → 매칭 시작 → 온라인 한 판 → 홈에서 새 기록 확인
 → 로그아웃 → 로그인.
 호스트(DB 포함)는 같은 프로세스의 스레드에서 돌고, 상대는 RemoteSession으로 직접 접속한다.
@@ -79,7 +79,8 @@ def main() -> int:
     for other, winner in (("charlie", "alpha"), ("delta", "delta"), ("charlie", None)):
         mid = store.start_match(7, 1, [ids["alpha"], ids[other]], "v")
         store.end_match(mid, ids[winner] if winner else None, "hp", {ids["alpha"]: 0, ids[other]: 0})
-    # bravo는 아래에서 개발자 모드로 레벨 2로 올린다 → 온라인 판은 레벨 2 (t**2 사용 가능)
+    # bravo는 레벨 2로 둔다 → 온라인 판은 레벨 2 (t**2 사용 가능)
+    store.set_xp("bravo", 150)
     store.flush()
     loop = asyncio.new_event_loop()
     holder = {}
@@ -89,7 +90,7 @@ def main() -> int:
         asyncio.set_event_loop(loop)
 
         async def go():
-            h = Host(port=0, bind="127.0.0.1", store=store, keep=True, dev_key="devkey")
+            h = Host(port=0, bind="127.0.0.1", store=store, keep=True, debug_port=None)
             await h.start()
             holder["host"] = h
             ready.set()
@@ -126,6 +127,16 @@ def main() -> int:
             time.sleep(0.01)
         step(3)
 
+    def button_texts() -> set[str]:
+        """지금 열린 메인 화면 페이지의 버튼 글자들 (지운 페이지의 요소는 scene.entities에 남아 있을 수 있어 뺀다)."""
+        from ursina import Button, scene as u_scene
+        out = set()
+        for e in u_scene.entities:
+            if isinstance(e, Button) and getattr(e, "text_entity", None) is not None \
+                    and m.page_root is not None and e.has_ancestor(m.page_root):
+                out.add(e.text_entity.text)
+        return out
+
     def wait_until(cond, limit: float = 10.0) -> None:
         end = time.monotonic() + limit
         while time.monotonic() < end and not cond():
@@ -133,7 +144,6 @@ def main() -> int:
             time.sleep(0.01)
         step(3)
 
-    shell.dev = True           # 개발자 모드 입구를 보이게 (TANK_DEV=1과 같음)
 
     # 1. 로그인 없이 시작: 계정 화면 → 나중에 → 홈 → 매칭 화면은 로그인 요청
     step(10)
@@ -187,27 +197,54 @@ def main() -> int:
     assert shell.history.intro == "formula sniper" and shell.history.color == 2 and cfg.color == 2
     shot("05_profile")
 
-    # 4. 개발자 모드: bravo를 레벨 2로
+    # 4. 개발자 모드 (S-061): 개발자 표시가 꺼진 계정은 입구가 없고, 호스트도 거절한다
+    assert not shell.dev
     m.open("dev")
     step(2)
-    m.nick_field.text = "bravo"
-    m._dev_fill(150)
-    m.key_field.text = "wrong"
-    m.dev_apply()
+    assert m.page == "home", "개발자가 아닌데 개발자 모드가 열렸다"
+    store.set_dev("alpha", True)          # DB에서 켠다 (main.py dev alpha on과 같음)
+    v0 = shell.history_version
+    shell.refresh_history(force=True)
+    wait_until(lambda: shell.dev and not shell._fetching)
+    assert shell.dev, "DB에서 켰는데 개발자 모드 입구가 안 보인다"
+    # 디버깅 보기 (S-062): 개발자일 때만 홈 화면에 버튼이 있고, 누르면 DB 탭이 있는 디버그 창이 열린다
+    m.open("home", sound=False)
+    step(2)
+    assert button_texts() >= {"개발자 모드", "디버깅 보기"}, button_texts()
+    shot("06a_home_dev")
+    url = shell.open_debug(open_browser=False) and shell.debug_window.url
+    assert url and "?key=" in url, url
+    import json as _json
+    import urllib.request as _rq
+    base, key = url.split("?")
+    info = _json.loads(_rq.urlopen(f"{base}api/info?{key}", timeout=5).read())
+    db = _json.loads(_rq.urlopen(f"{base}api/db?{key}", timeout=5).read())
+    assert info["db"] and info["who"] == "alpha" and db["available"], (info, db.get("reason"))
+    m.open("dev")
+    step(2)
+    assert m.page == "dev"
+    m.dev_apply(4)
     wait_until(lambda: not m.busy)
-    assert "열쇠" in m.edit_status.text, m.edit_status.text
-    m.key_field.text = "devkey"
-    m.dev_apply()
-    wait_until(lambda: not m.busy)
-    assert "bravo" in m.edit_status.text and "Lv 2" in m.edit_status.text, m.edit_status.text
+    assert "Lv 4" in m.edit_status.text and cfg.xp == 750, (m.edit_status.text, cfg.xp)
     shot("06_dev")
-    assert store.history("bravo").xp == 150
+    assert store.history("alpha").xp == 750
+    # 되돌린다: 아래 확인은 alpha 레벨 2(200 XP)를 가정한다
+    store.set_xp("alpha", 200)
+    store.set_dev("alpha", False)
+    shell.refresh_history(force=True)
+    wait_until(lambda: not shell.dev and not shell._fetching and cfg.xp == 200)
+    assert not shell.dev and cfg.xp == 200
+    # 개발자 표시를 끄면 디버그 창도 DB를 내주지 않는다 (호스트가 요청마다 확인)
+    db = _json.loads(_rq.urlopen(f"{base}api/db?{key}", timeout=5).read())
+    assert db["available"] is False and db["code"] == "not_dev", db
+    m.open("home", sound=False)
+    step(2)
+    assert "디버깅 보기" not in button_texts() and "개발자 모드" not in button_texts(), button_texts()
 
     m.back()
     step(3)
     assert m.page == "home"
     shot("07_home")
-    shell.dev = False          # 개발자 모드는 로컬 레벨도 모두 열므로 아래 잠김 확인 전에 끈다
     for page in ("history", "dex", "settings", "local"):
         m.open(page)
         step(3)
@@ -274,16 +311,26 @@ def main() -> int:
     m.input("escape")
     step(2)
 
-    # 3. 로컬 대전 (레벨 2) 한 판
+    # 3. 오프라인 대전 (레벨 2) 한 판
     m.open("local")
     step(2)
     assert sorted(m.level_buttons) == [1, 2, 3, 4, 5]
     assert m.level_buttons[3].disabled and not m.level_buttons[2].disabled
+    # B-018: 잠긴 버튼을 눌러도 고른 레벨이 바뀌지 않아야 한다.
+    # Ursina mouse.py는 disabled를 보지 않고 on_click을 부르므로, 마우스가 하는 그대로 흉내 낸다
     m._pick_local(2)
+    for lv in (3, 4, 5):
+        b = m.level_buttons[lv]
+        if b.on_click:
+            b.on_click()
+        assert m.local_choice == 2, (lv, m.local_choice)
+    m._pick_local(5)                                # 코드로 직접 불러도 막힌다
+    assert m.local_choice == 2
     m._start_local()
     step(3)
     client = shell.view
     assert isinstance(client, GameClient), type(client)
+    assert shell.session.state.level_id == 2, shell.session.state.level_id
     session = shell.session
     client.input("space")
     step(5)
@@ -296,6 +343,20 @@ def main() -> int:
     step(3)
     assert not client.panel.list_open()
     assert client.panel.texts()["y"] == "15*t - 5*t**2", client.panel.texts()
+    # B-020: Del은 커서 오른쪽 글자를 지운다. 실제 키처럼 Ursina 입력 전달(app.input)로 보낸다
+    yf = client.panel.fields["y"]
+    client.panel.focus("y")
+    yf.text_field.cursor.x, yf.text_field.cursor.y = 0, 0
+    app.input("delete")
+    step(1)
+    assert yf.text == "5*t - 5*t**2", yf.text
+    assert int(yf.text_field.cursor.x) == 0
+    app.input("backspace")                         # 맨 앞 Backspace는 아무것도 안 함 (기존 동작)
+    yf.text_field.cursor.x = len(yf.text)
+    app.input("delete")                            # 맨 끝 Del도 아무것도 안 함
+    step(1)
+    assert yf.text == "5*t - 5*t**2", yf.text
+    client.panel.blur()
     end = time.monotonic() + TIME_LIMIT
     while session.state.phase != "over" and time.monotonic() < end:
         st = session.state

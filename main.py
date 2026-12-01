@@ -2,7 +2,8 @@
 
     python main.py                               # 메인 화면 (EC2가 꺼져 있으면 이 PC 안의 로컬 서버로)
     python main.py menu --offline                # EC2를 찾지 않고 바로 로컬 서버로
-    python main.py local                         # 같은 PC 2인 핫시트
+    python main.py local                         # 오프라인 대전 (같은 PC 2인 핫시트)
+    python main.py ai --level 3 --difficulty hard  # AI 대전 (서버 없이, 개발·확인용. 메뉴는 잠긴 레벨을 막는다)
     python main.py host --port 7777 --db data/tank.db
     python main.py join <ip> --port 7777 --name A
     python main.py ping <ip> --port 7777            # 왕복 지연 측정
@@ -38,9 +39,15 @@ def build_parser() -> argparse.ArgumentParser:
     menu.add_argument("--offline", action="store_true", default=None,
                       help="EC2를 찾지 않고 바로 로컬 서버로 실행")
 
-    local = sub.add_parser("local", help="같은 PC에서 2인 대전")
+    local = sub.add_parser("local", help="오프라인 대전: 같은 PC에서 2인 대전")
     local.add_argument("--seed", type=int, default=None, help="지형 시드 (없으면 무작위)")
     local.add_argument("--level", type=int, default=1, help="레벨 번호 (1~5)")
+
+    ai = sub.add_parser("ai", help="AI 대전: 서버 없이 AI와 1대1 (18 AI 대전)")
+    ai.add_argument("--seed", type=int, default=None, help="지형 시드 (없으면 무작위)")
+    ai.add_argument("--level", type=int, default=1, help="레벨 번호 (1~5)")
+    ai.add_argument("--difficulty", default="normal", choices=["easy", "normal", "hard"],
+                    help="AI 난이도: easy(쉬움), normal(보통), hard(어려움)")
 
     host = sub.add_parser("host", help="화면 없는 호스트 서버")
     host.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -53,13 +60,13 @@ def build_parser() -> argparse.ArgumentParser:
     host.add_argument("--bind", default="0.0.0.0", help="받을 주소 (기본 모든 주소)")
     host.add_argument("--keep", action="store_true",
                       help="판이 끝나도 끄지 않고 계속 매칭한다 (방 여러 개 동시 진행)")
-    host.add_argument("--dev-key", default=None,
-                      help="개발자 모드 열쇠. 주면 메인 화면 개발자 페이지에서 경험치를 바꿀 수 있다 "
-                           "(없으면 환경 변수 TANK_DEV_KEY, 그것도 없으면 끔)")
+    host.add_argument("--debug-key", default=None,
+                      help="디버그 창 열쇠. --debug-bind가 루프백 밖일 때만 필요 (없으면 환경 변수 TANK_DEBUG_KEY). "
+                           "개발자 모드와는 상관없다: 개발자 모드는 DB의 개발자 계정으로만 연다 (S-061)")
     host.add_argument("--debug-port", type=int, default=None,
                       help="디버그 창(로그, DB, 네트워크 현황)을 이 포트에 연다. 예: 7780 (없으면 열지 않음)")
     host.add_argument("--debug-bind", default="127.0.0.1",
-                      help="디버그 창 주소 (기본 127.0.0.1, 같은 PC만). 다른 주소면 --dev-key가 필요")
+                      help="디버그 창 주소 (기본 127.0.0.1, 같은 PC만). 다른 주소면 --debug-key가 필요")
 
     host.add_argument("--tls-cert", default=None,
                       help="TLS 인증서 파일. --tls-key와 함께 주면 게임 포트를 암호화한다 (EC2, S-056)")
@@ -75,13 +82,14 @@ def build_parser() -> argparse.ArgumentParser:
     join.add_argument("--room", default="",
                       help="커스텀 방: new면 새 방을 만들고 코드를 받는다, 코드를 적으면 그 방에 들어간다")
     join.add_argument("--no-friendly-fire", action="store_true", help="새 커스텀 방에서 아군 피해를 끈다")
+    join.add_argument("--same-level", action="store_true", help="공개 매칭에서 레벨이 같은 사람하고만 묶는다")
 
     ping = sub.add_parser("ping", help="호스트까지 왕복 지연 측정 (자리를 차지하지 않음)")
     ping.add_argument("ip", help="호스트 주소")
     ping.add_argument("--port", type=int, default=DEFAULT_PORT)
     ping.add_argument("--count", type=int, default=20, help="측정 횟수")
 
-    debug = sub.add_parser("debug", help="디버그 창 열기 (로그, DB 현황, 네트워크 현황)")
+    debug = sub.add_parser("debug", help="디버그 창 열기 (로그, 네트워크 현황. DB 현황은 게임의 디버깅 보기에서만, S-062)")
     debug.add_argument("--url", default=None,
                        help="호스트 디버그 주소 (예: http://127.0.0.1:7780). 없으면 이 PC의 7780")
     debug.add_argument("--db", default=None, help="호스트 없이 DB 파일만 본다 (예: data/tank.db)")
@@ -92,11 +100,17 @@ def build_parser() -> argparse.ArgumentParser:
     xp.add_argument("nickname", help="닉네임")
     xp.add_argument("amount", type=int, help="더할 경험치 (음수면 뺌)")
     xp.add_argument("--db", default="data/tank.db", help="SQLite 파일 경로")
+
+    # 개발자 계정 켜고 끄기 (S-061). 개발자 모드에 들어가는 길은 DB의 이 표시(players.role) 하나뿐이다
+    dev = sub.add_parser("dev", help="관리용: 계정의 개발자 표시를 켜거나 끈다 (호스트를 끈 상태에서)")
+    dev.add_argument("nickname", help="닉네임")
+    dev.add_argument("switch", nargs="?", choices=("on", "off"), default=None, help="on 또는 off (없으면 지금 값만 출력)")
+    dev.add_argument("--db", default="data/tank.db", help="SQLite 파일 경로 (로컬 서버는 data/local.db)")
     return parser
 
 
 def make_local_session(seed: int | None, level_id: int, names: list[str] | None = None):
-    """로컬 핫시트용 LocalSession을 만든다. seed가 없으면 무작위로 정해 화면에 알려 준다.
+    """오프라인 대전(핫시트)용 LocalSession을 만든다. seed가 없으면 무작위로 정해 화면에 알려 준다.
 
     ursina 없이도 부를 수 있게 분리했다 (테스트에서 사용).
     """
@@ -118,10 +132,31 @@ def run_local(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f"시작할 수 없습니다: {exc}")
         return 2
-    print(f"로컬 대전 시작: seed {session.seed}, 레벨 {session.level_id}")
+    print(f"오프라인 대전 시작: seed {session.seed}, 레벨 {session.level_id}")
     from client.app import run_app   # ursina는 여기서만 불러온다 (host 모드는 ursina 없이 동작)
 
     run_app(session)
+    return 0
+
+
+def run_ai(args: argparse.Namespace) -> int:
+    """AI 대전을 메뉴 없이 바로 연다 (개발·확인용). 나는 탱크 0, AI는 탱크 1."""
+    import random
+
+    from core import levels
+    from session import AiSession
+
+    try:
+        levels.get_level(args.level)
+    except ValueError as exc:
+        print(f"시작할 수 없습니다: {exc}")
+        return 2
+    seed = args.seed if args.seed is not None else random.randrange(1_000_000)
+    session = AiSession(seed=seed, level_id=args.level, difficulty=args.difficulty)
+    print(f"AI 대전 시작: seed {seed}, 레벨 {args.level}, 난이도 {session.skill.name}")
+    from client.app import run_app
+
+    run_app(session, my_id=AiSession.HUMAN_ID)
     return 0
 
 
@@ -129,7 +164,7 @@ def run_host_mode(args: argparse.Namespace) -> int:
     """host: 화면 없는 호스트 서버를 띄운다. ursina 없이 돈다 (EC2용). 담당: 에이전트 E."""
     from net.host import run_host
     run_host(args.port, args.db, level_id=args.level, seed=args.seed, players=args.players,
-             bind=args.bind, keep=args.keep, dev_key=args.dev_key or os.environ.get("TANK_DEV_KEY") or None,
+             bind=args.bind, keep=args.keep, debug_key=args.debug_key or os.environ.get("TANK_DEBUG_KEY") or None,
              debug_port=args.debug_port, debug_bind=args.debug_bind,
              tls_cert=args.tls_cert, tls_key=args.tls_key)
     return 0
@@ -158,7 +193,8 @@ def run_join_mode(args: argparse.Namespace) -> int:
     from session import RemoteSession
 
     session = RemoteSession(args.ip, args.port, args.name, token=args.token, version=code_version(),
-                            mode=args.match_mode, room=args.room, friendly_fire=not args.no_friendly_fire)
+                            mode=args.match_mode, room=args.room, friendly_fire=not args.no_friendly_fire,
+                            same_level=args.same_level)
     print(f"{args.ip}:{args.port}에 접속하는 중…")
     if not session.connect():
         print(f"접속 실패: {session.last_error or '응답이 없습니다'}")
@@ -211,6 +247,28 @@ def run_xp_mode(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_dev_mode(args: argparse.Namespace) -> int:
+    """dev: 계정의 개발자 표시를 보거나 켜고 끈다 (S-061)."""
+    from net.db import ROLE_DEV, Store
+
+    if not Path(args.db).exists():
+        print(f"DB 파일이 없습니다: {args.db}")
+        return 1
+    with Store(args.db) as store:
+        if args.switch is not None:
+            try:
+                store.set_dev(args.nickname, args.switch == "on")
+            except ValueError as exc:
+                print(f"바꿀 수 없습니다: {exc}")
+                return 1
+        role = store.role(args.nickname)
+    if not role:
+        print(f"없는 닉네임입니다: {args.nickname}")
+        return 1
+    print(f"{args.nickname}: 개발자 {'켜짐' if role == ROLE_DEV else '꺼짐'}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """인자를 읽어 모드별로 실행한다. 종료 코드를 돌려준다."""
     args = build_parser().parse_args(argv)
@@ -220,6 +278,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.mode == "local":
         return run_local(args)
+    if args.mode == "ai":
+        return run_ai(args)
     if args.mode == "host":
         return run_host_mode(args)
     if args.mode == "join":
@@ -228,6 +288,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_ping_mode(args)
     if args.mode == "xp":
         return run_xp_mode(args)
+    if args.mode == "dev":
+        return run_dev_mode(args)
     if args.mode == "debug":
         return run_debug_mode(args)
     print(f"'{args.mode}' 모드는 아직 구현 안 됨")
@@ -235,7 +297,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 # 모드별 로그 파일 이름 (applog.py, logs/<이름>.txt). ping, xp 같은 짧은 관리 명령은 화면 출력만
-LOG_PROCESS = {None: "client", "menu": "client", "local": "client", "join": "client",
+LOG_PROCESS = {None: "client", "menu": "client", "local": "client", "ai": "client", "join": "client",
                "host": "host", "debug": "debug"}
 
 

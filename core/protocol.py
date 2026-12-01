@@ -137,6 +137,7 @@ class Hello:
     mode: str = ""               # 'duel', 'ffa', 'team' (S-034). 빈 값이면 호스트 기본 모드
     room: str = ""               # 커스텀 방: ""이면 공개 매칭, "new"면 새 방 만들기, 그 밖에는 방 코드로 들어가기
     friendly_fire: bool = True   # 새 커스텀 방의 아군 피해 (팀전에서만 의미 있음)
+    same_level: bool = False     # 공개 매칭에서 레벨이 같은 사람하고만 묶기 (S-059). 끄면 예전처럼 레벨 차를 넓혀 간다
 
 
 @dataclass(frozen=True)
@@ -268,13 +269,34 @@ class ProfileUpdate:
 
 
 @dataclass(frozen=True)
-class DevSetXp:
-    """개발자 모드: 아무 플레이어의 경험치를 정한다 (S-030). 호스트를 --dev-key로 띄웠을 때만 받는다."""
+class DevSetLevel:
+    """개발자 모드: 로그인한 개발자 계정이 자기 레벨을 1~5로 정한다 (S-061). hello 없이 보낸다.
 
-    type: ClassVar[str] = "dev_set_xp"
-    target: str
-    xp: int
-    dev_key: str
+    호스트는 클라이언트를 믿지 않고 DB에서 session이 맞는지, 그 계정의 역할(players.role)이 'dev'인지 확인한다.
+    성공하면 account {ok, xp}: xp는 그 레벨이 시작되는 누적 경험치.
+    (예전의 열쇠 방식 dev_set_xp는 S-061에서 없앴다.)
+    """
+
+    type: ClassVar[str] = "dev_set_level"
+    nickname: str
+    session: str
+    level: int
+
+
+@dataclass(frozen=True)
+class DebugRequest:
+    """디버깅 보기 (S-062): 개발자 계정이 디버그 창 자료 하나를 달라고 한다. hello 없이 보낸다.
+
+    what은 "net"(네트워크 현황), "db"(DB 현황), "events"(이벤트 로그) 중 하나.
+    query는 events의 거르기 조건 (디버그 창 주소의 쿼리 문자열 그대로, 예: "kind=fire&limit=200").
+    호스트는 DevSetLevel과 같이 DB에서 session과 역할(players.role = 'dev')을 확인한 뒤에만 답한다.
+    """
+
+    type: ClassVar[str] = "debug_request"
+    nickname: str
+    session: str
+    what: str
+    query: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -456,14 +478,15 @@ class History:
     has_account: bool = False    # 비밀번호가 있는 계정인지 (S-030)
     mmr: int = 1500              # MMR (TrueSkill mu, S-034)
     mmr_sigma: int = 500         # 불확실도. 300보다 크면 배치 중
+    dev: bool = False            # 개발자 계정인지 (S-061, players.role = 'dev'). 클라이언트는 개발자 모드 입구 표시에만 쓴다
 
 
 @dataclass(frozen=True)
 class Account:
-    """signup, login, profile_update, dev_set_xp의 응답 (S-030).
+    """signup, login, profile_update, dev_set_level의 응답 (S-030, S-061).
 
     action은 요청 type. ok가 False면 code와 message에 이유. session은 signup, login에서만 (그 밖에는 "").
-    nickname은 바뀐 뒤의 닉네임, xp는 dev_set_xp에서 정한 값 (그 밖에는 -1).
+    nickname은 바뀐 뒤의 닉네임, xp는 dev_set_level에서 정한 경험치 (그 밖에는 -1).
     """
 
     type: ClassVar[str] = "account"
@@ -474,6 +497,24 @@ class Account:
     code: str = ""
     message: str = ""
     xp: int = -1
+
+
+@dataclass(frozen=True)
+class DebugData:
+    """debug_request의 응답 (S-062). 한 줄 16 KB 한도를 넘지 않게 여러 조각으로 나눠 보낸다.
+
+    자료(JSON)를 zlib으로 줄인 뒤 base64로 바꿔 chunk에 나눠 담는다 (net.debug.pack_debug).
+    part는 0부터, parts는 전체 조각 수. ok가 False면 조각 없이 code와 message에 이유 (parts = 0).
+    """
+
+    type: ClassVar[str] = "debug_data"
+    what: str
+    ok: bool
+    part: int = 0
+    parts: int = 0
+    chunk: str = ""
+    code: str = ""
+    message: str = ""
 
 
 @dataclass(frozen=True)
@@ -558,12 +599,13 @@ Event = Union[MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired, MatchO
               ModuleState, ItemsUpdate]
 
 ClientMessage = Union[Hello, Ready, Drive, Aim, Turret, Repair, Fire, FlightDone, Ping, StatsRequest, HistoryRequest,
-                      Signup, Login, ProfileUpdate, DevSetXp]
+                      Signup, Login, ProfileUpdate, DevSetLevel, DebugRequest]
 HostMessage = Union[
     Welcome, MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired,
     MatchOver, Pong, ErrorMsg, Profile, Stats, QueueStatus, Reward, History, Account, RoomInfo, PlayerLeft,
     ModuleState,
     ItemsUpdate,
+    DebugData,
 ]
 Message = Union[ClientMessage, HostMessage]
 
