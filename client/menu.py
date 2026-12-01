@@ -8,7 +8,8 @@
 화면 왼쪽 위 "뒤로"나 Esc로 홈에 돌아온다.
 
     홈 ─┬─ 매칭 시작 (온라인)        ─ 대기 → 게임 화면
-        ├─ 로컬 대전                  ─ 레벨 고르기 → 게임 화면
+        ├─ 오프라인 대전              ─ 레벨 고르기 → 게임 화면 (한 PC 둘이 번갈아, 서버 없이)
+        ├─ AI 대전                    ─ 레벨 × 난이도(쉬움, 보통, 어려움) 고르기 → 게임 화면 (18 AI 대전)
         ├─ 프로필                     ─ 전적, 승률, 명중률, 자주 쓴 함수, 해금 → 프로필 편집 / 대전 기록
         ├─ 대전 기록                  ─ 최근 판 (상대, 결과, 경험치, 명중)
         ├─ 함수 도감 · 연습           ─ 슬라이더 연습장 (계수를 끌어 궤적 보기, S-047)
@@ -225,7 +226,7 @@ def arrow_button(parent, x_px: float, y_px: float, direction: int, on_click: Cal
 class MainMenu(Entity):
     """메인 화면. 화면(page) 하나를 그리고, 홈 ↔ 각 화면을 오간다. 버튼은 shell(Shell)의 메서드를 부른다."""
 
-    TITLES = {"home": "", "match": "매칭 시작", "local": "로컬 대전", "profile": "프로필", "history": "대전 기록",
+    TITLES = {"home": "", "match": "매칭 시작", "local": "오프라인 대전", "ai": "AI 대전", "profile": "프로필", "history": "대전 기록",
               "dex": "함수 도감 · 연습", "lab": "슬라이더 연습장", "edit": "프로필 편집", "settings": "설정",
               "slots": "퀵슬롯 등록",
               "account": "계정", "dev": "개발자 모드"}
@@ -241,6 +242,8 @@ class MainMenu(Entity):
         self.online_started = 0.0
         self.online_room = ""               # 매칭 중인 커스텀 방 ("" 공개, "new" 새 방, 코드)
         self.local_choice = self.cfg.local_level
+        self.ai_choice = self.cfg.ai_level              # AI 대전에서 고른 레벨
+        self.ai_difficulty = self.cfg.ai_difficulty     # AI 대전에서 고른 난이도 ("easy" 등)
         self.fields: list[InputField] = []  # 지금 화면의 입력칸 (Tab으로 돌아가며 옮긴다)
         self.account_mode = "login"         # 계정 화면: "login" 또는 "signup"
         self.busy = False                   # 호스트에 계정 요청을 보내고 답을 기다리는 중
@@ -433,11 +436,13 @@ class MainMenu(Entity):
             make_button(root, "개발자 모드", cx + 410, 900 - 60, 180, 46, on_click=lambda: self.open("dev"),
                         col=theme.PURPLE_TEXT, text_scale=0.8)
 
-        # 메뉴 칸 8개 (2열 × 4행). 퀵슬롯 등록이 들어오며 3행에서 4행으로 늘고 칸 높이를 104에서 80으로 줄였다 (S-049)
+        # 메뉴 칸 8개 (2열 × 4행). 퀵슬롯 등록이 들어오며 3행에서 4행으로 늘고 칸 높이를 104에서 80으로 줄였다 (S-049).
+        # AI 대전은 오프라인 대전 오른쪽 (S-060)
         gx = 600
         gw = (W - gx - 48 - 20) / 2
         # 칸마다 탱크 색 계열의 파스텔 (띠 색, 바탕 색)
-        items = [("local", "로컬 대전", "한 PC에서 둘이 번갈아 쏘기", theme.MINT, theme.MINT_SOFT),
+        items = [("local", "오프라인 대전", "한 PC에서 둘이 번갈아 쏘기", theme.MINT, theme.MINT_SOFT),
+                 ("ai", "AI 대전", "레벨과 난이도를 골라 AI와 1대1", theme.LAVENDER, theme.LAVENDER_SOFT),
                  ("profile", "프로필", "레벨, 전적, 명중률, 자주 쓴 함수", theme.ACCENT, theme.SKY_SOFT),
                  ("history", "대전 기록", "최근 판과 얻은 경험치", theme.CREAM, theme.CREAM_SOFT),
                  ("dex", "함수 도감 · 연습", "레벨별 함수와 예시 식", theme.LAVENDER, theme.LAVENDER_SOFT),
@@ -672,7 +677,7 @@ class MainMenu(Entity):
             s._handlers.remove(self.online_events.append)
             self.shell.start_online(s, list(self.online_events))
 
-    # 로컬 대전 -------------------------------------------------------------------
+    # 오프라인 대전 ----------------------------------------------------------------
     def _page_local(self, root) -> None:
         x = 48 + 40
         label(root, "한 PC에서 두 사람이 번갈아 쏩니다. 경험치는 온라인 대전에서만 쌓이고, "
@@ -721,6 +726,82 @@ class MainMenu(Entity):
         self.cfg.local_level = self.local_choice
         self.cfg.save()
         self.shell.start_local(self.local_choice)
+
+    # AI 대전 (18) ---------------------------------------------------------------
+    def _page_ai(self, root) -> None:
+        """레벨(연 레벨까지)과 난이도를 골라 AI와 1대1. 서버 없이 이 PC에서만 돈다."""
+        x = 48 + 40
+        label(root, "AI와 1대1로 겨룹니다. AI도 그 레벨에서 열린 함수와 비용 한도만 씁니다. "
+                    "서버 없이 이 PC에서 돌고 경험치는 쌓이지 않습니다.", x, TOP + 100, scale=0.72,
+              col=theme.TEXT_SUB, wordwrap=95)
+        allowed = mm.local_levels(self.cfg.xp, dev=self.shell.dev)
+        if self.ai_choice not in allowed:
+            self.ai_choice = allowed[-1]
+        if self.ai_difficulty not in mm.AI_DIFFICULTIES:
+            self.ai_difficulty = "normal"
+        label(root, "레벨 고르기", x, TOP + 160, scale=0.85)
+        self.ai_level_buttons = {}
+        for i, entry in enumerate(mm.ENCYCLOPEDIA):
+            lv = entry.level
+            open_ = lv in allowed
+            text = f"Lv{lv} {entry.name}" if open_ else f"Lv{lv} 잠김"
+            # 잠긴 레벨은 on_click을 달지 않는다 (B-018과 같은 규칙: Button.disabled는 클릭을 막지 않음)
+            b = make_button(root, text, x + 95 + i * 210, TOP + 215, 190, 60,
+                            on_click=(lambda v=lv: self._pick_ai(v)) if open_ else None,
+                            primary=lv == self.ai_choice, text_scale=0.85)
+            if not open_:
+                b.disabled = True
+                b.color = theme.FIELD_LOCKED
+                b.text_color = theme.TEXT_SUB
+            self.ai_level_buttons[lv] = b
+        label(root, "난이도", x, TOP + 285, scale=0.85)
+        self.ai_diff_buttons = {}
+        for i, key in enumerate(mm.AI_DIFFICULTIES):
+            self.ai_diff_buttons[key] = make_button(
+                root, mm.AI_DIFFICULTY_NAMES[key], x + 95 + i * 210, TOP + 340, 190, 60,
+                on_click=(lambda k=key: self._pick_ai_difficulty(k)), primary=key == self.ai_difficulty,
+                text_scale=0.9)
+        self.ai_desc = label(root, "", x, TOP + 410, scale=0.72, col=theme.TEXT_SUB)
+        self.ai_diff_desc = label(root, "", x, TOP + 450, scale=0.72, col=theme.CANON)
+        self._pick_ai(self.ai_choice, sound=False)
+        make_button(root, "AI와 대전 시작", x + 160, TOP + 545, 320, 84, on_click=self._start_ai, text_scale=1.2)
+
+    def _paint_choice(self, buttons: dict, chosen) -> None:
+        """고른 버튼만 진한 색으로 (잠긴 버튼은 그대로)."""
+        for key, b in buttons.items():
+            if b.disabled:
+                continue
+            b.color = theme.ACCENT if key == chosen else theme.BUTTON_SOFT
+            b.text_color = theme.TEXT_ON_ACCENT if key == chosen else theme.ACCENT_DARK
+
+    def _pick_ai(self, level: int, sound: bool = True) -> None:
+        """AI 대전 레벨 고르기. 잠긴 레벨은 버튼이 눌려도 무시한다 (연 레벨까지만, Q-015와 같은 규칙)."""
+        if level not in mm.local_levels(self.cfg.xp, dev=self.shell.dev):
+            return
+        self.ai_choice = level
+        self._paint_choice(self.ai_level_buttons, level)
+        entry = mm.ENCYCLOPEDIA[level - 1]
+        self.ai_desc.text = mm.wrap(f"{entry.desc}  (비용 한도 {get_level(level).cost_cap})", 90)
+        self._pick_ai_difficulty(self.ai_difficulty, sound=False)
+        if sound:
+            self.shell.audio.play("click")
+
+    def _pick_ai_difficulty(self, key: str, sound: bool = True) -> None:
+        self.ai_difficulty = key
+        self._paint_choice(self.ai_diff_buttons, key)
+        self.ai_diff_desc.text = mm.wrap(mm.ai_difficulty_text(key, self.ai_choice), 90)
+        if sound:
+            self.shell.audio.play("click")
+
+    def _start_ai(self) -> None:
+        # 시작할 때도 한 번 더 확인한다: 잠긴 레벨로는 시작하지 않는다
+        allowed = mm.local_levels(self.cfg.xp, dev=self.shell.dev)
+        if self.ai_choice not in allowed:
+            self.ai_choice = allowed[-1]
+        self.cfg.ai_level = self.ai_choice
+        self.cfg.ai_difficulty = self.ai_difficulty
+        self.cfg.save()
+        self.shell.start_ai(self.ai_choice, self.ai_difficulty)
 
     # 프로필 ---------------------------------------------------------------------
     def _page_profile(self, root) -> None:
@@ -1465,7 +1546,7 @@ class Shell(Entity):
             if target.kind == "local":
                 notice = target.reason
                 if local_server is not None and local_server.error:
-                    notice = f"{target.reason}. {local_server.error} (로컬 대전은 할 수 있습니다)"
+                    notice = f"{target.reason}. {local_server.error} (오프라인 대전과 AI 대전은 할 수 있습니다)"
         # 개발자 모드 (S-061): 로그인한 계정이 호스트 DB에서 개발자 계정일 때만 True. history를 받으면 정해진다
         self.dev = False
         self.audio = audio.AudioPlayer()
@@ -1475,7 +1556,7 @@ class Shell(Entity):
         self.audio.set_bgm(self.cfg.bgm_track)
         self.audio.start_bgm()
         self.session = None
-        self.local_seed: int | None = None    # 로컬 대전 지형 시드 고정 (테스트용, None이면 무작위)
+        self.local_seed: int | None = None    # 오프라인·AI 대전 지형 시드 고정 (테스트용, None이면 무작위)
         self.view: Entity | None = None
         self.history = None                   # 마지막으로 받은 protocol.History
         self.history_status = ""              # "불러오는 중…", "11/30 18:05에 받음", 실패 이유
@@ -1619,6 +1700,28 @@ class Shell(Entity):
         self.view = GameClient(session, None, show_fps=self.cfg.show_fps, audio_player=self.audio, save_formulas=True,
                                on_exit=self._game_exit, on_again=lambda: self.start_local(level),
                                dev_tools=self.dev)
+
+    def start_ai(self, level: int, difficulty: str) -> None:
+        self._later(lambda: self._run_ai(level, difficulty))
+
+    def _run_ai(self, level: int, difficulty: str) -> None:
+        """AI 대전 (18): 나는 탱크 0, AI는 탱크 1. 온라인처럼 내 탱크만 조작하고 카메라도 내 탱크를 따라간다."""
+        from session import AiSession
+        from client.app import GameClient
+        # 마지막 관문: 경험치로 연 레벨까지만 (오프라인 대전과 같은 규칙, B-018)
+        level = mm.allowed_local_level(level, self.cfg.xp, dev=self.dev)
+        self._clear()
+        seed = self.local_seed if self.local_seed is not None else random.randrange(1_000_000)
+        session = AiSession(seed=seed, level_id=level, difficulty=difficulty,
+                            player_name=self.cfg.nickname if self.logged_in_any() else "플레이어")
+        self.session = session
+        self.view = GameClient(session, AiSession.HUMAN_ID, show_fps=self.cfg.show_fps, audio_player=self.audio,
+                               save_formulas=True, on_exit=self._game_exit,
+                               on_again=lambda: self.start_ai(level, difficulty), dev_tools=self.dev)
+
+    def logged_in_any(self) -> bool:
+        """로그인해 있으면 True (AI 대전에서 내 탱크 이름을 닉네임으로)."""
+        return bool(self.cfg.nickname and self.cfg.session)
 
     def start_online(self, session, events: list) -> None:
         self._later(lambda: self._run_online(session, events))
