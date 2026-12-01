@@ -217,3 +217,26 @@ def test_set_bgm_before_start_and_while_muted():
     assert not any(s.playing for s in loaded2.values())
     muted.toggle_mute()
     assert loaded2[second].playing and not loaded2.get(audio.BGM, FakeSound(None)).playing
+
+
+def test_mute_in_background_off_keeps_sound():
+    """설정 "백그라운드에서 소리 끄기"를 끄면 창이 뒤로 가도 소리가 그대로 난다 (B-022)."""
+    player, loaded = make_player()
+    player.set_mute_in_background(False)
+    player.start_bgm()
+    player.set_background(True)
+    assert player.background is False
+    assert loaded[audio.BGM].volume == audio.BGM_VOLUME
+    sfx = next(iter(audio.SFX_VOLUME))
+    player.play(sfx)
+    assert sfx in loaded                         # 효과음도 낸다
+
+
+def test_turning_setting_off_in_background_restores_sound():
+    """이미 백그라운드라 줄여 둔 상태에서 설정을 끄면 바로 원래 음량으로 돌아온다 (B-022)."""
+    player, loaded = make_player()
+    player.start_bgm()
+    player.set_background(True)
+    assert loaded[audio.BGM].volume == 0.0
+    player.set_mute_in_background(False)
+    assert player.background is False and loaded[audio.BGM].volume == audio.BGM_VOLUME
