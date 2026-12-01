@@ -55,7 +55,9 @@ def test_single_wide_sweep_is_capped():
     circle = path(lambda t: (8 * math.sin(5 * t), 0, 8 * (1 - math.cos(5 * t))))
     b = curve.evaluate(circle, True)
     assert b.curve == pytest.approx(curve.BEND_MAX)
-    assert b.total == pytest.approx(curve.TOTAL_MAX)
+    # 곡선 + 엄폐만으로는 0.3까지. 합계 상한(TOTAL_MAX)은 17에서 장애물 보상까지 묶으려고 0.4로 올렸다
+    assert b.total == pytest.approx(curve.BEND_MAX + curve.HIDDEN_BONUS)
+    assert b.total <= curve.TOTAL_MAX
 
 
 def test_slanted_straight_line_is_not_a_curve():
@@ -132,7 +134,8 @@ class Wall(Flat):
 
 
 @pytest.fixture
-def flat(monkeypatch):
+def flat(monkeypatch, no_obstacles):
+    """평지 판. 장갑/곡선만 보려고 공중 장애물(17)도 끈다 (conftest.no_obstacles)."""
     monkeypatch.setattr(rules, "_terrain", lambda seed, level_id: Flat())
 
 
@@ -221,7 +224,7 @@ def test_level_2_has_no_bonus(flat):
 def test_crit_curve_boost_never_one_shots(flat, monkeypatch):
     """치명타 75 × 곡선 최대 1.3 × 공격력 아이템 1.3 = 127이어도 한 발 피해는 99에서 멈춘다."""
     full = curve.CurveBonus(180.0, 10.0, True, curve.BEND_MAX, curve.HIDDEN_BONUS, curve.TOTAL_MAX)
-    monkeypatch.setattr(curve, "evaluate", lambda pts, hidden: full)
+    monkeypatch.setattr(curve, "evaluate", lambda pts, hidden, *args, **kwargs: full)
     s = duel(3)
     s = replace(s, boosts=(3, 0))
     s, shot = fire(s, "9*t", "10*t-5*t**2")

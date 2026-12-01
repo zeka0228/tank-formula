@@ -19,7 +19,7 @@ import math
 import time as _time
 from typing import Sequence
 
-from core import armor, curve, formula, items, levels, trajectory
+from core import armor, curve, formula, items, levels, obstacles, trajectory
 from core.protocol import (
     Drive, ErrorMsg, Fire, FlightDone, ItemsUpdate, MatchOver, MatchStart, ModuleState, PlayerLeft, QueueStatus,
     Ready, Repair, Reward, ShotFired, ShotRejected, TankStateUpdate, Turn, Turret,
@@ -31,13 +31,14 @@ from dataclasses import replace
 from core.types import LevelSpec, ShotSpec, TankState, Vec3
 from session import Session
 
-from client import audio, effects, formula_book, items_view, scene, theme, winime
+from client import audio, effects, formula_book, items_view, obstacles_view, scene, theme, winime
 
 DRIVE_HZ = 20.0            # drive 전송 주기 (06 · 입력 규칙)
 PREVIEW_INTERVAL = 0.1     # 탱크가 움직일 때 미리보기를 다시 계산하는 최소 간격 (초)
 TURRET_SPEED = 60.0        # 방향키 좌우: 포탑 회전 속도 (도/초, S-041)
 ELEV_SPEED = 25.0          # 방향키 위아래: 포신 높낮이 속도 (도/초)
 CURVE_COLOR = (0.66, 0.52, 1.0)    # 곡선 보너스 글자: 연보라 (도탄 하늘색, 치명타 분홍, 파손 주황과 구별, 16)
+CARRY_COLOR = (0.47, 0.84, 0.70)   # 비용 이월 안내 글자: 민트 (17)
 
 
 # ---------------------------------------------------------------------------
@@ -74,20 +75,25 @@ class FlightPlayback:
 
 
 def playback_samples(ev: ShotFired, level: LevelSpec | None, terrain: Terrain,
-                     tanks: Sequence[TankState]) -> list[tuple[float, Vec3]]:
+                     tanks: Sequence[TankState],
+                     layout: obstacles.Layout = obstacles.EMPTY) -> list[tuple[float, Vec3]]:
     """shot_fired와 같은 ShotSpec으로 로컬에서 simulate_shot을 돌려 재생 샘플을 만든다.
 
     수식 모듈이 아직 없거나 로컬 계산이 실패하면 출발점에서 착탄점까지 직선으로 대신한다.
     피해와 착탄 위치는 항상 Event(호스트) 값을 쓰므로 재생 모양만 달라진다.
+    layout은 공중 장애물(17)이다. 호스트와 같은 장애물로 계산해야 재생이 장애물 앞에서 멈춘다.
     """
     try:
         if level is None:
             raise NotImplementedError
+        # 재생은 호스트가 이미 승인한 식이라 한도 검사가 필요 없다. 포신 파손, 이월로 늘거나 준 한도에
+        # 걸려 재생만 직선이 되지 않게 넉넉히 연다
+        level = replace(level, cost_cap=level.cost_cap + 1000)
         compiled = formula.compile_shot(ev.shot, level)
         if isinstance(compiled, list):
             raise ValueError("수식 오류")
         result = trajectory.simulate_shot(compiled, ev.muzzle, ev.yaw, terrain, list(tanks), ev.shooter,
-                                          elev_deg=ev.elev)
+                                          elev_deg=ev.elev, obstacles=layout.obstacles)
         return list(result.samples)
     except Exception:
         return scene.straight_samples(ev.muzzle, ev.impact.pos, ev.impact.t)
@@ -134,17 +140,29 @@ def impact_message(kind: str, hit_name: str | None) -> str:
         "timeout": "10초 동안 아무것도 맞히지 못했습니다",
         "broken": "궤적이 끊겼습니다 (값이 너무 급하게 변함)",
         "fizzle": "수식 값이 계산되지 않아 불발입니다",
+        "obstacle": "공중 장애물에 막혔습니다",
     }.get(kind, kind)
 
 
-def turn_level(level: LevelSpec | None, effects: Sequence[str]) -> LevelSpec | None:
+def turn_level(level: LevelSpec | None, effects: Sequence[str], carry: int = 0) -> LevelSpec | None:
     """이번 턴에 쓸 레벨. 포신 파손이면 비용 한도가 줄어든다 (14 도탄과 부위 파손 · 6절).
+    비용 이월(17)이 있으면 줄어든 뒤에 더한다.
 
     호스트도 같은 계산으로 fire를 검사하므로 화면의 비용 막대와 실제 거부가 어긋나지 않는다.
     """
-    if level is None or "barrel" not in effects:
+    if level is None:
         return level
-    return replace(level, cost_cap=armor.damaged_cost_cap(level.cost_cap))
+    cap = armor.damaged_cost_cap(level.cost_cap) if "barrel" in effects else level.cost_cap
+    cap += max(0, carry)
+    return level if cap == level.cost_cap else replace(level, cost_cap=cap)
+
+
+def mine_hit(ev: ShotFired, layout: obstacles.Layout) -> obstacles.Obstacle | None:
+    """착탄이 공중 기뢰면 그 기뢰 (큰 폭발 연출용). 아니면 None. 호스트와 같은 obstacle_at으로 찾는다."""
+    if ev.impact.kind != "obstacle":
+        return None
+    ob = obstacles.obstacle_at(layout, ev.impact.pos, ev.impact.t)
+    return ob if ob is not None and ob.kind == "mine" else None
 
 
 def broken_part(hit: armor.ArmorHit, tank: TankState) -> str:
@@ -426,6 +444,9 @@ class GameClient(Entity):
         self._drive_seq = 0
         self._turn_end: float | None = None         # 이번 턴이 끝나는 시각 (time.monotonic 기준)
         self.turn_effects: tuple[str, ...] = ()      # 이번 턴 차례인 탱크의 부위 파손 효과 (14)
+        self.turn_carry = 0                          # 이번 턴 차례인 탱크의 비용 이월 (17)
+        self.layout = obstacles.EMPTY                # 이 판의 공중 장애물과 링 (17)
+        self._shell_prev: Vec3 | None = None         # 링 통과 번쩍임용 직전 포탄 위치
         self.broken: dict[int, set[str]] = {}       # 탱크별 부서진 모습으로 그린 부위 (고칠 때까지 유지, S-044)
         self.modules: dict[int, tuple[str, ...]] = {}  # 탱크별 부서진 부위 (호스트 ModuleState 그대로)
         self.kits: dict[int, int] = {}              # 탱크별 남은 수리 키트
@@ -457,6 +478,8 @@ class GameClient(Entity):
                                 origin=(-0.5, 0.5), scale=0.75, color=theme.DANGER)
         # 맵 위 아이템 (15 아이템 드롭). 호스트가 보낸 items 메시지에 맞춘다
         self.items_layer = items_view.ItemsLayer()
+        # 공중 장애물과 링 (17). seed와 레벨로 호스트와 똑같이 만든다
+        self.obstacles_layer = obstacles_view.ObstaclesLayer()
         # 소리: BGM은 창이 뜨면 바로 깔고, 효과음은 Event와 조작에 맞춰 낸다
         self.audio = audio_player if audio_player is not None else audio.AudioPlayer()
         self.audio.start_bgm()
@@ -525,6 +548,8 @@ class GameClient(Entity):
         }
         self.shown_hp = {t.id: t.hp for t in state.tanks}
         self.items_layer.clear()
+        self.layout = obstacles.layout(state.seed, state.level_id)
+        self.obstacles_layer.build(self.layout)
         self.items_layer.sync(getattr(state, "items", ()))
         self.panel.set_level(self.level, state.level_id)
         self._preview_dirty = True
@@ -606,10 +631,15 @@ class GameClient(Entity):
         self.audio.play("click")
 
     def _on_turn_effects(self, ev: Turn) -> None:
-        """부위 파손 (14): 이번 턴 효과를 패널과 안내에 반영한다. 부서진 모습은 고칠 때까지 그대로 둔다."""
+        """부위 파손 (14): 이번 턴 효과를 패널과 안내에 반영한다. 부서진 모습은 고칠 때까지 그대로 둔다.
+        비용 이월 (17)도 여기서 한도에 더한다."""
+        self.turn_carry = getattr(ev, "carry", 0)
         self._set_turn_effects(tuple(ev.effects))
         state = self._state()
-        if ev.effects and state is not None and self.control_id(state) == ev.player:
+        mine = state is not None and self.control_id(state) == ev.player
+        if self.turn_carry > 0 and mine and not ev.effects:
+            self.panel.flash(f"비용 이월 +{self.turn_carry}: 이번 한 발은 한도가 늘었습니다")
+        if ev.effects and mine:
             self.panel.flash(armor.effects_message(ev.effects, self.level.cost_cap if self.level else None,
                                                    self.kits.get(ev.player, armor.REPAIR_KITS)))
             self.audio.play("error")
@@ -617,7 +647,7 @@ class GameClient(Entity):
     def _set_turn_effects(self, effects: tuple[str, ...]) -> None:
         """이번 턴 효과를 바꾼다. 포신 파손이면 비용 한도를 줄여 패널에 보여 준다 (아니면 원래 한도로)."""
         self.turn_effects = effects
-        self.panel.set_level(turn_level(self.level, self.turn_effects), self.level_id)
+        self.panel.set_level(turn_level(self.level, self.turn_effects, self.turn_carry), self.level_id)
         self._preview_dirty = True
 
     def _on_module_state(self, ev: ModuleState) -> None:
@@ -688,7 +718,8 @@ class GameClient(Entity):
     def _start_flight(self, ev: ShotFired, state: GameState | None) -> None:
         """포탄 재생을 시작한다. 피해는 착탄 순간까지 화면에 반영하지 않는다."""
         tanks = state.tanks if state is not None else ()
-        samples = playback_samples(ev, self.level, self.terrain, tanks)
+        samples = playback_samples(ev, self.level, self.terrain, tanks, self.layout)
+        self._shell_prev = ev.muzzle
         self.flight = FlightPlayback(samples, ev.impact.t, ev.impact.pos)
         self.flight_event = ev
         if self.shell is not None:
@@ -711,7 +742,8 @@ class GameClient(Entity):
         """착탄: 폭발, HP 반영, 유령 궤적 저장, flight_done 전송."""
         ev = self.flight_event
         assert ev is not None and self.flight is not None
-        exploding = ev.impact.kind in ("tank", "terrain", "timeout", "broken")
+        exploding = ev.impact.kind in ("tank", "terrain", "timeout", "broken", "obstacle")
+        mine = mine_hit(ev, self.layout)
         ricochet = ev.armor is not None and ev.armor.ricochet
         self.audio.set_loop("shell_fly", False)
         self.audio.play_impact("fizzle" if ricochet else ev.impact.kind)
@@ -721,9 +753,12 @@ class GameClient(Entity):
             v = tuple(s[-1][1][c] - s[-2][1][c] for c in range(3)) if len(s) > 1 else (0.0, -1.0, 0.0)
             effects.ricochet(ev.armor.point, armor.ricochet_direction(v, ev.armor.normal))
         elif exploding:
-            big = ev.impact.kind == "tank"
-            effects.Explosion(ev.impact.pos, big=big)
+            big = ev.impact.kind == "tank" or mine is not None
+            # 기뢰는 기뢰 중심에서 크게 터진다 (17). 호스트도 기뢰 중심으로 범위 피해를 계산한다
+            effects.Explosion(mine.center if mine is not None else ev.impact.pos, big=big)
             self.cam.shake(0.9 if big else 0.55, 0.5)
+            if mine is not None:
+                effects.TextPopup(mine.center, "기뢰 폭발!", (1.0, 0.45, 0.5), size=34, height=1.6)
         else:
             effects.fizzle_puff(ev.impact.pos)
         state = self._state()
@@ -745,7 +780,13 @@ class GameClient(Entity):
             if pop:
                 effects.TextPopup(ev.impact.pos, pop, CURVE_COLOR, size=30, height=2.2, life=2.0)
         else:
-            self.panel.flash(impact_message(ev.impact.kind, hit_name))
+            # 레벨 1~2 직격도 장애물 보상(아슬아슬, 링, 17)이 붙을 수 있다
+            text = impact_message(ev.impact.kind, hit_name)
+            pop = curve.popup_text(ev.curve)
+            self.panel.flash(f"{text} · {pop}" if pop else text)
+            if pop:
+                effects.TextPopup(ev.impact.pos, pop, CURVE_COLOR, size=30, height=2.2, life=2.0)
+        self._shell_prev = None
         self.cam.hold(ev.impact.pos)
         if self.shell is not None:
             self.shell.remove()
@@ -944,8 +985,9 @@ class GameClient(Entity):
             return
         texts = self.panel.texts()
         try:
+            # 비용 이월(17)로 늘어난 한도까지는 미리보기를 그린다 (포신 파손은 예전처럼 미리보기에선 무시)
             compiled = formula.compile_shot(ShotSpec(texts["x"] or "0", texts["y"] or "0", texts["z"] or "0"),
-                                            self.level)
+                                            turn_level(self.level, (), self.turn_carry))
         except NotImplementedError:
             return
         if isinstance(compiled, list):
@@ -954,7 +996,8 @@ class GameClient(Entity):
         if not self.preview_on or preview_mode(self.level_id)[0] == "none" or self.preview_blocked():
             return
         result = trajectory.simulate_shot(compiled, trajectory.muzzle_position(tank), trajectory.aim_yaw(tank),
-                                          self.terrain, list(state.tanks), tank.id, elev_deg=tank.elev)
+                                          self.terrain, list(state.tanks), tank.id, elev_deg=tank.elev,
+                                          obstacles=self.layout.obstacles)
         self.preview_points = scene.make_points(result.samples)
 
     def _draw_preview(self, tank: TankState) -> None:
@@ -1033,8 +1076,13 @@ class GameClient(Entity):
         self._aim_barrels(state, me)
 
         # 비행 재생
+        self.obstacles_layer.tick(time.dt, self.flight.t if self.flight is not None else None)
         if self.flight is not None:
             pos = self.flight.step(time.dt)
+            # 링을 지나가는 순간 번쩍인다 (17). 보너스 판정은 호스트가 하고 여기선 연출만
+            if self._shell_prev is not None and self.obstacles_layer.shell_moved(self._shell_prev, pos):
+                self.audio.play("click")
+            self._shell_prev = pos
             if self.shell is not None:
                 ground = self.terrain.height(pos[0], pos[2]) if self.terrain is not None else None
                 self.shell.move_to(pos, ground)
@@ -1074,7 +1122,8 @@ class GameClient(Entity):
         self.hud.set_values([(t.id, hud_names[t.id], self.shown_hp.get(t.id, t.hp)) for t in state.tanks], MAX_HP,
                             center_line(state.phase, state.turn_no, turn_name, winner_name), remaining,
                             level_line(state.level_id, self.level.name if self.level else None,
-                                       cap.cost_cap if (cap := turn_level(self.level, self.turn_effects)) else None),
+                                       cap.cost_cap if (cap := turn_level(self.level, self.turn_effects,
+                                                                          self.turn_carry)) else None),
                             self.my_id, state.teams,
                             state.turn_player if state.phase in ("aim", "flying") else None)
         self.fuel.set_values(me.fuel, FUEL_PER_TURN, me.pos, me.yaw, me.turret, me.elev)
@@ -1086,7 +1135,8 @@ class GameClient(Entity):
                                 if t.hp > 0 or self.shown_hp.get(t.id, 0) > 0])
         self.minimap.set_view(me.pos, self.cam.view_yaw_world)
         self.minimap.set_items([(iid, items_view.item_rgb(kind), x, z)
-                                for iid, kind, x, z in items_view.map_dots(getattr(state, "items", ()))])
+                                for iid, kind, x, z in items_view.map_dots(getattr(state, "items", ()))]
+                               + obstacles_view.map_dots(self.layout))
         # 거리 안내는 가장 가까운 적 (팀전에서 아군은 빼고)
         others = [t for t in state.tanks if t.id != me.id and t.hp > 0
                   and not (state.teams and state.team_of(t.id) == state.team_of(me.id))]

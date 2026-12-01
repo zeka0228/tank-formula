@@ -51,6 +51,9 @@ from net.framing import read_message, write_message
 from net.host import Host
 from session import RemoteSession, _lerp_angle, _sample
 
+# 정해진 식으로 판을 끝까지 치는 테스트라 공중 장애물(17)을 끈다 (conftest.no_obstacles, S-050)
+pytestmark = pytest.mark.usefixtures("no_obstacles")
+
 LEVEL = 3       # 레벨 3: 포물선 직격 식이 비용 한도 안에 들어간다 (레벨 2는 cost_over)
 SEED = 7
 

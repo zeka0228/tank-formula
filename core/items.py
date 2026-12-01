@@ -134,11 +134,12 @@ def _fairness(x: float, z: float, tanks: Sequence[TankState], teams: Sequence[in
 
 
 def choose_spot(rng: random.Random, terrain, tanks: Sequence[TankState],
-                taken: Iterable[Vec3], teams: Sequence[int] = ()) -> Vec3 | None:
+                taken: Iterable[Vec3], teams: Sequence[int] = (), avoid=None) -> Vec3 | None:
     """아이템 하나를 놓을 자리. 조건에 맞는 후보 중 가장 공평한 곳, 없으면 None.
 
     조건: 지도 안, 중심에서 DROP_RADIUS_MAX 안, 비탈이 완만, 모든 탱크(격파 포함, 잔해도 장애물)에서
     MIN_TANK_GAP 이상, 이미 있는 아이템에서 MIN_ITEM_GAP 이상.
+    avoid(x, z, 지면 높이)가 True인 자리도 뺀다 (17: 기둥 같은 땅에 닿은 장애물 속은 주울 수 없다).
     """
     taken = list(taken)
     best: tuple[float, Vec3] | None = None
@@ -153,6 +154,8 @@ def choose_spot(rng: random.Random, terrain, tanks: Sequence[TankState],
             continue
         if any(math.hypot(p[0] - x, p[2] - z) < MIN_ITEM_GAP for p in taken):
             continue
+        if avoid is not None and avoid(x, z, terrain.height(x, z)):
+            continue
         score = _fairness(x, z, tanks, teams)
         if best is None or score < best[0]:
             best = (score, (x, terrain.height(x, z), z))
@@ -160,7 +163,7 @@ def choose_spot(rng: random.Random, terrain, tanks: Sequence[TankState],
 
 
 def roll_drops(seed: int, turn_no: int, terrain, tanks: Sequence[TankState], items: Sequence[ItemDrop],
-               next_id: int, teams: Sequence[int] = ()) -> list[ItemDrop]:
+               next_id: int, teams: Sequence[int] = (), avoid=None) -> list[ItemDrop]:
     """이 턴에 새로 떨어질 아이템 목록 (드롭 턴이 아니면 빈 목록).
 
     종류는 ITEM_WEIGHTS로 뽑고, 자리는 choose_spot. 맵 위 개수가 max_on_map에 닿으면 그만 떨어뜨린다.
@@ -177,7 +180,7 @@ def roll_drops(seed: int, turn_no: int, terrain, tanks: Sequence[TankState], ite
     new: list[ItemDrop] = []
     for _ in range(min(drop_count(n), room)):
         kind = rng.choices(kinds, weights)[0]
-        spot = choose_spot(rng, terrain, tanks, taken, teams)
+        spot = choose_spot(rng, terrain, tanks, taken, teams, avoid)
         if spot is None:
             break
         new.append(ItemDrop(next_id + len(new), kind, spot))

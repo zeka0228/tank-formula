@@ -543,26 +543,30 @@ class Host:
                 self._log("game_error", slot=sender, room=room, level="warn", code=ev.code, message=ev.message)
 
     def _log_armor(self, room: "Room", shooter: "Slot | None", ev: ShotFired, turn_no: int | None) -> None:
-        """장갑 판정 기록 (14 도탄과 부위 파손): ricochet, critical_hit, module_damage를 따로 남겨 걸러 보기 쉽게."""
+        """장갑 판정 기록 (14 도탄과 부위 파손): ricochet, critical_hit, module_damage를 따로 남겨 걸러 보기 쉽게.
+        궤적 보너스(16, 17)는 장갑 판정이 없는 레벨 1~2 직격에도 붙을 수 있어 따로 남긴다."""
         hit = ev.armor
-        if hit is None or ev.impact.tank_id is None:
+        if ev.impact.tank_id is None:
             return
         tid = ev.impact.tank_id
         target = room.slots[tid].name if 0 <= tid < len(room.slots) else None
-        common = dict(slot=shooter, room=room, turn_no=turn_no, target=tid, target_nickname=target,
-                      part=hit.part, face=hit.face, angle=hit.angle)
         amount = next((d.amount for d in ev.damages if d.id == tid), 0)
-        if hit.ricochet:
-            self._log("ricochet", amount=amount, **common)
-            return
-        if hit.crit:
-            self._log("critical_hit", multiplier=hit.multiplier, amount=amount, **common)
-        if hit.module and amount > 0:
-            self._log("module_damage", module=hit.module, amount=amount, **common)
+        if hit is not None:
+            common = dict(slot=shooter, room=room, turn_no=turn_no, target=tid, target_nickname=target,
+                          part=hit.part, face=hit.face, angle=hit.angle)
+            if hit.ricochet:
+                self._log("ricochet", amount=amount, **common)
+                return
+            if hit.crit:
+                self._log("critical_hit", multiplier=hit.multiplier, amount=amount, **common)
+            if hit.module and amount > 0:
+                self._log("module_damage", module=hit.module, amount=amount, **common)
+        else:
+            common = dict(slot=shooter, room=room, turn_no=turn_no, target=tid, target_nickname=target)
         if ev.curve is not None and ev.curve.total > 0:
-            # 곡선 보너스 (16): 꺾임, 옆 폭, 엄폐 여부를 남겨 수치 조정에 쓴다
+            # 궤적 보너스 (16 곡선 + 17 장애물): 꺾임, 옆 폭, 엄폐, 장애물 최근접 거리, 링 수를 남겨 수치 조정에 쓴다
             self._log("curve_bonus", bend=ev.curve.bend, width=ev.curve.width, hidden=ev.curve.hidden,
-                      bonus=ev.curve.total, amount=amount, **common)
+                      gap=ev.curve.gap, rings=ev.curve.rings, bonus=ev.curve.total, amount=amount, **common)
 
     # 접속 처리 -----------------------------------------------------------------
     async def _on_connect(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:

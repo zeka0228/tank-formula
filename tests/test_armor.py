@@ -182,7 +182,8 @@ class Flat:
 
 
 @pytest.fixture
-def flat(monkeypatch):
+def flat(monkeypatch, no_obstacles):
+    """평지 판. 장갑/곡선만 보려고 공중 장애물(17)도 끈다 (conftest.no_obstacles)."""
     monkeypatch.setattr(rules, "_terrain", lambda seed, level_id: Flat())
 
 

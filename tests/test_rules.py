@@ -50,7 +50,7 @@ def fake_compile_shot(spec, level):
     )
 
 
-def fake_simulate_shot(shot, muzzle, yaw_deg, terrain, tanks, shooter_id, elev_deg=0.0):
+def fake_simulate_shot(shot, muzzle, yaw_deg, terrain, tanks, shooter_id, elev_deg=0.0, obstacles=()):
     """x 식의 지시어대로 착탄을 만든다."""
     cmd = shot.canonical[0]
     if cmd.startswith("hit:"):
@@ -767,7 +767,7 @@ def test_fire_uses_barrel_direction(monkeypatch):
     """발사는 포신 방향 (차체 yaw + 포탑 각, 높낮이)으로 계산하고 shot_fired에 담는다."""
     seen = {}
 
-    def spy(shot, muzzle, yaw_deg, terrain, tanks, shooter_id, elev_deg=0.0):
+    def spy(shot, muzzle, yaw_deg, terrain, tanks, shooter_id, elev_deg=0.0, obstacles=()):
         seen.update(yaw=yaw_deg, elev=elev_deg, muzzle=muzzle)
         return fake_simulate_shot(shot, muzzle, yaw_deg, terrain, tanks, shooter_id, elev_deg)
 

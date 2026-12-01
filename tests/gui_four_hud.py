@@ -20,6 +20,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from core import trajectory  # noqa: E402
+from core import obstacles  # noqa: E402
+
+# 정해진 포물선으로 가장 가까운 적을 직격하는 스크립트라 공중 장애물(17)을 끈다 (conftest.no_obstacles와 같음, S-050)
+obstacles.layout = lambda seed, level_id: obstacles.EMPTY
 from core.protocol import Aim  # noqa: E402
 
 NAMES = ["cat", "dog", "fox", "owl"]

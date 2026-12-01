@@ -8,6 +8,9 @@ from core.protocol import ErrorMsg, MatchOver, MatchStart, PlayerLeft, Reward, R
 from net.db import Store
 from test_net import HostThread, host_factory, pump, sessions   # noqa: F401  (fixture 재사용)
 
+# 정해진 식으로 판을 끝까지 치는 테스트라 공중 장애물(17)을 끈다 (conftest.no_obstacles, S-050)
+pytestmark = pytest.mark.usefixtures("no_obstacles")
+
 
 def _connect_all(ss):
     for s in ss:
