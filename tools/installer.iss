@@ -1,4 +1,4 @@
-; 수식 탱크 대전 설치 프로그램 (Inno Setup 6, S-062). 직접 부르지 말고 tools/build_exe.py --installer로 빌드한다.
+; 수식 탱크 대전 설치 프로그램 (Inno Setup 6, S-065). 직접 부르지 말고 tools/build_exe.py --installer로 빌드한다.
 ;
 ; - dist/TankFormula.exe(파일 하나짜리 게임)를 설치하고 바탕화면과 시작 메뉴에 바로가기를 만든다.
 ; - 설치 위치는 사용자 폴더(%LOCALAPPDATA%\Programs\TankFormula). 관리자 권한을 묻지 않고,

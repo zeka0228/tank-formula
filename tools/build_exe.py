@@ -2,7 +2,7 @@
 
     pip install -r requirements-build.txt
     python -X utf8 tools/build_exe.py              # dist/TankFormula.exe
-    python -X utf8 tools/build_exe.py --installer  # 그리고 dist/TankFormula-Setup.exe (Inno Setup 6 필요, S-062)
+    python -X utf8 tools/build_exe.py --installer  # 그리고 dist/TankFormula-Setup.exe (Inno Setup 6 필요, S-065)
 
 dist/TankFormula.exe 하나만 옮기면 된다. 더블클릭하면 메인 화면이 뜨고,
 설정(data/)과 로그(logs/)는 처음 켤 때 exe 옆에 생긴다.
