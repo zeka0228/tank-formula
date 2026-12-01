@@ -1,13 +1,16 @@
 """수식 탱크 대전을 파일 하나짜리 Windows 실행 파일(exe)로 빌드한다 (S-053, S-054).
 
     pip install -r requirements-build.txt
-    python -X utf8 tools/build_exe.py            # dist/TankFormula.exe
+    python -X utf8 tools/build_exe.py              # dist/TankFormula.exe
+    python -X utf8 tools/build_exe.py --installer  # 그리고 dist/TankFormula-Setup.exe (Inno Setup 6 필요, S-062)
 
 dist/TankFormula.exe 하나만 옮기면 된다. 더블클릭하면 메인 화면이 뜨고,
 설정(data/)과 로그(logs/)는 처음 켤 때 exe 옆에 생긴다.
 
 - server.json: 저장소 루트의 지금 파일을 exe 안에 넣는다. 배포 후 주소를 바꾸려면 exe 옆에 server.json을 두면
   그쪽을 먼저 쓴다. EC2가 응답하지 않으면 1.5초 뒤 로컬 서버로 간다 (net/endpoint.py).
+- 설치 프로그램(tools/installer.iss)은 게임을 사용자 폴더에 설치하고 바탕화면·시작 메뉴 바로가기를 만든다.
+  GitHub Release에 올려 README의 원클릭 다운로드 링크로 받는다.
 - 빌드 결과(build/, dist/)는 커밋하지 않는다 (.gitignore).
 """
 
@@ -22,6 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = ROOT / "tools" / "tank_formula.spec"
+ISS = ROOT / "tools" / "installer.iss"
 BUILD_DIR = ROOT / "build"
 DIST_DIR = ROOT / "dist"
 APP_NAME = "TankFormula"
@@ -71,9 +75,39 @@ def build() -> Path:
     return out
 
 
+def find_iscc() -> Path | None:
+    """Inno Setup 컴파일러(ISCC.exe). PATH, 기본 설치 위치, 사용자 설치 위치 순서로 찾는다."""
+    found = shutil.which("ISCC") or shutil.which("iscc")
+    if found:
+        return Path(found)
+    import os
+    for base in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles"),
+                 os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs")):
+        if base and (Path(base) / "Inno Setup 6" / "ISCC.exe").exists():
+            return Path(base) / "Inno Setup 6" / "ISCC.exe"
+    return None
+
+
+def build_installer(exe: Path) -> Path:
+    """exe를 설치 프로그램 dist/TankFormula-Setup.exe로 묶는다."""
+    iscc = find_iscc()
+    if iscc is None:
+        sys.exit("Inno Setup 6이 없습니다: winget install JRSoftware.InnoSetup")
+    version = (BUILD_DIR / "build_version.txt").read_text(encoding="utf-8").strip()
+    subprocess.run([str(iscc), f"/DAppVersion={version}", f"/DSourceExe={exe}", f"/DOutputDir={DIST_DIR}",
+                    "/Qp", str(ISS)], check=True)
+    out = DIST_DIR / f"{APP_NAME}-Setup.exe"
+    print(f"설치 프로그램: {out} ({out.stat().st_size / 1e6:.0f} MB)")
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
-    argparse.ArgumentParser(description="수식 탱크 대전 exe 빌드 (파일 하나)").parse_args(argv)
-    build()
+    parser = argparse.ArgumentParser(description="수식 탱크 대전 exe 빌드 (파일 하나)")
+    parser.add_argument("--installer", action="store_true", help="설치 프로그램도 만든다 (Inno Setup 6)")
+    args = parser.parse_args(argv)
+    exe = build()
+    if args.installer:
+        build_installer(exe)
     return 0
 
 
