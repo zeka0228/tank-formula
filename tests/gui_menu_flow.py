@@ -279,11 +279,21 @@ def main() -> int:
     step(2)
     assert sorted(m.level_buttons) == [1, 2, 3, 4, 5]
     assert m.level_buttons[3].disabled and not m.level_buttons[2].disabled
+    # B-018: 잠긴 버튼을 눌러도 고른 레벨이 바뀌지 않아야 한다.
+    # Ursina mouse.py는 disabled를 보지 않고 on_click을 부르므로, 마우스가 하는 그대로 흉내 낸다
     m._pick_local(2)
+    for lv in (3, 4, 5):
+        b = m.level_buttons[lv]
+        if b.on_click:
+            b.on_click()
+        assert m.local_choice == 2, (lv, m.local_choice)
+    m._pick_local(5)                                # 코드로 직접 불러도 막힌다
+    assert m.local_choice == 2
     m._start_local()
     step(3)
     client = shell.view
     assert isinstance(client, GameClient), type(client)
+    assert shell.session.state.level_id == 2, shell.session.state.level_id
     session = shell.session
     client.input("space")
     step(5)

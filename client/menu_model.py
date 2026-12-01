@@ -215,6 +215,16 @@ def local_levels(xp: int, dev: bool = False) -> list[int]:
     return list(range(MIN_LEVEL, top + 1))
 
 
+def allowed_local_level(level: int, xp: int, dev: bool = False) -> int:
+    """로컬 대전을 시작할 레벨을 확정한다 (B-018).
+
+    잠긴 레벨 버튼이 눌려도, client.json에 잠긴 레벨이 남아 있어도 열린 레벨로만 시작하게 하는 마지막 관문.
+    열린 레벨이면 그대로, 아니면 연 레벨 중 가장 높은 것을 돌려준다.
+    """
+    allowed = local_levels(xp, dev)
+    return level if level in allowed else allowed[-1]
+
+
 # ---------------------------------------------------------------------------
 # 경험치 막대와 문구
 # ---------------------------------------------------------------------------

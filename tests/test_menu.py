@@ -59,6 +59,15 @@ def test_local_levels_follow_xp():
     assert mm.local_levels(0, dev=True) == [1, 2, 3, 4, 5]
 
 
+def test_allowed_local_level_blocks_locked_levels():
+    """B-018: 1레벨이 잠긴 레벨(예: 5)을 골라도 연 레벨로만 시작한다."""
+    assert mm.allowed_local_level(5, 0) == 1
+    assert mm.allowed_local_level(4, 400) == 3          # 3레벨까지 연 사람은 4를 못 씀 → 3
+    assert mm.allowed_local_level(2, 400) == 2          # 연 레벨은 그대로
+    assert mm.allowed_local_level(1, 0) == 1
+    assert mm.allowed_local_level(5, 0, dev=True) == 5  # 개발 모드는 전부
+
+
 def test_profile_texts():
     assert mm.level_title(2) == "Lv 2 포물선"
     assert mm.xp_text(200) == "50 / 250 XP"
