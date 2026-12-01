@@ -260,6 +260,13 @@ class ObstaclesLayer(Entity):
             self.rings[rid].flash()
         return len(ids)
 
+    def remove(self, ob_id: int) -> None:
+        """장애물 하나를 지운다. 한 번 터진 기뢰가 사라질 때 쓴다 (S-070). 없는 id면 아무것도 안 한다."""
+        self.layout = obstacles.without(self.layout, {ob_id})
+        for view in [v for v in self.views if v.ob.id == ob_id]:
+            self.views.remove(view)
+            destroy(view)
+
     def clear(self) -> None:
         for view in self.views:
             destroy(view)
