@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 from client import audio
@@ -52,6 +52,10 @@ class ClientConfig:
     mmr: int = 1500                # 마지막으로 호스트에게 받은 MMR (표시용 사본)
     room_code: str = ""            # 마지막으로 입력한 커스텀 방 코드
     friendly_fire: bool = True     # 커스텀 방을 만들 때 아군 피해
+    # 접속 대상 (S-051): "ec2" 또는 "local". 위의 host~mmr은 지금 대상의 값이고,
+    # 다른 대상의 계정(닉네임, 세션, 경험치 사본)은 profiles에 따로 둔다. EC2 DB와 로컬 DB의 계정은 서로 다르기 때문
+    target: str = ""
+    profiles: dict = field(default_factory=dict)
 
     @property
     def level(self) -> int:
@@ -74,7 +78,9 @@ class ClientConfig:
             value = raw[f.name]
             default = getattr(cfg, f.name)
             # 타입이 맞는 값만 받는다 (bool은 int의 하위 타입이라 따로 본다)
-            if isinstance(default, bool):
+            if isinstance(default, dict):
+                ok = isinstance(value, dict)
+            elif isinstance(default, bool):
                 ok = isinstance(value, bool)
             elif isinstance(default, float):
                 ok = isinstance(value, (int, float)) and not isinstance(value, bool)
@@ -98,6 +104,42 @@ class ClientConfig:
         self.color = self.color if 0 <= self.color < 6 else 0   # theme.PROFILE_COLORS 개수
         self.match_mode = self.match_mode if self.match_mode in MODE_NAMES else "duel"
         self.room_code = "".join(c for c in self.room_code.upper() if c.isalnum())[:8]
+        self.target = self.target if self.target in TARGETS else ""
+        self.profiles = {k: v for k, v in self.profiles.items() if k in TARGETS and isinstance(v, dict)}
+
+    def use_target(self, kind: str, host: str, port: int) -> None:
+        """접속 대상을 바꾼다 (S-051). 지금 대상의 계정 값을 profiles에 넣어 두고, 새 대상의 값을 꺼낸다.
+
+        같은 대상이면 주소만 바꾼다. 처음 쓰는 대상이면 로그아웃 상태로 시작한다 (닉네임은 입력칸에 미리 채우려고 남긴다).
+        예전 설정 파일(target 없음)은 저장된 주소로 대상을 짐작한다.
+        """
+        if kind not in TARGETS:
+            raise ValueError(f"모르는 접속 대상: {kind}")
+        if not self.target:
+            self.target = "local" if self.host.strip().lower() in LOOPBACK else "ec2"
+        if kind != self.target:
+            self.profiles[self.target] = {k: getattr(self, k) for k in PROFILE_KEYS}
+            saved = self.profiles.get(kind, {})
+            fresh = ClientConfig()
+            for k in PROFILE_KEYS:
+                value = saved.get(k, getattr(fresh, k))
+                if k == "nickname" and k not in saved:
+                    value = self.nickname
+                if isinstance(value, type(getattr(fresh, k))) and not isinstance(value, bool):
+                    setattr(self, k, value)
+                else:
+                    setattr(self, k, getattr(fresh, k))
+            self.target = kind
+        self.host, self.port = host, port
+        self.clamp()
+
+    def saved_ec2(self) -> tuple[str, int] | None:
+        """이 PC가 마지막으로 쓴 EC2 주소 (없으면 None). 시작할 때 EC2 후보로 쓴다."""
+        if self.target == "ec2" or (not self.target and self.host.strip().lower() not in LOOPBACK):
+            return (self.host, self.port) if self.host else None
+        p = self.profiles.get("ec2", {})
+        host, port = p.get("host"), p.get("port", 7777)
+        return (host, port) if isinstance(host, str) and host and isinstance(port, int) else None
 
     def save(self, path: Path = CONFIG_PATH) -> bool:
         """파일에 쓴다. 실패하면 False (읽기 전용 폴더 등)."""
@@ -107,6 +149,13 @@ class ClientConfig:
             return True
         except OSError:
             return False
+
+
+TARGETS = ("ec2", "local")
+TARGET_NAMES = {"ec2": "EC2 서버", "local": "로컬 서버 (이 PC)"}
+LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
+# 접속 대상마다 따로 두는 값 (호스트 주소와 그 호스트 DB에 있는 내 계정)
+PROFILE_KEYS = ("host", "port", "nickname", "session", "xp", "color", "mmr")
 
 
 def nickname_error(nick: str) -> str | None:

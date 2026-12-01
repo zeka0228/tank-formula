@@ -18,11 +18,32 @@ pip은 requirements 파일을 시스템 기본 인코딩(한국어 Windows는 cp
 ## 실행
 
 ```powershell
-python -X utf8 -I main.py                                    # 메인 화면 (로컬, 온라인 매칭, 도감, 설정)
+python -X utf8 -I main.py                                    # 메인 화면 (EC2가 꺼져 있으면 로컬 서버로)
 python -X utf8 -I main.py local                              # 같은 PC 2인 대전
 python -X utf8 -I main.py host --port 7777 --db data/tank.db --keep # 호스트 서버 (레벨 매칭)
 python -X utf8 -I main.py join <호스트 IP> --port 7777 --name A
 python -X utf8 -I main.py xp <닉네임> 300 --db data/tank.db   # 관리용: 경험치 더하기
+```
+
+## EC2 서버와 로컬 서버 (자동 전환)
+
+평소에는 EC2 서버에 붙고, **EC2가 응답하지 않으면 게임 안에서 로컬 서버를 띄워** 이 PC만으로 모든 기능을 쓸 수 있다.
+과제를 검증하는 쪽에서는 EC2가 꺼져 있으므로 아무 설정 없이 `python -X utf8 -I main.py`만 실행하면 된다.
+
+- EC2 주소는 저장소 루트 `server.json`의 `ec2_host`에 적는다. 비어 있으면 바로 로컬 서버로 간다.
+  EC2는 켤 때마다 공인 IP가 바뀌므로, 켤 때마다 이 파일이나 계정 화면의 호스트 주소를 고친다.
+- 게임을 켜면 EC2에 ping을 보내 1.5초 안에 답이 오면 EC2, 아니면 로컬 서버(127.0.0.1:7777, `data/local.db`)를 쓴다.
+  오른쪽 위 칩 아래에 지금 대상("● EC2 서버 …" 또는 "● 로컬 서버 (이 PC)")이 보인다.
+- 로컬 서버에서도 회원가입, 경험치, MMR, 대전 기록, DB가 모두 동작한다. 온라인 매칭을 확인하려면 같은 PC에서 게임을 하나 더 켜면
+  두 번째 창은 첫 창의 로컬 서버를 같이 쓴다 (계정은 다른 닉네임으로).
+- EC2 계정과 로컬 계정은 DB가 달라 서로 다르다. 이 PC는 둘의 로그인 상태를 따로 기억한다 (`data/client.json`의 `profiles`).
+- 로컬 서버의 개발자 모드 열쇠는 `local`이다: `$env:TANK_DEV=1; $env:TANK_DEV_KEY="local"; python -X utf8 -I main.py`.
+
+```powershell
+python -X utf8 -I main.py                          # EC2가 응답하면 EC2, 아니면 로컬 서버
+python -X utf8 -I main.py menu --offline           # EC2를 찾지 않고 바로 로컬 서버
+python -X utf8 -I main.py menu --server 3.35.10.20 # 이번만 이 EC2 주소로 (server.json 대신)
+$env:TANK_OFFLINE=1                                # 환경 변수로도 같은 일 (TANK_SERVER=주소[:포트])
 ```
 
 ## 계정과 개발자 모드

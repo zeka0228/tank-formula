@@ -1,6 +1,7 @@
 """실행 진입점.
 
-    python main.py                               # 메인 화면 (로컬 대전, 온라인 매칭, 도감, 설정)
+    python main.py                               # 메인 화면 (EC2가 꺼져 있으면 이 PC 안의 로컬 서버로)
+    python main.py menu --offline                # EC2를 찾지 않고 바로 로컬 서버로
     python main.py local                         # 같은 PC 2인 핫시트
     python main.py host --port 7777 --db data/tank.db
     python main.py join <ip> --port 7777 --name A
@@ -31,7 +32,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="main.py", description="수식 탱크 대전")
     sub = parser.add_subparsers(dest="mode")   # 모드를 안 적으면 메인 화면
 
-    sub.add_parser("menu", help="메인 화면 (기본)")
+    menu = sub.add_parser("menu", help="메인 화면 (기본). EC2가 응답하지 않으면 이 PC 안의 로컬 서버로 실행")
+    menu.add_argument("--server", default=None,
+                      help="이번만 이 EC2 주소로 (예: 3.35.10.20 또는 3.35.10.20:7777). 없으면 server.json")
+    menu.add_argument("--offline", action="store_true", default=None,
+                      help="EC2를 찾지 않고 바로 로컬 서버로 실행")
 
     local = sub.add_parser("local", help="같은 PC에서 2인 대전")
     local.add_argument("--seed", type=int, default=None, help="지형 시드 (없으면 무작위)")
@@ -206,7 +211,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.mode in (None, "menu"):
         from client.menu import run_menu   # ursina는 여기서만 불러온다
-        run_menu()
+        run_menu(server=getattr(args, "server", None), offline=getattr(args, "offline", None))
         return 0
     if args.mode == "local":
         return run_local(args)
