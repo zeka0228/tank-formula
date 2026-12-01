@@ -147,3 +147,16 @@ def test_duel_ranked_reward_carries_mmr(host_factory, sessions, tmp_path):
         assert store.player_rating(store.upsert_player("bravo", "x"))[0] < 1500
     finally:
         store.close()
+
+
+def test_same_level_toggle_reaches_host(host_factory, sessions):
+    """hello.same_level을 켜면 대기 안내의 레벨 폭이 0("같은 레벨만")이고, 같은 레벨끼리는 그대로 묶인다 (S-059)."""
+    h = host_factory(keep=True, level_id=None)
+    a = sessions(h.port, "strict1", same_level=True)
+    _connect_all([a])
+    assert pump([a], lambda: a.queue_status is not None)
+    assert a.queue_status.gap == 0
+    assert h.call(lambda: h.host.queue[0].same_level) is True
+    b = sessions(h.port, "loose1")
+    _connect_all([b])
+    assert pump([a, b], _started([a, b]))

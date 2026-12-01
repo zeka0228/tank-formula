@@ -9,7 +9,7 @@
 - 천장 판: 반투명 하늘빛 유리판. 카메라가 위에서 봐도 아래 탱크가 가려지지 않게 반투명이다.
 - 기둥: 모래빛 돌기둥.
 - 움직이는 방패: 살구색 판에 흰 줄무늬. 비행 중에는 포탄 시각 t에 맞춰, 평소에는 시계로 왕복한다.
-- 공중 기뢰: 짙은 보라 구에 가시, 꼭대기 빨간 불이 깜빡인다.
+- 공중 기뢰: 거의 검은 쇳빛 구에 뾰족한 원뿔 가시 13개와 붉은 띠, 꼭대기 빨간 경고등이 빠르게 깜빡인다.
 - 링: 금빛 고리. 포탄이 지나가면 번쩍인다.
 """
 
@@ -32,13 +32,37 @@ OBSTACLE_RGBA: dict[str, tuple[float, float, float, float]] = {
     "ceiling": (0.70, 0.86, 1.0, 0.45),   # 반투명 하늘빛 유리
     "pillar": (0.88, 0.82, 0.68, 1.0),    # 모래빛 돌
     "shield": (1.0, 0.72, 0.52, 1.0),     # 살구색
-    "mine": (0.42, 0.34, 0.56, 1.0),      # 짙은 보라
+    "mine": (0.16, 0.15, 0.20, 1.0),      # 거의 검은 쇳빛 (파스텔 맵에서 가장 어두워 멀리서도 위험해 보이게)
 }
 RING_RGB = (1.0, 0.84, 0.36)              # 금빛
 RING_TUBE = 0.16                          # 링 고리 굵기 (반지름, m)
 MAP_RGB = {"ring": RING_RGB, "mine": (0.85, 0.3, 0.45)}   # 미니맵 점 색 (나머지 장애물은 회색)
 MAP_ID_BASE = 100_000                     # 미니맵 점 id: 아이템 id와 겹치지 않게 큰 수부터
-MINE_BLINK_HZ = 1.2                       # 기뢰 불 깜빡임 (초당)
+MINE_BLINK_HZ = 2.0                       # 기뢰 빨간 등 깜빡임 (초당). 경고등처럼 빠르게
+MINE_SPIKE_LEN = 1.4                      # 가시 길이 = 기뢰 반지름 × 이 값 (몸체 밖으로 튀어나온 길이)
+MINE_LAMP_ON = (1.0, 0.12, 0.12)          # 빨간 등 켜짐
+MINE_LAMP_OFF = (0.35, 0.05, 0.07)        # 빨간 등 꺼짐 (완전히 사라지지 않고 어두운 붉은색)
+MINE_SPIKE_TIP = (0.55, 0.56, 0.62)       # 가시 끝 (쇳빛 회색, 몸체보다 밝아 뾰족함이 보이게)
+
+
+def spike_directions() -> list[Vec3]:
+    """기뢰 가시 방향 (단위 벡터): 아래·앞뒤·좌우 5개 + 대각선 8개 = 13개.
+
+    고르게 퍼져 있어 어느 쪽에서 봐도 가시가 옆으로 튀어나와 보인다.
+    꼭대기(+y)에는 빨간 등이 있으므로 위쪽 가시는 뺀다 → 13개.
+    """
+    dirs: list[Vec3] = [(1.0, 0.0, 0.0), (-1.0, 0.0, 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, 1.0), (0.0, 0.0, -1.0)]
+    k = 1 / math.sqrt(3)
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            for sz in (-1, 1):
+                dirs.append((sx * k, sy * k, sz * k))
+    return dirs
+
+
+def lamp_on(clock: float) -> bool:
+    """빨간 등이 지금 켜져 있는가. 한 주기의 앞 40%만 켜져 "깜빡" 하는 느낌을 낸다."""
+    return (clock * MINE_BLINK_HZ) % 1.0 < 0.4
 
 
 def obstacle_rgba(kind: str) -> tuple[float, float, float, float]:
@@ -120,14 +144,7 @@ class ObstacleView(Entity):
         col = color.rgba(r, g, b, a)
         ha, hb, hc = ob.half
         if ob.kind == "mine":
-            rad = ha
-            scene.toon_part(self, "sphere", col, scale=(rad * 1.6,) * 3)
-            # 가시 6개 (위아래, 앞뒤, 좌우)
-            for d in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)):
-                scene.toon_part(self, "cube", col, position=tuple(c * rad * 0.95 for c in d),
-                                scale=tuple(rad * (0.7 if c else 0.22) for c in d), outline=0.04)
-            self.blink = Entity(parent=self, model="sphere", y=rad * 0.95, scale=rad * 0.35,
-                                color=color.rgba(1.0, 0.3, 0.35, 1.0), unlit=True)
+            self._build_mine(ha, col)
         elif ob.kind == "ceiling":
             # 유리판: 외곽선 없이 반투명, 가장자리만 흰 테
             Entity(parent=self, model="cube", scale=(2 * ha, 2 * hb, 2 * hc), color=col, unlit=True,
@@ -148,12 +165,41 @@ class ObstacleView(Entity):
                     Entity(parent=self, model="cube", position=(0, k * (hb - 0.15), 0),
                            scale=(2 * ha + 0.04, 0.3, 2 * hc + 0.02), color=color.rgba(1, 1, 1, 0.9), unlit=True)
 
+    def _build_mine(self, rad: float, col) -> None:
+        """공중 기뢰: 어두운 쇳빛 구, 사방으로 뾰족한 원뿔 가시 13개, 붉은 띠, 꼭대기 빨간 경고등.
+
+        파스텔 맵에서 혼자 어둡고 뾰족해서 "닿으면 터진다"가 한눈에 읽히게 한다 (사용자 요청 2026-12-01).
+        충돌 판정은 그대로 반지름 rad의 구다 (가시는 모양뿐).
+        """
+        from ursina.models.procedural.cone import Cone
+        body = rad * 0.75                                  # 몸체 반지름. 가시까지 합쳐 대략 충돌 구 크기
+        scene.toon_part(self, "sphere", col, scale=(body * 2,) * 3)
+        # 적도 붉은 띠: 어두운 몸체에 경고색 한 줄
+        Entity(parent=self, model="sphere", scale=(body * 2.04, body * 0.35, body * 2.04),
+               color=color.rgba(0.75, 0.1, 0.12, 1), unlit=True)
+        tip = color.rgba(*MINE_SPIKE_TIP, 1)
+        for d in spike_directions():
+            rx, ry = effects.direction_rotation(d)
+            pivot = Entity(parent=self, rotation=(rx, ry, 0))
+            # Cone은 +y로 솟는다. rotation_x 90이면 +y가 pivot의 앞(+z) = 가시 방향이 된다
+            Entity(parent=pivot, model=Cone(8, radius=rad * 0.24, height=rad * MINE_SPIKE_LEN), color=tip,
+                   unlit=True, position=(0, 0, body * 0.8), rotation=(90, 0, 0))
+        # 꼭대기 경고등: 받침 + 등 + 켜질 때만 보이는 반투명 빛무리
+        Entity(parent=self, model="cylinder", y=body * 0.9, scale=(rad * 0.35, rad * 0.25, rad * 0.35),
+               color=color.rgba(0.1, 0.1, 0.12, 1), unlit=True)
+        self.blink = Entity(parent=self, model="sphere", y=body * 1.2, scale=rad * 0.42,
+                            color=color.rgba(*MINE_LAMP_OFF, 1), unlit=True)
+        self.halo = Entity(parent=self.blink, model="sphere", scale=2.6, color=color.rgba(1.0, 0.15, 0.15, 0.35),
+                           unlit=True, enabled=False)
+
     def set_time(self, t: float, clock: float) -> None:
-        """방패 위치를 포탄 시각 t에 맞춘다. 기뢰 불은 시계로 깜빡인다."""
+        """방패 위치를 포탄 시각 t에 맞춘다. 기뢰 빨간 등은 시계로 깜빡인다."""
         if self.ob.kind == "shield":
             self.position = UVec3(*obstacles.center_at(self.ob, t))
         if self.blink is not None:
-            self.blink.enabled = math.sin(2 * math.pi * MINE_BLINK_HZ * clock) > 0
+            on = lamp_on(clock)
+            self.blink.color = color.rgba(*(MINE_LAMP_ON if on else MINE_LAMP_OFF), 1)
+            self.halo.enabled = on
 
 
 class RingView(Entity):
