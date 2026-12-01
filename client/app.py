@@ -308,6 +308,7 @@ class ResultPanel(Entity):
         Entity(parent=self, model="quad", scale=(window.aspect_ratio + 0.1, 1.1), color=theme.rgb(30, 60, 110, 70),
                z=0.01)
         theme.panel(self, (0, 0), (w * PX, h * PX), origin=(0, 0))
+        self.text_w = (w - 60) * PX             # 제목과 글 줄의 최대 너비 (창 양옆 30 px 여백)
         self.title = Text("", parent=self, position=(0, (100 + lift) * PX, -0.02), origin=(0, 0), scale=2.0,
                           color=theme.ACCENT_DARK)
         self.lines = [Text("", parent=self, position=(0, (40 - i * 36 + lift) * PX, -0.02), origin=(0, 0),
@@ -343,13 +344,16 @@ class ResultPanel(Entity):
         top_y는 머리 줄 가운데 y (px, 창 가운데 기준). 이름 칸만 왼쪽 맞춤, 나머지는 가운데 맞춤.
         """
         from ursina.models.procedural.quad import Quad
-        from client import menu_model as mm, theme
+        from client import menu_model as mm, textfit, theme
         PX = self.PX
 
         def cell(text: str, i: int, y: float, col, scale: float) -> Text:
             left = i == 1
-            return Text(text, parent=self, position=(self.COLS[i] * PX, y * PX, -0.03),
-                        origin=(-0.5, 0) if left else (0, 0), scale=scale, color=col, use_tags=False)
+            t = Text(text, parent=self, position=(self.COLS[i] * PX, y * PX, -0.03),
+                     origin=(-0.5, 0) if left else (0, 0), scale=scale, color=col, use_tags=False)
+            if left:   # 이름 칸: 다음 칸(가운데 맞춤 숫자) 앞까지만 (긴 닉네임, B-021)
+                textfit.fit_text(t, (self.COLS[2] - self.COLS[1] - 40) * PX)
+            return t
 
         self.table.append([cell(t, i, top_y, theme.TEXT_SUB, 0.68) for i, t in enumerate(mm.RANK_HEADERS)])
         Entity(parent=self, model="quad", position=(0, (top_y - 18) * PX, -0.02), scale=((w - 60) * PX, 1.5 * PX),
@@ -378,9 +382,11 @@ class ResultPanel(Entity):
             self.bar.scale_x = max(0.0001, self.bar_w * min(1.0, max(0.0, ratio)))
 
     def set_text(self, title: str, lines: list[str]) -> None:
-        self.title.text = title
+        """제목과 아래 글 줄. 팀전 제목에는 팀원 닉네임이 들어가 길어질 수 있어 창 너비에 맞춘다 (B-021)."""
+        from client import textfit
+        textfit.fit_text(self.title, self.text_w, min_ratio=0.6, text=title)
         for i, t in enumerate(self.lines):
-            t.text = lines[i] if i < len(lines) else ""
+            textfit.fit_text(t, self.text_w, text=lines[i] if i < len(lines) else "")
 
 
 class ExitConfirm(Entity):

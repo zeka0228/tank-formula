@@ -40,7 +40,7 @@ from ursina.models.procedural.quad import Quad
 from core import progression, rules
 from core.levels import get_level
 from core.terrain import Terrain
-from client import audio, menu_model as mm, scene, theme, winime
+from client import audio, menu_model as mm, scene, textfit, theme, winime
 from client.camera import look_rotation
 from client.fonts import setup_korean_font
 
@@ -106,12 +106,19 @@ def style_toggle(b: Button, on: bool, enabled: bool = True) -> None:
 
 
 def label(parent, text: str, x_px: float, y_px: float, scale: float = 0.8, col=None, origin=(-0.5, 0),
-          wordwrap: int = 0) -> Text:
-    """글 한 줄 (기본 왼쪽 기준). wordwrap은 줄바꿈 글자 수 (0이면 안 함)."""
+          wordwrap: int = 0, fit: float = 0) -> Text:
+    """글 한 줄 (기본 왼쪽 기준). wordwrap은 줄바꿈 글자 수 (0이면 안 함).
+
+    fit은 글이 차지해도 되는 최대 너비 (px, 0이면 검사 안 함). 닉네임처럼 길이가 정해지지 않은 글에 준다.
+    넘치면 글자를 조금 줄이고, 그래도 길면 뒤를 "…"로 자른다 (B-021, client/textfit.py).
+    """
     if wordwrap:
         text = mm.wrap(text, wordwrap)
-    return Text(text, parent=parent, position=(ux(x_px), uy(y_px), -0.02), origin=origin, scale=scale,
-                color=col if col is not None else theme.TEXT, use_tags=False)
+    t = Text(text, parent=parent, position=(ux(x_px), uy(y_px), -0.02), origin=origin, scale=scale,
+             color=col if col is not None else theme.TEXT, use_tags=False)
+    if fit:
+        textfit.fit_text(t, fit * PX)
+    return t
 
 
 def box(parent, x_px: float, y_px: float, w_px: float, h_px: float, col=None, accent: bool = False,
@@ -226,6 +233,8 @@ def arrow_button(parent, x_px: float, y_px: float, direction: int, on_click: Cal
 class MainMenu(Entity):
     """메인 화면. 화면(page) 하나를 그리고, 홈 ↔ 각 화면을 오간다. 버튼은 shell(Shell)의 메서드를 부른다."""
 
+    CHIP_W = 380              # 오른쪽 위 내 정보 칩 너비 (px)
+    SLOT_CHECK_W = 200        # 퀵슬롯 줄 오른쪽 비용·오류 글 칸 너비 (px)
     TITLES = {"home": "", "match": "매칭 시작", "local": "오프라인 대전", "ai": "AI 대전", "profile": "프로필", "history": "대전 기록",
               "dex": "함수 도감 · 연습", "lab": "슬라이더 연습장", "edit": "프로필 편집", "settings": "설정",
               "slots": "퀵슬롯 등록",
@@ -301,6 +310,7 @@ class MainMenu(Entity):
         for f in self._fields():
             f.color = theme.FIELD_ACTIVE if f.active else theme.FIELD
             f.text_field.text_entity.color = theme.TEXT
+            textfit.follow_cursor(f)          # 칸보다 긴 글은 커서가 보이게 가로로 민다 (B-021)
         if self.page == "edit" and self.logged_in and self.fields and \
                 getattr(self, "_preview_key", None) != (self.nick_field.text, self.intro_field.text, self.edit_color):
             self._refresh_preview()
@@ -318,14 +328,16 @@ class MainMenu(Entity):
         self.title_big = label(ui, "수식 탱크 대전", 52, 62, scale=2.2, col=theme.PURPLE_TEXT)
         self.title_sub = label(ui, "x(t), y(t), z(t)를 직접 써서 쏘는 3D 턴제 탱크 대전", 56, 104, scale=0.72,
                                col=theme.TEXT_SUB)
-        cw = 380
+        cw = self.CHIP_W
         chip = Button(parent=ui, position=(ux(W - 48 - cw / 2), uy(70), -0.01), scale=(cw * PX, 76 * PX),
                       color=theme.PANEL, highlight_color=theme.PANEL_SOFT, model=Quad(radius=0.3, aspect=cw / 76))
         chip.on_click = lambda: self.open("profile" if self.logged_in else "account")
         self.chip_root = Entity(parent=ui)
-        self.chip_name = label(ui, "", W - 48 - cw + 70, 52, scale=0.8)
-        self.chip_xp = label(ui, "", W - 68, 52, scale=0.66, col=theme.ACCENT_DARK, origin=(0.5, 0))
-        self.chip_bar = XpBarView(ui, W - 48 - cw + 70, 84, cw - 90, 10)
+        # 칩 안 배치 (B-021): 윗줄 = 닉네임(왼쪽) + 레벨 이름(오른쪽), 아랫줄 = 경험치 막대 + 경험치 글(오른쪽).
+        # 예전에는 '닉네임 · 레벨' 한 줄과 경험치 글이 같은 줄이라 긴 닉네임이 경험치 글과 칩 밖으로 넘쳤다
+        self.chip_name = label(ui, "", W - 48 - cw + 70, 50, scale=0.8)
+        self.chip_level = label(ui, "", W - 68, 50, scale=0.62, col=theme.ACCENT_DARK, origin=(0.5, 0))
+        self.chip_xp = label(ui, "", W - 68, 84, scale=0.56, col=theme.TEXT_SUB, origin=(0.5, 0))
         # 접속 대상 한 줄 (S-051): EC2에 붙었는지, EC2가 응답하지 않아 로컬 서버로 왔는지
         self.conn_label = label(ui, "", W - 48, 124, scale=0.6, col=theme.TEXT_SUB, origin=(0.5, 0))
         self._refresh_header()
@@ -333,14 +345,19 @@ class MainMenu(Entity):
     def _refresh_header(self) -> None:
         cfg = self.cfg
         bar = progression.xp_bar(cfg.xp)
-        name = cfg.nickname if self.logged_in else "로그인 안 함"
-        self.chip_name.text = f"{name} · {mm.level_title(bar.level)}"
+        W, cw = screen_w_px(), self.CHIP_W
+        left, right = W - 48 - cw + 70, W - 68          # 칩 안 글자 영역 (px)
         destroy(self.chip_root)
         self.chip_root = Entity(parent=self.ui)
-        W = screen_w_px()
-        avatar(self.chip_root, W - 48 - 380 + 38, 70, 46, cfg.nickname if self.logged_in else "", cfg.color)
+        avatar(self.chip_root, W - 48 - cw + 38, 70, 46, cfg.nickname if self.logged_in else "", cfg.color)
+        # 레벨 이름과 경험치 글을 먼저 놓고, 닉네임과 막대는 남은 너비에 맞춘다
+        textfit.fit_text(self.chip_level, (right - left) * 0.55 * PX, text=mm.level_title(bar.level))
+        level_w = textfit.ui_width(self.chip_level) / PX
+        name = cfg.nickname if self.logged_in else "로그인 안 함"
+        textfit.fit_text(self.chip_name, (right - left - level_w - 12) * PX, text=name)
         self.chip_xp.text = mm.xp_text(cfg.xp)
-        self.chip_bar.set_ratio(bar.ratio)
+        xp_w = textfit.ui_width(self.chip_xp) / PX
+        XpBarView(self.chip_root, left, 84, max(40.0, right - left - xp_w - 12), 10).set_ratio(bar.ratio)
         self.conn_label.text = self.shell.connection_text()
         self.conn_label.color = theme.ACCENT_DARK if cfg.target == "ec2" else theme.TEXT_SUB
 
@@ -406,7 +423,7 @@ class MainMenu(Entity):
         if self.logged_in:
             avatar(root, cx + cw - 50, cy + 40, 52, cfg.nickname, cfg.color)
         label(root, cfg.nickname if self.logged_in else "로그인 / 회원가입을 해 주세요", cx + 26, cy + 36, scale=0.95,
-              col=theme.TEXT if self.logged_in else theme.PINK)
+              col=theme.TEXT if self.logged_in else theme.PINK, fit=cw - 26 - 90)   # 오른쪽 동그라미 앞까지
         label(root, mm.level_title(bar.level), cx + 26, cy + 84, scale=1.6)
         label(root, mm.xp_text(cfg.xp), cx + cw - 26, cy + 88, scale=0.72, col=theme.ACCENT_DARK, origin=(0.5, 0))
         XpBarView(root, cx + 26, cy + 124, cw - 52).set_ratio(bar.ratio)
@@ -491,8 +508,11 @@ class MainMenu(Entity):
         badge = Entity(parent=root, model=Quad(radius=0.4, aspect=90 / 30), position=(ux(x + 60), uy(y + h / 2), -0.02),
                        scale=(90 * PX, 30 * PX), color=tone_color(row.tone))
         label(root, row.badge, x + 60, y + h / 2, scale=0.66, col=theme.TEXT_ON_ACCENT, origin=(0, 0)).z = -0.03
-        label(root, row.opponent, x + 124, y + h / 2, scale=0.75)
-        label(root, row.detail, x + 124 + min(260, w * 0.28), y + h / 2, scale=0.62, col=theme.TEXT_SUB)
+        name_w = min(260, w * 0.28)          # 상대 이름 칸 너비 (4인전이면 이름이 여럿이라 길다)
+        label(root, row.opponent, x + 124, y + h / 2, scale=0.75, fit=name_w - 14)
+        # 내용은 경험치 글(가운데 x + w - 200, 폭 약 110 px) 앞까지
+        label(root, row.detail, x + 124 + name_w, y + h / 2, scale=0.62, col=theme.TEXT_SUB,
+              fit=(w - 270) - (124 + name_w))
         label(root, row.xp, x + w - 200, y + h / 2, scale=0.72, col=theme.ACCENT_DARK, origin=(0.5, 0))
         label(root, row.when, x + w - 16, y + h / 2, scale=0.58, col=theme.TEXT_SUB, origin=(0.5, 0))
         return badge
@@ -516,7 +536,7 @@ class MainMenu(Entity):
         bar = progression.xp_bar(cfg.xp)
         label(root, "닉네임", x, TOP + 230, scale=0.7, col=theme.TEXT_SUB)
         label(root, cfg.nickname if self.logged_in else "(로그인 안 함)", x, TOP + 266, scale=1.1,
-              col=theme.TEXT if self.logged_in else theme.PINK)
+              col=theme.TEXT if self.logged_in else theme.PINK, fit=310)   # 오른쪽 '레벨' 칸 앞까지
         label(root, "레벨", x + 330, TOP + 230, scale=0.7, col=theme.TEXT_SUB)
         label(root, mm.level_title(bar.level), x + 330, TOP + 266, scale=1.1)
         label(root, "MMR", x + 630, TOP + 230, scale=0.7, col=theme.TEXT_SUB)
@@ -866,10 +886,11 @@ class MainMenu(Entity):
         box(root, x, TOP + 90, 440, 330, col=theme.PANEL_SOFT)
         if self.logged_in:
             avatar(root, x + 56, TOP + 140, 64, cfg.nickname, cfg.color)
+        # 닉네임과 소개는 왼쪽 판(너비 440) 안에서 끝나야 오른쪽 전적 칸과 겹치지 않는다
         label(root, cfg.nickname if self.logged_in else "로그인 안 함", x + 100, TOP + 126, scale=1.2,
-              col=theme.TEXT if self.logged_in else theme.PINK)
+              col=theme.TEXT if self.logged_in else theme.PINK, fit=440 - 100 - 20)
         intro = h.intro if h is not None and h.found and h.intro else ("소개 없음" if self.logged_in else "")
-        label(root, intro, x + 100, TOP + 160, scale=0.62, col=theme.TEXT_SUB)
+        label(root, intro, x + 100, TOP + 160, scale=0.62, col=theme.TEXT_SUB, fit=440 - 100 - 20)
         label(root, mm.level_title(bar.level), x + 24, TOP + 206, scale=1.3, col=theme.ACCENT_DARK)
         label(root, mm.xp_text(cfg.xp), x + 416, TOP + 208, scale=0.7, col=theme.ACCENT_DARK, origin=(0.5, 0))
         XpBarView(root, x + 24, TOP + 240, 392).set_ratio(bar.ratio)
@@ -1047,10 +1068,10 @@ class MainMenu(Entity):
         x, y = self.preview_x, TOP + 100
         nick = self.nick_field.text.strip() or "?"
         avatar(self.preview_root, x + 60, y + 60, 72, nick, self.edit_color)
-        label(self.preview_root, nick, x + 112, y + 44, scale=1.1)
+        label(self.preview_root, nick, x + 112, y + 44, scale=1.1, fit=420 - 112 - 20)   # 미리 보기 판 너비 420
         label(self.preview_root, mm.level_title(self.cfg.level), x + 112, y + 82, scale=0.72, col=theme.ACCENT_DARK)
         label(self.preview_root, self.intro_field.text.strip() or "(소개 없음)", x + 24, y + 150, scale=0.68,
-              col=theme.TEXT_SUB)
+              col=theme.TEXT_SUB, fit=420 - 48)
         self._preview_key = (self.nick_field.text, self.intro_field.text, self.edit_color)
 
     def _pick_color(self, k: int, sound: bool = True) -> None:
@@ -1071,6 +1092,7 @@ class MainMenu(Entity):
                        position=(ux(x_px + w / 2), uy(y_px)), scale=(w * PX, 44 * PX), color=theme.FIELD, z=-0.02)
         f.text_field.text_entity.color = theme.TEXT
         f.text_field.cursor.color = theme.ACCENT
+        textfit.clip_field(f)                 # 칸보다 긴 글이 칸 밖(옆 글자, 다른 칸)으로 그려지지 않게 (B-021)
         f.limit_content_to = chars
         if hide:
             f.hide_content = True
@@ -1139,7 +1161,7 @@ class MainMenu(Entity):
         cfg = self.cfg
         if self.logged_in:
             avatar(root, x + 40, TOP + 150, 72, cfg.nickname, cfg.color)
-            label(root, f"{cfg.nickname} 로 로그인했습니다", x + 100, TOP + 136, scale=1.1)
+            label(root, f"{cfg.nickname} 로 로그인했습니다", x + 100, TOP + 136, scale=1.1, fit=800)
             label(root, f"서버 {mm.server_text(cfg, self.shell.dev)}", x + 100, TOP + 176, scale=0.72,
                   col=theme.TEXT_SUB)
             label(root, "다른 계정으로 들어가려면 로그아웃하세요.", x, TOP + 250, scale=0.75,
@@ -1271,7 +1293,8 @@ class MainMenu(Entity):
         x = 48 + 40
         cfg = self.cfg
         label(root, f"{cfg.nickname} 계정의 레벨을 바로 정합니다. 시연 준비와 테스트용입니다 "
-                    f"({mm.server_text(cfg, True)} DB에 저장).", x, TOP + 110, scale=0.72, col=theme.TEXT_SUB)
+                    f"({mm.server_text(cfg, True)} DB에 저장).", x, TOP + 110, scale=0.72, col=theme.TEXT_SUB,
+              fit=screen_w_px() - 96 - 80)
         self.dev_now = label(root, "", x, TOP + 170, scale=0.9)
         self._dev_show_level()
         label(root, "정할 레벨 (그 레벨이 시작되는 경험치로 맞춥니다. 매칭과 로컬 대전, 도감이 이 레벨을 따릅니다)",
@@ -1337,7 +1360,7 @@ class MainMenu(Entity):
         self.slot_nums = []
         preset_w = 400                                   # 오른쪽 추천 식 칸 너비
         avail = W - 96 - 80 - preset_w - 24              # 왼쪽 퀵슬롯 줄 너비
-        check_w = 200
+        check_w = self.SLOT_CHECK_W
         lab_w = 64
         fw = (avail - lab_w - check_w - 3 * 46) / 3      # 입력칸 하나 너비 (앞에 "x(t)" 글 46 px)
         for i in range(fb.SLOT_COUNT):
@@ -1453,7 +1476,8 @@ class MainMenu(Entity):
         for i, lab in enumerate(self.slot_checks):
             texts = self._slot_texts(i)
             if fb.is_blank(texts):
-                lab.text, lab.color = "비어 있음", theme.TEXT_SUB
+                textfit.fit_text(lab, (self.SLOT_CHECK_W - 12) * PX, text="비어 있음")
+                lab.color = theme.TEXT_SUB
                 continue
             total, err = 0, None
             for comp in fb.COMPONENTS:
@@ -1468,9 +1492,15 @@ class MainMenu(Entity):
                 err = f"비용 {total} / {level.cost_cap} 초과"
             if err is not None:
                 bad += 1
-                lab.text, lab.color = mm.wrap(err, 30), theme.DANGER
+                # 오류 글은 두 줄까지, 줄마다 칸 너비(SLOT_CHECK_W)에 맞춘다. 넘치면 '…' (B-021)
+                lines = mm.wrap(err, 26).split("\n")
+                if len(lines) > 2:
+                    lines = [lines[0], lines[1] + textfit.ELLIPSIS]
+                lab.color = theme.DANGER
+                textfit.fit_text(lab, (self.SLOT_CHECK_W - 12) * PX, min_ratio=0.85, text="\n".join(lines))
             else:
-                lab.text, lab.color = f"비용 {total} / {level.cost_cap}", theme.OK
+                textfit.fit_text(lab, (self.SLOT_CHECK_W - 12) * PX, text=f"비용 {total} / {level.cost_cap}")
+                lab.color = theme.OK
         return bad
 
     def save_slots(self) -> None:
