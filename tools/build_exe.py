@@ -13,6 +13,8 @@ dist/TankFormula.exe 하나만 옮기면 된다. 더블클릭하면 메인 화�
   GitHub Release에 올려 README의 원클릭 다운로드 링크로 받는다.
 - net/server_cert.pem: EC2 서버의 공개 인증서. 클라이언트는 이것 하나만 믿고 TLS로 붙는다 (net/tls.py, S-056).
   없으면 EC2에 붙을 수 없으므로 빌드를 멈춘다. scripts/ec2/setup-tls.ps1이 서버에서 받아 온다.
+- 배포 버전(appversion.APP_VERSION, S-072): 설치 프로그램 버전으로 쓰고, 게임은 켤 때 GitHub 최신 Release 태그와
+  비교해 업데이트 창을 띄운다. 새 Release를 올리기 전에 이 값을 태그와 같게 올린다 (예: 태그 v1.2 → "1.2").
 - 빌드 결과(build/, dist/)는 커밋하지 않는다 (.gitignore).
 """
 
@@ -26,6 +28,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from appversion import APP_VERSION  # noqa: E402  (저장소 루트를 경로에 넣은 뒤에 읽는다)
 SPEC = ROOT / "tools" / "tank_formula.spec"
 ISS = ROOT / "tools" / "installer.iss"
 BUILD_DIR = ROOT / "build"
@@ -64,7 +68,7 @@ def build() -> Path:
     BUILD_DIR.mkdir(exist_ok=True)
     version = git_version()
     (BUILD_DIR / "build_version.txt").write_text(version, encoding="utf-8")
-    print(f"빌드 버전 {version}")
+    print(f"빌드 버전 v{APP_VERSION} (커밋 {version}). Release 태그는 v{APP_VERSION}으로 만든다")
 
     # exe 안에 넣을 server.json (spec이 build/server.json을 읽는다). 저장소에 없으면 빈 주소 (바로 로컬 서버)
     server_file = ROOT / "server.json"
@@ -100,8 +104,8 @@ def build_installer(exe: Path) -> Path:
     iscc = find_iscc()
     if iscc is None:
         sys.exit("Inno Setup 6이 없습니다: winget install JRSoftware.InnoSetup")
-    version = (BUILD_DIR / "build_version.txt").read_text(encoding="utf-8").strip()
-    subprocess.run([str(iscc), f"/DAppVersion={version}", f"/DSourceExe={exe}", f"/DOutputDir={DIST_DIR}",
+    # 설치 프로그램에 보이는 버전은 배포 버전 (S-072). 커밋은 exe 안 build_version.txt에 따로 있다
+    subprocess.run([str(iscc), f"/DAppVersion={APP_VERSION}", f"/DSourceExe={exe}", f"/DOutputDir={DIST_DIR}",
                     "/Qp", str(ISS)], check=True)
     out = DIST_DIR / f"{APP_NAME}-Setup.exe"
     print(f"설치 프로그램: {out} ({out.stat().st_size / 1e6:.0f} MB)")

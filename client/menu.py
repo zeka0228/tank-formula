@@ -2127,6 +2127,13 @@ class Shell(Entity):
         self.social = None
         self.social_key: tuple | None = None   # 지금 친구 연결의 (주소, 포트, 닉네임, 세션)
         self.social_state = SocialState()
+        # 새 버전 확인 (S-072): 설치한 exe로 켰을 때만 GitHub에 묻는다. 기다리지 않고 다른 스레드에서 하며,
+        # 오프라인이면 조용히 넘어간다. 새 버전이 있으면 메인 화면 위에 업데이트 창을 띄운다
+        from client import updater
+        self.updater = updater.UpdateChecker()
+        self.update_prompt = None
+        if updater.should_check():
+            self.updater.start_check()
         # 로그인하지 않았으면 계정 화면부터 (회원가입 / 로그인, "나중에"로 홈)
         self.show_menu("home" if self.cfg.nickname and self.cfg.session else "account", notice=notice)
 
@@ -2158,6 +2165,14 @@ class Shell(Entity):
         if self._pending is not None:
             job, self._pending = self._pending, None
             job()
+        # 업데이트 창은 메인 화면에서만 띄운다 (대전 중에 확인이 끝나면 메인 화면으로 돌아왔을 때)
+        if self.updater.state == "available" and self.update_prompt is None and isinstance(self.view, MainMenu):
+            self._show_update_prompt()
+
+    def _show_update_prompt(self) -> None:
+        """새 버전 안내 창 (S-072). 업데이트를 누르면 받아서 설치 프로그램을 띄우고 게임을 끝낸다."""
+        from client.update_view import UpdatePrompt
+        self.update_prompt = UpdatePrompt(self.updater, on_quit=self.quit)
 
     # 친구 연결 (S-071) ---------------------------------------------------------------
     def _social_tick(self) -> None:

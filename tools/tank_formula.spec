@@ -43,7 +43,7 @@ hiddenimports += collect_submodules("sympy", filter=lambda name: ".tests" not in
 # 게임 모듈은 main.py가 모드별로 함수 안에서 import하므로 명시한다
 for package in ("core", "client", "net"):
     hiddenimports += collect_submodules(package)
-hiddenimports += ["session", "applog", "apppaths", "singleton"]
+hiddenimports += ["session", "applog", "apppaths", "singleton", "appversion"]
 
 a = Analysis(
     [str(ROOT / "main.py")],
