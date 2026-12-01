@@ -354,8 +354,9 @@ class RemoteSession(Session):
         """가장 최근 왕복 지연 (초)."""
         return self.net.rtt
 
-    def close(self) -> None:
-        self.net.close()
+    def close(self, leave: bool = True) -> None:
+        """연결을 닫는다. leave면 스스로 나간다고 먼저 알린다 (판 중이면 상대가 바로 승리, B-024)."""
+        self.net.close(leave)
 
     # Session 인터페이스 ----------------------------------------------------------
     @property
