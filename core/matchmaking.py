@@ -84,6 +84,8 @@ class Ticket:
     level: int
     waited: float        # 기다린 시간 (초)
     same_level: bool = False   # 레벨이 같은 사람하고만 묶기 (S-059)
+    party: Hashable = None     # 파티 (S-071). 같은 값의 사람은 모두 한 판, 같은 팀에 들어간다. None이면 혼자
+    party_size: int = 1        # 그 파티의 인원 (대기열에 다 모인 파티만 넘긴다)
 
 
 @dataclass(frozen=True)
@@ -129,15 +131,45 @@ def mmr_tolerance(t: Ticket) -> float:
     return base + STEP_MMR * steps
 
 
+def _units(group: Sequence[Ticket]) -> list[tuple[float, int]]:
+    """폭을 잴 단위 (MMR, 레벨). 혼자 온 사람은 그대로, 파티는 한 단위로 (MMR 평균, 가장 낮은 레벨).
+
+    파티는 친구끼리 스스로 모인 것이라, 파티 안의 실력 차이로 매칭이 막히지 않게 한다 (S-071).
+    """
+    units: list[tuple[float, int]] = []
+    parties: dict[Hashable, list[Ticket]] = {}
+    for t in group:
+        if t.party is None:
+            units.append((t.mu, t.level))
+        else:
+            parties.setdefault(t.party, []).append(t)
+    for members in parties.values():
+        units.append((sum(t.mu for t in members) / len(members), min(t.level for t in members)))
+    return units
+
+
+def parties_whole(group: Sequence[Ticket]) -> bool:
+    """판 안의 파티가 모두 빠짐없이 들어왔는지 (파티 일부만 판에 들어가면 안 된다)."""
+    count: dict[Hashable, int] = {}
+    for t in group:
+        if t.party is not None:
+            count[t.party] = count.get(t.party, 0) + 1
+    return all(count[t.party] == t.party_size for t in group if t.party is not None)
+
+
 def feasible(group: Sequence[Ticket]) -> bool:
     """판으로 묶어도 되는지: MMR 폭과 레벨 폭이 가장 오래 기다린 사람의 허용 폭 이하.
 
     레벨 폭은 기존 레벨 매칭 규칙(progression.allowed_gap)을 그대로 쓴다. 판 레벨이 가장 낮은 사람
     기준이라 레벨 차가 크면 높은 사람이 해금한 함수를 못 쓰기 때문이다.
+    파티(S-071)는 모두 함께 들어와야 하고, 폭은 파티를 한 단위로 보고 잰다 (_units).
     """
+    if not parties_whole(group):
+        return False
     longest = max(group, key=lambda t: (t.waited, -t.sigma))
-    spread = max(t.mu for t in group) - min(t.mu for t in group)
-    lv_spread = max(t.level for t in group) - min(t.level for t in group)
+    units = _units(group)
+    spread = max(u[0] for u in units) - min(u[0] for u in units)
+    lv_spread = max(u[1] for u in units) - min(u[1] for u in units)
     # "레벨 다른 사람과 매칭하지 않기"를 켠 사람이 한 명이라도 있으면 그 판은 모두 같은 레벨이어야 한다 (S-059).
     # 켠 사람은 자기 약속이 지켜지고, 끈 사람은 같은 레벨인 켠 사람과도 묶일 수 있다
     lv_limit = 0 if any(t.same_level for t in group) else progression.allowed_gap(longest.waited)
@@ -170,12 +202,26 @@ def split_teams(group: Sequence[Ticket], mode: Mode) -> tuple[tuple[tuple[Ticket
     for mates in combinations(rest, mode.team_size - 1):
         a = (first, *mates)
         b = tuple(t for t in rest if t not in mates)
+        if not _party_together(a, b):
+            continue   # 파티를 두 팀으로 가르는 나누기는 고르지 않는다 (S-071)
         q = rating.quality([[rating.Rating(t.mu, t.sigma) for t in a], [rating.Rating(t.mu, t.sigma) for t in b]],
                            beta=beta)
         if best is None or q > best[1]:
             best = ((a, b), q)
-    assert best is not None
+    if best is None:
+        # 파티 때문에 나눌 수 없는 묶음 (예: 3명 파티). 품질 -1로 알려 group_cost가 버린다
+        return (tuple(group[:mode.team_size]), tuple(group[mode.team_size:])), -1.0
     return best
+
+
+def _party_together(*teams: Sequence[Ticket]) -> bool:
+    """같은 파티 사람이 모두 같은 팀에 있는지."""
+    where: dict[Hashable, int] = {}
+    for i, team in enumerate(teams):
+        for t in team:
+            if t.party is not None and where.setdefault(t.party, i) != i:
+                return False
+    return True
 
 
 def group_cost(group: Sequence[Ticket], mode: Mode) -> tuple[float, tuple[tuple[Ticket, ...], ...], float]:
@@ -183,6 +229,8 @@ def group_cost(group: Sequence[Ticket], mode: Mode) -> tuple[float, tuple[tuple[
     if not feasible(group):
         return _INF, (), 0.0
     teams, q = split_teams(group, mode)
+    if q < 0.0:
+        return _INF, (), 0.0
     return _cost_of(q), teams, q
 
 

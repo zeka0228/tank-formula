@@ -139,6 +139,7 @@ class Hello:
     room: str = ""               # 커스텀 방: ""이면 공개 매칭, "new"면 새 방 만들기, 그 밖에는 방 코드로 들어가기
     friendly_fire: bool = True   # 새 커스텀 방의 아군 피해 (팀전에서만 의미 있음)
     same_level: bool = False     # 공개 매칭에서 레벨이 같은 사람하고만 묶기 (S-059). 끄면 예전처럼 레벨 차를 넓혀 간다
+    party: str = ""              # 파티 매칭표 (S-071, party_go에서 받은 값). 있으면 파티원과 같은 팀으로 2대2 공개 매칭
 
 
 @dataclass(frozen=True)
@@ -331,6 +332,92 @@ class DebugRequest:
     session: str
     what: str
     query: str = ""
+
+
+# 친구와 초대 (19 친구와 초대, S-071) ------------------------------------------------------
+# 메뉴에 있는 동안 클라이언트는 게임 연결과 따로 "친구 연결"을 하나 열어 둔다. 첫 메시지가 social_login이고,
+# 그 뒤로는 아래 요청만 오간다. 친구 연결은 자리(Slot)를 차지하지 않으므로 매칭이나 판과 섞이지 않는다.
+
+
+@dataclass(frozen=True)
+class SocialLogin:
+    """친구 연결 열기. hello 대신 첫 메시지로 보낸다. 로그인 세션이 맞는 계정만 받는다.
+
+    답은 social {action: "social_login", ok}와 friends, party. 같은 계정의 예전 친구 연결은 호스트가 닫는다.
+    """
+
+    type: ClassVar[str] = "social_login"
+    nickname: str
+    session: str
+
+
+@dataclass(frozen=True)
+class PlayerSearch:
+    """다른 플레이어 검색 (닉네임 일부, 대소문자 무시). 답은 player_list. 개발자 조회와 달리 누구나 쓴다."""
+
+    type: ClassVar[str] = "player_search"
+    query: str
+
+
+@dataclass(frozen=True)
+class FriendRequest:
+    """친구 요청 보내기. 상대가 먼저 나에게 요청해 두었으면 바로 친구가 된다."""
+
+    type: ClassVar[str] = "friend_request"
+    nickname: str
+
+
+@dataclass(frozen=True)
+class FriendReply:
+    """받은 친구 요청에 답하기 (accept가 False면 거절)."""
+
+    type: ClassVar[str] = "friend_reply"
+    nickname: str
+    accept: bool
+
+
+@dataclass(frozen=True)
+class FriendRemove:
+    """친구 끊기, 또는 내가 보낸 요청 취소."""
+
+    type: ClassVar[str] = "friend_remove"
+    nickname: str
+
+
+@dataclass(frozen=True)
+class InviteSend:
+    """친구 초대. kind가 "party"면 팀(파티)으로 부르기 (함께 2대2 공개 매칭),
+    "room"이면 내 커스텀 방(친선전, MMR·경험치 없음)으로 부르기. room에는 그 방 코드.
+    """
+
+    type: ClassVar[str] = "invite"
+    nickname: str
+    kind: str
+    room: str = ""
+
+
+@dataclass(frozen=True)
+class InviteReply:
+    """받은 초대에 답하기. invite_id는 invite_received의 id."""
+
+    type: ClassVar[str] = "invite_reply"
+    invite_id: int
+    accept: bool
+
+
+@dataclass(frozen=True)
+class PartyLeave:
+    """파티에서 나가기 (파티장이 나가면 다음 사람이 파티장)."""
+
+    type: ClassVar[str] = "party_leave"
+
+
+@dataclass(frozen=True)
+class PartyQueue:
+    """파티장이 파티 전원을 2대2 공개 매칭에 넣는다. 호스트는 파티원 모두에게 party_go를 보낸다."""
+
+    type: ClassVar[str] = "party_queue"
+    same_level: bool = False
 
 
 @dataclass(frozen=True)
@@ -695,6 +782,82 @@ class PlayerLeft:
     id: int                      # 탱크 id
 
 
+@dataclass(frozen=True)
+class SocialPlayer:
+    """검색 결과나 친구 목록의 한 사람 (S-071).
+
+    relation: "" 아무 관계 없음, "friend" 친구, "sent" 내가 요청을 보냄, "received" 상대가 나에게 요청함, "me" 나.
+    status: 친구일 때만 채운다. "offline", "online"(메뉴), "queue"(매칭 대기), "playing"(판 중). 남에게는 "".
+    """
+
+    nickname: str
+    level: int
+    mmr: int
+    color: int
+    intro: str
+    relation: str = ""
+    status: str = ""
+
+
+@dataclass(frozen=True)
+class SocialNotice:
+    """친구 연결 요청의 결과나 알림 한 줄 (S-071). action은 요청 type 또는 알림 종류."""
+
+    type: ClassVar[str] = "social"
+    action: str
+    ok: bool
+    code: str = ""
+    message: str = ""            # 한국어 안내 문구
+
+
+@dataclass(frozen=True)
+class PlayerList:
+    """player_search의 답 (최대 20명)."""
+
+    type: ClassVar[str] = "player_list"
+    query: str
+    players: tuple[SocialPlayer, ...]
+
+
+@dataclass(frozen=True)
+class FriendList:
+    """친구 목록 전체 (친구, 보낸 요청, 받은 요청). 관계나 접속 상태가 바뀔 때마다 통째로 보낸다."""
+
+    type: ClassVar[str] = "friends"
+    friends: tuple[SocialPlayer, ...]
+
+
+@dataclass(frozen=True)
+class InviteReceived:
+    """친구가 나를 초대했다. kind는 "party" 또는 "room". 답은 invite_reply(id)."""
+
+    type: ClassVar[str] = "invite_received"
+    id: int
+    sender: str
+    kind: str
+    room: str = ""
+    mode: str = ""               # room일 때 방 모드
+
+
+@dataclass(frozen=True)
+class PartyInfo:
+    """지금 내 파티 (S-071). members가 비면 파티 없음. 첫 사람이 파티장."""
+
+    type: ClassVar[str] = "party"
+    members: tuple[str, ...]
+    leader: str = ""
+
+
+@dataclass(frozen=True)
+class PartyGo:
+    """파티장이 2대2 공개 매칭을 시작했다. 클라이언트는 hello(mode, party=ticket)로 게임 연결을 연다."""
+
+    type: ClassVar[str] = "party_go"
+    ticket: str
+    mode: str = "team"
+    same_level: bool = False
+
+
 # ---------------------------------------------------------------------------
 # 묶음 타입과 등록표
 # ---------------------------------------------------------------------------
@@ -708,13 +871,15 @@ Event = Union[MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired, MatchO
 
 ClientMessage = Union[Hello, Ready, Drive, Aim, Turret, Repair, Fire, FlightDone, Ping, StatsRequest, HistoryRequest,
                       Signup, Login, ProfileUpdate, DevSetLevel, DebugRequest, Leave, RoomReady, RoomSettings,
-                      DevPlayersRequest, DevPlayerSet]
+                      SocialLogin, PlayerSearch, FriendRequest, FriendReply, FriendRemove, InviteSend, InviteReply,
+                      PartyLeave, PartyQueue, DevPlayersRequest, DevPlayerSet]
 HostMessage = Union[
     Welcome, MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired,
     MatchOver, Pong, ErrorMsg, Profile, Stats, QueueStatus, Reward, History, Account, RoomInfo, PlayerLeft,
     ModuleState,
     ItemsUpdate,
     DebugData,
+    SocialNotice, PlayerList, FriendList, InviteReceived, PartyInfo, PartyGo,
     DevPlayerList,
 ]
 Message = Union[ClientMessage, HostMessage]

@@ -36,7 +36,8 @@ RTT_KEEP = 50               # 최근 왕복 지연을 몇 개 보관할지
 LEAVE_TIMEOUT = 0.5         # 닫기 전에 leave를 보내며 기다리는 최대 시간 (초)
 
 # 호스트가 이 오류를 보내면 다시 접속해도 소용없으므로 재접속하지 않는다
-FATAL_ERRORS = frozenset({"version", "bad_token", "full", "bad_name", "name_taken", "bad_hello", "login_required"})
+FATAL_ERRORS = frozenset({"version", "bad_token", "full", "bad_name", "name_taken", "bad_hello", "login_required",
+                          "party_cancel", "bad_party"})
 
 
 async def open_stream(host: str, port: int, timeout: float = CONNECT_TIMEOUT
@@ -67,7 +68,7 @@ class NetClient:
 
     def __init__(self, host: str, port: int, name: str = "플레이어", version: str = "dev",
                  token: str | None = None, session: str | None = None, mode: str = "",
-                 room: str = "", friendly_fire: bool = True, same_level: bool = False):
+                 room: str = "", friendly_fire: bool = True, same_level: bool = False, party: str = ""):
         self.host = host
         self.port = port
         self.name = name
@@ -78,6 +79,7 @@ class NetClient:
         self.room = room                   # 커스텀 방: "" 공개 매칭, "new" 새 방, 그 밖에는 방 코드
         self.friendly_fire = friendly_fire # 새 커스텀 방의 아군 피해
         self.same_level = same_level       # 공개 매칭에서 같은 레벨하고만 (S-059)
+        self.party = party                 # 파티 매칭표 (S-071, 친구 연결의 party_go에서 받음)
         self.player_id: int | None = None
         self.inbox: queue.Queue[tuple[float, Message | NetStatus]] = queue.Queue()
         self.rtts: deque[float] = deque(maxlen=RTT_KEEP)   # 왕복 지연 (초)
@@ -208,7 +210,8 @@ class NetClient:
         ping_task: asyncio.Task | None = None
         try:
             self._out.put_nowait(Hello(self.name, self.version, self.token, self.session,
-                                          self.mode, self.room, self.friendly_fire, self.same_level))
+                                          self.mode, self.room, self.friendly_fire, self.same_level,
+                                          self.party))
             while True:
                 try:
                     _, msg = await read_message(reader)
