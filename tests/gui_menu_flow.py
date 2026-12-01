@@ -349,6 +349,12 @@ def main() -> int:
     m.open("match")
     step(2)
     assert m.match_btn.enabled
+    # B-018: 같은 메인 화면에서 매칭 화면을 다시 열어도 멈추지 않는다 (지워진 아군 피해 버튼 참조)
+    m.open("home")
+    step(1)
+    m.open("match")
+    step(2)
+    assert m.match_btn.enabled and m.ff_btn is not None
     # 4-1. 커스텀 방 (S-034): 2대2를 골라 방을 만들고 코드 안내를 확인한 뒤 나간다
     m._pick_mode("team")
     assert m.ff_btn.enabled, "2대2에서 아군 피해 버튼이 꺼져 있다"
