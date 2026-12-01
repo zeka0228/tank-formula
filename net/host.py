@@ -99,7 +99,17 @@ ROOM_CODE_LEN = 4
 
 
 def code_version() -> str:
-    """git 커밋 앞 7자리. git이 없거나 저장소가 아니면 'unknown'."""
+    """git 커밋 앞 7자리. git이 없거나 저장소가 아니면 'unknown'.
+
+    exe로 켰으면 git을 부르지 않고 빌드할 때 묶어 둔 build_version.txt를 읽는다
+    (exe 옆에는 저장소가 없고, 창 모드 exe에서 git을 부르면 콘솔 창이 잠깐 뜨기 때문, tools/build_exe.py).
+    """
+    from apppaths import FROZEN, RES_ROOT
+    if FROZEN:
+        try:
+            return (RES_ROOT / "build_version.txt").read_text(encoding="utf-8").strip() or "unknown"
+        except OSError:
+            return "unknown"
     try:
         out = subprocess.run(
             ["git", "rev-parse", "--short=7", "HEAD"],

@@ -34,7 +34,10 @@ import traceback
 from pathlib import Path
 from typing import Any, Callable, TextIO
 
-ROOT = Path(__file__).resolve().parent
+from apppaths import APP_ROOT
+
+# 로그는 쓰기 위치에 둔다: 저장소 루트, exe로 켰으면 exe 옆 (apppaths)
+ROOT = APP_ROOT
 DEFAULT_LOG_DIR = ROOT / "logs"
 MAX_BYTES = 2_000_000           # 파일 하나 최대 크기
 BACKUP_COUNT = 5                # 넘긴 파일 보관 개수 (.1.txt ~ .5.txt)
