@@ -1,4 +1,4 @@
-"""켤 때 업데이트 확인 (S-070, client/updater.py). 네트워크 없이 opener를 바꿔 끼워 검사한다."""
+"""켤 때 업데이트 확인 (S-072, client/updater.py). 네트워크 없이 opener를 바꿔 끼워 검사한다."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""켤 때 뜨는 업데이트 창 (S-070). test_updater.py의 test_gui_update_prompt가 별도 프로세스로 실행한다.
+"""켤 때 뜨는 업데이트 창 (S-072). test_updater.py의 test_gui_update_prompt가 별도 프로세스로 실행한다.
 
 GitHub 대신 가짜 opener를 끼워 '최신 Release v9.0'이 있다고 치고 실제 Ursina 창에서 흐름을 따라 한다.
 1. 메인 화면이 뜬 뒤 업데이트 창이 뜬다

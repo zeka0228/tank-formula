@@ -13,7 +13,7 @@ dist/TankFormula.exe 하나만 옮기면 된다. 더블클릭하면 메인 화�
   GitHub Release에 올려 README의 원클릭 다운로드 링크로 받는다.
 - net/server_cert.pem: EC2 서버의 공개 인증서. 클라이언트는 이것 하나만 믿고 TLS로 붙는다 (net/tls.py, S-056).
   없으면 EC2에 붙을 수 없으므로 빌드를 멈춘다. scripts/ec2/setup-tls.ps1이 서버에서 받아 온다.
-- 배포 버전(appversion.APP_VERSION, S-070): 설치 프로그램 버전으로 쓰고, 게임은 켤 때 GitHub 최신 Release 태그와
+- 배포 버전(appversion.APP_VERSION, S-072): 설치 프로그램 버전으로 쓰고, 게임은 켤 때 GitHub 최신 Release 태그와
   비교해 업데이트 창을 띄운다. 새 Release를 올리기 전에 이 값을 태그와 같게 올린다 (예: 태그 v1.2 → "1.2").
 - 빌드 결과(build/, dist/)는 커밋하지 않는다 (.gitignore).
 """
@@ -104,7 +104,7 @@ def build_installer(exe: Path) -> Path:
     iscc = find_iscc()
     if iscc is None:
         sys.exit("Inno Setup 6이 없습니다: winget install JRSoftware.InnoSetup")
-    # 설치 프로그램에 보이는 버전은 배포 버전 (S-070). 커밋은 exe 안 build_version.txt에 따로 있다
+    # 설치 프로그램에 보이는 버전은 배포 버전 (S-072). 커밋은 exe 안 build_version.txt에 따로 있다
     subprocess.run([str(iscc), f"/DAppVersion={APP_VERSION}", f"/DSourceExe={exe}", f"/DOutputDir={DIST_DIR}",
                     "/Qp", str(ISS)], check=True)
     out = DIST_DIR / f"{APP_NAME}-Setup.exe"
