@@ -305,6 +305,8 @@ class MainMenu(Entity):
         self.chip_name = label(ui, "", W - 48 - cw + 70, 52, scale=0.8)
         self.chip_xp = label(ui, "", W - 68, 52, scale=0.66, col=theme.ACCENT_DARK, origin=(0.5, 0))
         self.chip_bar = XpBarView(ui, W - 48 - cw + 70, 84, cw - 90, 10)
+        # 접속 대상 한 줄 (S-051): EC2에 붙었는지, EC2가 응답하지 않아 로컬 서버로 왔는지
+        self.conn_label = label(ui, "", W - 48, 124, scale=0.6, col=theme.TEXT_SUB, origin=(0.5, 0))
         self._refresh_header()
 
     def _refresh_header(self) -> None:
@@ -318,6 +320,8 @@ class MainMenu(Entity):
         avatar(self.chip_root, W - 48 - 380 + 38, 70, 46, cfg.nickname if self.logged_in else "", cfg.color)
         self.chip_xp.text = mm.xp_text(cfg.xp)
         self.chip_bar.set_ratio(bar.ratio)
+        self.conn_label.text = self.shell.connection_text()
+        self.conn_label.color = theme.ACCENT_DARK if cfg.target == "ec2" else theme.TEXT_SUB
 
     # 화면 전환 ------------------------------------------------------------------
     def open(self, key: str, sound: bool = True) -> None:
@@ -484,7 +488,8 @@ class MainMenu(Entity):
         label(root, "MMR", x + 630, TOP + 230, scale=0.7, col=theme.TEXT_SUB)
         self.mmr_label = label(root, str(cfg.mmr), x + 630, TOP + 266, scale=1.1)
         label(root, "호스트", x + 830, TOP + 230, scale=0.7, col=theme.TEXT_SUB)
-        label(root, f"{cfg.host}:{cfg.port}", x + 830, TOP + 266, scale=1.1)
+        host_text = "이 PC (로컬)" if cfg.target == "local" else f"{cfg.host}:{cfg.port}"
+        label(root, host_text, x + 830, TOP + 266, scale=1.1)
         make_button(root, "바꾸기", W - 48 - 40 - 70, TOP + 266, 140, 46, on_click=lambda: self.open("account"),
                     primary=False, text_scale=0.8)
         self.online_status = label(root, "", x, TOP + 335, scale=0.95, col=theme.ACCENT_DARK, wordwrap=80)
@@ -1047,12 +1052,15 @@ class MainMenu(Entity):
             self._say(res.message or res.code)
             return
         cfg = self.cfg
-        if res.nickname != cfg.nickname:
-            cfg.xp = 0                     # 다른 계정: 호스트에서 다시 받는다
+        host, port = self._pending_addr
+        before = (cfg.nickname, cfg.host, cfg.port)
+        # 같은 PC 주소면 로컬 계정, 아니면 EC2 계정으로 기억한다 (S-051, 대상마다 계정이 따로)
+        cfg.use_target("local" if host.strip().lower() in mm.LOOPBACK else "ec2", host, port)
+        if (res.nickname, host, port) != before:
+            cfg.xp = 0                     # 다른 계정이나 다른 호스트: 호스트에서 다시 받는다
             self.shell.history = None
         cfg.nickname = res.nickname
         cfg.session = res.session
-        cfg.host, cfg.port = self._pending_addr
         cfg.save()
         self._refresh_header()
         self.shell.audio.play("click")
@@ -1399,10 +1407,24 @@ class Shell(Entity):
     프로필과 대전 기록(history)도 여기서 받아 두고, 메인 화면이 다시 만들어져도 유지한다.
     """
 
-    def __init__(self, cfg: mm.ClientConfig | None = None):
+    def __init__(self, cfg: mm.ClientConfig | None = None, target=None, local_server=None):
+        """target: net.endpoint.Target (EC2냐 로컬이냐, S-051). None이면 설정 파일의 주소를 그대로 쓴다 (테스트).
+
+        local_server: 이 프로세스가 띄운 net.endpoint.LocalServer. 창을 닫을 때 멈춘다.
+        """
         super().__init__(eternal=True)
         from client import dev_update
         self.cfg = cfg if cfg is not None else mm.ClientConfig.load()
+        self.target = target
+        self.local_server = local_server
+        notice = None
+        if target is not None:
+            self.cfg.use_target(target.kind, target.host, target.port)
+            self.cfg.save()
+            if target.kind == "local":
+                notice = target.reason
+                if local_server is not None and local_server.error:
+                    notice = f"{target.reason}. {local_server.error} (로컬 대전은 할 수 있습니다)"
         self.dev = dev_update.is_dev_mode()
         self.audio = audio.AudioPlayer()
         if self.cfg.muted and not self.audio.muted:
@@ -1422,7 +1444,16 @@ class Shell(Entity):
         self._done_jobs: list = []            # 계정 요청 스레드가 넣는 (done, 결과)
         self._pending: Callable[[], None] | None = None
         # 로그인하지 않았으면 계정 화면부터 (회원가입 / 로그인, "나중에"로 홈)
-        self.show_menu("home" if self.cfg.nickname and self.cfg.session else "account")
+        self.show_menu("home" if self.cfg.nickname and self.cfg.session else "account", notice=notice)
+
+    def connection_text(self) -> str:
+        """머리 줄에 보여 줄 접속 대상 한 줄."""
+        cfg = self.cfg
+        if cfg.target == "local":
+            return "● 로컬 서버 (이 PC) · EC2 없이 실행 중"
+        if cfg.target == "ec2":
+            return f"● EC2 서버 {cfg.host}:{cfg.port}"
+        return f"호스트 {cfg.host}:{cfg.port}"
 
     def update(self) -> None:
         while self._done_jobs:
@@ -1566,14 +1597,55 @@ class Shell(Entity):
 
     def quit(self) -> None:
         self._clear()
+        self.stop_local_server()
         application.quit()
 
+    def stop_local_server(self) -> None:
+        """이 프로세스가 띄운 로컬 서버를 멈추고 DB를 닫는다 (S-051)."""
+        if self.local_server is not None:
+            self.local_server.stop()
+            self.local_server = None
 
-def run_menu(size: tuple[int, int] = (1600, 900)) -> None:
-    """창을 열고 메인 화면부터 시작한다. 창을 닫으면 돌아온다."""
+
+def pick_target(cfg: mm.ClientConfig, server: str | None = None, offline: bool | None = None):
+    """EC2가 응답하면 EC2, 아니면 로컬 서버를 띄워 고른다 (S-051). (Target, LocalServer 또는 None)."""
+    from net import endpoint
+    target = endpoint.target_from_env(saved=cfg.saved_ec2(), override=server, offline=offline)
+    local = None
+    if target.kind == "local":
+        local = endpoint.LocalServer(port=target.port)
+        local.start()
+    return target, local
+
+
+def run_menu(size: tuple[int, int] = (1600, 900), server: str | None = None, offline: bool | None = None) -> None:
+    """창을 열고 메인 화면부터 시작한다. 창을 닫으면 돌아온다.
+
+    EC2 확인(최대 약 1.5초)은 창을 만드는 동안 다른 스레드에서 한다.
+    """
+    import atexit
+    import logging
+
+    cfg = mm.ClientConfig.load()
+    picked: dict = {}
+
+    def work():
+        try:
+            picked["value"] = pick_target(cfg, server, offline)
+        except Exception:            # 고르기에 실패해도 게임은 연다 (설정 파일의 주소 그대로)
+            logging.getLogger(__name__).exception("접속 대상 고르기 실패")
+
+    worker = threading.Thread(target=work, name="pick-target", daemon=True)
+    worker.start()
     app = Ursina(title="수식 탱크 대전", size=size, borderless=False, development_mode=False)
     setup_korean_font()
     winime.disable_ime(winime.game_window_handle())   # B-008
     window.color = color.rgb32(*theme.SKY_HORIZON)
-    Shell()
+    worker.join(10)
+    target, local = picked.get("value", (None, None))
+    if target is not None:
+        logging.getLogger(__name__).info("접속 대상: %s %s:%d (%s)", target.kind, target.host, target.port,
+                                         target.reason)
+    shell = Shell(cfg, target=target, local_server=local)
+    atexit.register(shell.stop_local_server)        # 창의 X로 닫아도 DB를 닫는다
     app.run()
