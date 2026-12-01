@@ -75,7 +75,7 @@ EXPLODING_KINDS = frozenset({"tank", "terrain", "timeout", "broken", "obstacle"}
 # 비용 이월 (17 · 2절): 이번 발에서 남긴 비용의 절반을 다음 자기 턴 한도에 더한다
 CARRY_MAX = 10              # 이월 상한. 레벨 한도의 절반을 넘지 않는다 (carry_limit)
 
-# 판 설정 기본값(S-067)은 위 상수와 같아야 공개 매칭 규칙이 그대로다
+# 판 설정 기본값(S-068)은 위 상수와 같아야 공개 매칭 규칙이 그대로다
 assert (DEFAULT_SETTINGS.hp, DEFAULT_SETTINGS.fuel, DEFAULT_SETTINGS.turn_time) == \
     (MAX_HP, FUEL_PER_TURN, TURN_TIME_LIMIT), "match_settings.DEFAULT와 rules 상수가 어긋남"
 
@@ -117,7 +117,7 @@ class GameState:
     next_item: int = 0                         # 다음에 떨어질 아이템의 id
     # 아래는 17 공중 장애물과 궤적 보상에서 추가
     carry: tuple[int, ...] = ()                # 탱크별 다음 자기 턴에 더해질 비용 이월 (비어 있으면 모두 0)
-    # 아래는 S-067 커스텀 방 판 설정에서 추가 (공개 매칭은 기본값 = 위 상수들)
+    # 아래는 S-068 커스텀 방 판 설정에서 추가 (공개 매칭은 기본값 = 위 상수들)
     settings: MatchSettings = DEFAULT_SETTINGS  # 턴 시간, 비용 한도, 연료, 체력
 
     def tank(self, tank_id: int) -> TankState:
@@ -165,7 +165,7 @@ def carry_limit(level_id: int, base_cap: int | None = None) -> int:
     """레벨의 비용 이월 상한 = min(CARRY_MAX, 기본 한도의 절반).
 
     레벨 1(한도 8)에 +10을 얹으면 한도가 두 배가 넘어 레벨 차이가 무너지므로 절반으로 묶는다.
-    base_cap: 커스텀 방에서 비용 한도를 바꿨으면 그 값 (S-067). None이면 레벨 기본 한도.
+    base_cap: 커스텀 방에서 비용 한도를 바꿨으면 그 값 (S-068). None이면 레벨 기본 한도.
     """
     cap = base_cap if base_cap else levels.get_level(level_id).cost_cap
     return min(CARRY_MAX, cap // 2)
@@ -182,7 +182,7 @@ def next_carry(level_id: int, cap: int, cost: int, base_cap: int | None = None) 
 
 
 def level_spec(state: GameState) -> LevelSpec:
-    """이 판의 레벨 규칙. 커스텀 방에서 비용 한도를 바꿨으면(S-067) 그 한도로 바꿔 끼운다.
+    """이 판의 레벨 규칙. 커스텀 방에서 비용 한도를 바꿨으면(S-068) 그 한도로 바꿔 끼운다.
 
     포신 파손과 비용 이월은 여기에 넣지 않는다 (턴마다 따로 더하고 뺀다).
     """
@@ -307,7 +307,7 @@ def new_match(seed: int, level_id: int, names: list[str], teams: tuple[int, ...]
     모든 플레이어가 ready를 보내면 match_start와 turn이 나온다.
     teams: 탱크별 팀 번호 (0부터 빈틈없이, 팀이 2개 이상). None이나 빈 값이면 개인전.
     friendly_fire: False면 같은 팀에는 피해가 없다 (S-032, 공개 팀전 기본은 True).
-    settings: 커스텀 방의 판 설정 (S-067). 체력과 연료로 탱크를 만들고, 턴 시간과 비용 한도는 판 내내 쓴다.
+    settings: 커스텀 방의 판 설정 (S-068). 체력과 연료로 탱크를 만들고, 턴 시간과 비용 한도는 판 내내 쓴다.
         settings.level은 여기서 보지 않는다 (판 레벨은 level_id로 이미 정해서 넘긴다).
     """
     if len(names) < 2:
@@ -415,7 +415,7 @@ def _on_ready(state: GameState, pid: int, now: float) -> tuple[GameState, list[E
 
 
 def match_start_event(state: GameState) -> MatchStart:
-    """지금 상태의 match_start. 판 설정(S-067)은 기본값이 아닐 때만 의미가 있지만 늘 같이 보낸다."""
+    """지금 상태의 match_start. 판 설정(S-068)은 기본값이 아닐 때만 의미가 있지만 늘 같이 보낸다."""
     return MatchStart(state.seed, state.level_id, state.tanks, state.turn_player, state.teams,
                       state.friendly_fire, state.settings)
 
@@ -532,7 +532,7 @@ def _on_fire(state: GameState, cmd: Fire, now: float) -> tuple[GameState, list[E
     if rejected:
         return state, rejected
 
-    level = level_spec(state)   # 커스텀 방에서 바꾼 비용 한도 (S-067)
+    level = level_spec(state)   # 커스텀 방에서 바꾼 비용 한도 (S-068)
     base_cap = level.cost_cap
     if "barrel" in state.effects:
         # 포신 파손: 이번 턴 비용 한도가 줄어든다 (14 · 6절). 호스트가 검사하므로 우회할 수 없다

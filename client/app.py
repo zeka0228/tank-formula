@@ -566,7 +566,7 @@ class GameClient(Entity):
         self.level = get_level_or_none(state.level_id)
         cap = getattr(getattr(state, "settings", None), "cost_cap", 0)
         if self.level is not None and cap:
-            self.level = replace(self.level, cost_cap=cap)   # 커스텀 방에서 바꾼 비용 한도 (S-067)
+            self.level = replace(self.level, cost_cap=cap)   # 커스텀 방에서 바꾼 비용 한도 (S-068)
         self.terrain = Terrain.for_level(state.seed, state.level_id)
         grid = self.terrain.grid()
         if self.terrain_view is not None:

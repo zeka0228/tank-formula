@@ -140,7 +140,7 @@ def templates_for(level_id: int, skill: Skill) -> list[Template]:
 
 def cost_cap(state: GameState, tank_id: int) -> int:
     """이번 턴 이 탱크의 실제 비용 한도 (rules._on_fire와 같은 계산: 포신 파손 → 이월)."""
-    cap = rules.level_spec(state).cost_cap   # 커스텀 방 비용 한도(S-067)도 같이 따른다
+    cap = rules.level_spec(state).cost_cap   # 커스텀 방 비용 한도(S-068)도 같이 따른다
     if "barrel" in state.effects and state.turn_player == tank_id:
         cap = armor.damaged_cost_cap(cap)
     return cap + rules.carry_of(state, tank_id)

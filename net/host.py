@@ -339,7 +339,7 @@ class Room:
         self.ranked = ranked                  # False면 커스텀 방 (MMR, 경험치 없음)
         self.friendly_fire = friendly_fire
         self.code = code                      # 커스텀 방 코드 (공개 매칭은 None)
-        self.settings = settings              # 판 설정 (커스텀 방에서 방장이 고른 것, S-067)
+        self.settings = settings              # 판 설정 (커스텀 방에서 방장이 고른 것, S-068)
         self.state: GameState | None = None
         self.match_id: Any = None             # Store가 준 판 id
         self.over_at: float | None = None     # match_over를 보낸 시각
@@ -350,7 +350,7 @@ class Room:
 class Lobby:
     """커스텀 방의 대기실 (S-034). 코드를 아는 사람만 들어온다.
 
-    정원이 차고 모두 준비 완료(room_ready)를 누르면 판(Room)이 된다 (S-067). 그 전까지 방장은
+    정원이 차고 모두 준비 완료(room_ready)를 누르면 판(Room)이 된다 (S-068). 그 전까지 방장은
     판 설정(턴 시간, 레벨, 비용 한도, 연료, 체력)을 바꿀 수 있고, 설정이 바뀌면 모두의 준비가 풀린다.
 
     slots의 순서가 들어온 순서이자 판의 자리 순서다. 팀전이면 1, 3번째가 A팀, 2, 4번째가 B팀.
@@ -852,7 +852,7 @@ class Host:
     def _lobby_changed(self, lobby: Lobby) -> None:
         """커스텀 방 인원, 준비, 설정이 바뀌었다.
 
-        비었으면 없애고, 정원이 차고 모두 준비 완료면 판을 열고(S-067), 아니면 모두에게 안내한다.
+        비었으면 없애고, 정원이 차고 모두 준비 완료면 판을 열고(S-068), 아니면 모두에게 안내한다.
         """
         if not lobby.slots:
             self.lobbies.pop(lobby.code, None)
@@ -885,7 +885,7 @@ class Host:
                               code=lobby.code, settings=lobby.settings, level_id=lobby.level_id())
 
     def _room_message(self, slot: Slot, msg: RoomReady | RoomSettings) -> None:
-        """커스텀 방 대기실의 준비 완료와 설정 바꾸기 (S-067)."""
+        """커스텀 방 대기실의 준비 완료와 설정 바꾸기 (S-068)."""
         lobby = slot.lobby
         if lobby is None or slot.conn is None:
             if slot.conn is not None:
@@ -1112,7 +1112,7 @@ class Host:
                      level_id: int | None = None) -> None:
         """group(자리 순서)으로 방을 만들고 판을 연다. 미리 받은 ready를 적용한다. quality는 매칭 품질 (기록용).
 
-        settings, level_id: 커스텀 방에서 방장이 고른 판 설정과 레벨 (S-067). 공개 매칭은 기본값과 자동 레벨.
+        settings, level_id: 커스텀 방에서 방장이 고른 판 설정과 레벨 (S-068). 공개 매칭은 기본값과 자동 레벨.
         """
         for s in group:
             if s in self.queue:
@@ -1199,7 +1199,7 @@ class Host:
             self._spawn(self._send_debug(msg, conn))
             return
         if isinstance(msg, (RoomReady, RoomSettings)):
-            self._room_message(slot, msg)   # 커스텀 방 대기실 (S-067)
+            self._room_message(slot, msg)   # 커스텀 방 대기실 (S-068)
             return
         # 여기부터 Command. player_id는 접속별 id로 덮어쓴다 (클라이언트 값을 믿지 않음, S-001)
         cmd: Command = replace(msg, player_id=slot.id)
@@ -1569,7 +1569,7 @@ class Host:
 def _canonical(cmd: Fire, level_id: int, cost_cap: int = 0) -> tuple[str, str, str]:
     """승인된 발사의 정규화 식. rules가 이미 검사했으므로 다시 컴파일해도 같은 결과다 (캐시됨).
 
-    한도 검사는 이미 끝났으므로, 포신 파손, 이월, 커스텀 비용 한도(S-067)에 걸리지 않게 넉넉히 연다.
+    한도 검사는 이미 끝났으므로, 포신 파손, 이월, 커스텀 비용 한도(S-068)에 걸리지 않게 넉넉히 연다.
     """
     from core import formula, levels
     try:

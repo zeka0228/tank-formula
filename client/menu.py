@@ -49,7 +49,7 @@ PX = theme.PX
 MENU_SEED = 20261130      # 메인 화면 배경 지형 시드 (늘 같은 풍경)
 CONNECT_TIMEOUT = 10.0    # 온라인 접속을 기다리는 최대 시간 (초)
 TOP = 130                 # 제목 줄 아래, 화면 본문이 시작하는 높이 (px)
-ROOM_ROW = 58             # 커스텀 방 대기실 판의 줄 간격 (px, S-067)
+ROOM_ROW = 58             # 커스텀 방 대기실 판의 줄 간격 (px, S-068)
 HISTORY_ROWS = 10         # 대전 기록 화면에 보이는 줄 수
 HOME_ROWS = 5             # 홈 화면 '최근 대전'에 보이는 줄 수
 TILE_STEP = 92            # 홈 화면 메뉴 칸 한 줄 높이 (칸 80 + 틈 12, px)
@@ -561,7 +561,7 @@ class MainMenu(Entity):
         label(root, "서버", x + 830, TOP + 230, scale=0.7, col=theme.TEXT_SUB)
         label(root, mm.server_text(cfg, self.shell.dev), x + 830, TOP + 266, scale=1.1)
         # 아래쪽(접속 안내, 공개 매칭, 커스텀 방 만들기)은 한 묶음이다. 커스텀 방 대기실에 들어가면 이 묶음을
-        # 숨기고 같은 자리에 대기실 판(준비 완료, 판 설정)을 그린다 (S-067)
+        # 숨기고 같은 자리에 대기실 판(준비 완료, 판 설정)을 그린다 (S-068)
         root_page = root
         root = self.match_lower = Entity(parent=root_page)
         self.room_root = None               # 커스텀 방 대기실 판 (방 안내를 받을 때마다 다시 그린다)
@@ -738,7 +738,7 @@ class MainMenu(Entity):
             s._handlers.remove(self.online_events.append)
             self.shell.start_online(s, list(self.online_events))
 
-    # 커스텀 방 대기실 (S-067) ----------------------------------------------------------
+    # 커스텀 방 대기실 (S-068) ----------------------------------------------------------
     def _show_room(self, s, info) -> None:
         """커스텀 방 대기실 판을 그린다: 왼쪽 판 설정(방장만 화살표), 오른쪽 참가자와 준비, 아래 버튼.
 

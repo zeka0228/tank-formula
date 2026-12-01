@@ -377,11 +377,11 @@ class RemoteSession(Session):
                 self._my_turret = (me.turret, me.elev)
 
     def room_ready(self, ready: bool) -> None:
-        """커스텀 방 대기실에서 준비 완료(True) / 준비 취소(False) (S-067)."""
+        """커스텀 방 대기실에서 준비 완료(True) / 준비 취소(False) (S-068)."""
         self.net.send(RoomReady(bool(ready)))
 
     def room_settings(self, settings) -> None:
-        """커스텀 방의 판 설정을 바꾼다 (방장만, S-067). 바뀐 값은 room 안내로 돌아온다."""
+        """커스텀 방의 판 설정을 바꾼다 (방장만, S-068). 바뀐 값은 room 안내로 돌아온다."""
         self.net.send(RoomSettings(settings))
 
     def request_stats(self) -> None:
@@ -446,7 +446,7 @@ class RemoteSession(Session):
                 turn_player=msg.turn_player, turn_no=0, phase="aim", ack_seqs=(0,) * n,
                 teams=tuple(msg.teams), friendly_fire=msg.friendly_fire, out_turn=(0,) * n,
                 team_last=(-1,) * ((max(msg.teams) + 1) if msg.teams else n),
-                settings=msg.settings,   # 커스텀 방 판 설정 (S-067): 최대 체력, 연료, 비용 한도, 턴 시간
+                settings=msg.settings,   # 커스텀 방 판 설정 (S-068): 최대 체력, 연료, 비용 한도, 턴 시간
             )
             self._pending.clear()
             self.queue_status = None

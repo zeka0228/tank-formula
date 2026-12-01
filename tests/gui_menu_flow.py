@@ -457,7 +457,7 @@ def main() -> int:
     info = m.online_session.room_info
     assert info is not None and info.mode == "team" and info.capacity == 4, info
     assert info.code in m.online_status.text + m.online_queue.text, m.online_status.text
-    # 4-2. 대기실 판 (S-067): 방장이 화살표로 턴 시간과 체력을 바꾸고 준비 완료를 누른다
+    # 4-2. 대기실 판 (S-068): 방장이 화살표로 턴 시간과 체력을 바꾸고 준비 완료를 누른다
     assert m.room_root is not None and not m.match_lower.enabled, "커스텀 방 대기실 판이 안 보인다"
     m._room_step("turn_time", -1)
     m._room_step("hp", 1)

@@ -235,7 +235,7 @@ def test_queue_and_room_lines():
 
 
 def test_room_lobby_rows():
-    """커스텀 방 대기실 (S-067): 설정 줄, 참가자 줄(빈 자리, 팀, 준비), 안내 글."""
+    """커스텀 방 대기실 (S-068): 설정 줄, 참가자 줄(빈 자리, 팀, 준비), 안내 글."""
     from core.match_settings import MatchSettings
     from core.protocol import RoomInfo
     info = RoomInfo(code="AB3K", mode="team", members=("cat", "dog", "fox"), capacity=4, owner="cat",

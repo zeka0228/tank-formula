@@ -1,4 +1,4 @@
-"""판 설정 (S-067): 고를 수 있는 값, 맞추기, 화살표 한 칸, 글자."""
+"""판 설정 (S-068): 고를 수 있는 값, 맞추기, 화살표 한 칸, 글자."""
 
 from core import match_settings as ms
 from core.match_settings import MatchSettings

@@ -68,7 +68,7 @@ def test_bad_mode_rejected(host_factory, sessions):
 
 
 def _all_ready(ss):
-    """커스텀 방 대기실에서 모두 준비 완료를 누른다 (S-067)."""
+    """커스텀 방 대기실에서 모두 준비 완료를 누른다 (S-068)."""
     for s in ss:
         s.room_ready(True)
 
@@ -87,7 +87,7 @@ def test_custom_room_create_and_join(host_factory, sessions):
     ss = [owner] + friends
     assert pump(ss, lambda: all(s.room_info is not None and len(s.room_info.members) == 4 for s in ss))
     time.sleep(0.2)
-    assert h.call(lambda: len(h.host.rooms)) == 0      # 정원이 차도 준비 전에는 시작하지 않는다 (S-067)
+    assert h.call(lambda: len(h.host.rooms)) == 0      # 정원이 차도 준비 전에는 시작하지 않는다 (S-068)
     _all_ready(ss)
     assert pump(ss, _started(ss))
     assert owner.state.teams == (0, 1, 0, 1) and owner.state.friendly_fire is False
@@ -126,7 +126,7 @@ def test_custom_lobby_owner_leaves(host_factory, sessions):
 
 
 def test_custom_room_ready_and_settings(host_factory, sessions):
-    """S-067: 방장만 설정을 바꾸고, 설정이 바뀌면 준비가 풀리며, 모두 준비하면 그 설정으로 시작한다."""
+    """S-068: 방장만 설정을 바꾸고, 설정이 바뀌면 준비가 풀리며, 모두 준비하면 그 설정으로 시작한다."""
     from core.match_settings import MatchSettings
     h = host_factory(keep=True, level_id=None)
     a = sessions(h.port, "boss", room="new")

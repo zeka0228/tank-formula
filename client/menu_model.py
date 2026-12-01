@@ -472,7 +472,7 @@ def queue_line(q) -> str:
 
 @dataclass(frozen=True)
 class RoomSeat:
-    """커스텀 방 대기실 참가자 한 줄 (S-067). 빈 자리는 name이 ""."""
+    """커스텀 방 대기실 참가자 한 줄 (S-068). 빈 자리는 name이 ""."""
 
     name: str
     owner: bool
@@ -482,7 +482,7 @@ class RoomSeat:
 
 
 def room_settings_rows(info) -> list[tuple[str, str, str]]:
-    """커스텀 방 설정 줄 (S-067): (항목 key, 제목, 지금 값 글자). info는 protocol.RoomInfo."""
+    """커스텀 방 설정 줄 (S-068): (항목 key, 제목, 지금 값 글자). info는 protocol.RoomInfo."""
     from core import match_settings as ms
     st = info.settings
     level = ms.resolve_level(st, info.auto_level)
