@@ -463,3 +463,15 @@ def test_gui_obstacles(level):
         pytest.skip("화면 테스트 환경 없음 (Linux는 xvfb-run, 그 밖은 TANK_GUI_TEST=1)")
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=240, cwd=root)
     assert result.returncode == 0 and result.stdout.strip().endswith("OK"), result.stdout[-2000:] + result.stderr[-2000:]
+
+
+def test_mine_look_helpers():
+    """기뢰 모습 (사용자 요청 2026-12-01): 어두운 몸체, 사방 가시 13개(위는 경고등 자리라 뺌), 빨간 등 깜빡임."""
+    pytest.importorskip("ursina")
+    from client import obstacles_view as ov
+    dirs = ov.spike_directions()
+    assert len(dirs) == 13 and all(abs(math.hypot(*d) - 1) < 1e-9 for d in dirs)
+    assert (0.0, 1.0, 0.0) not in dirs
+    assert sum(ov.obstacle_rgba("mine")[:3]) < 0.7          # 맵에서 가장 어두운 색
+    period = 1 / ov.MINE_BLINK_HZ
+    assert ov.lamp_on(0.0) and not ov.lamp_on(period * 0.6) and ov.lamp_on(period)
