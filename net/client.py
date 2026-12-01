@@ -183,7 +183,7 @@ class NetClient:
                     log.warning("호스트가 보낸 메시지 형식 오류: %s", exc)
                     continue
                 if isinstance(msg, Pong):
-                    self.rtts.append(max(0.0, time.monotonic() - msg.client_time))
+                    self.rtts.append(max(0.0, time.perf_counter() - msg.client_time))
                     continue
                 if isinstance(msg, Welcome):
                     self.player_id = msg.player_id
@@ -222,10 +222,13 @@ class NetClient:
             log.info("보내기 실패: %s", exc)
 
     async def _ping_loop(self) -> None:
-        """PING_INTERVAL마다 ping. client_time은 이 PC의 monotonic 시각."""
+        """PING_INTERVAL마다 ping. client_time은 이 PC의 perf_counter 시각.
+
+        Windows의 time.monotonic은 약 15.6 ms 단위라 서울 리전 왕복(수 ms)이 0으로 찍힌다 (B-017).
+        """
         while True:
             if self._out is not None:
-                self._out.put_nowait(Ping(time.monotonic()))
+                self._out.put_nowait(Ping(time.perf_counter()))
             await asyncio.sleep(PING_INTERVAL)
 
 
@@ -241,10 +244,10 @@ async def measure_rtt(host: str, port: int, count: int = 20, interval: float = 0
     rtts: list[float] = []
     try:
         for i in range(count):
-            await write_message(writer, Ping(time.monotonic()), i + 1)
+            await write_message(writer, Ping(time.perf_counter()), i + 1)  # 고해상도 시계 (B-017)
             _, msg = await asyncio.wait_for(read_message(reader), CONNECT_TIMEOUT)
             if isinstance(msg, Pong):
-                rtts.append(max(0.0, time.monotonic() - msg.client_time))
+                rtts.append(max(0.0, time.perf_counter() - msg.client_time))
             await asyncio.sleep(interval)
     finally:
         writer.close()
