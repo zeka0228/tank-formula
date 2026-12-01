@@ -306,6 +306,15 @@ def main() -> int:
     assert orig_load(cfg_path).show_fps and m.switches["fps"].on
     shot("08_settings_switch")
     m._toggle("fps")
+    # 백그라운드에서 소리 끄기 (B-022): 기본 ON, 끄면 파일과 소리 장치에 바로 반영
+    assert m.switches["bgmute"].on is True and shell.audio.mute_in_background is True
+    m._toggle("bgmute")
+    step(2)
+    assert orig_load(cfg_path).mute_in_background is False and m.switches["bgmute"].on is False
+    assert shell.audio.mute_in_background is False
+    shot("08_settings_bgmute")
+    m._toggle("bgmute")
+    assert orig_load(cfg_path).mute_in_background is True
     m.input("escape")
     step(2)
     assert m.page == "home"

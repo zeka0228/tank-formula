@@ -490,7 +490,7 @@ class MainMenu(Entity):
                  ("history", "대전 기록", "최근 판과 얻은 경험치", theme.CREAM, theme.CREAM_SOFT),
                  ("dex", "함수 도감 · 연습", "레벨별 함수와 예시 식", theme.LAVENDER, theme.LAVENDER_SOFT),
                  ("edit", "프로필 편집", "닉네임, 소개, 프로필 색, 비밀번호", theme.PINK, theme.PINK_SOFT),
-                 ("settings", "설정", "소리, 배경 음악, 음량, FPS 표시", theme.PURPLE_TEXT, theme.PANEL_SOFT),
+                 ("settings", "설정", "소리, 백그라운드 소리, 배경 음악, 음량, FPS 표시", theme.PURPLE_TEXT, theme.PANEL_SOFT),
                  ("slots", "퀵슬롯 등록", "판 전에 식 7개를 써 두고 Q로 불러오기", theme.MINT, theme.MINT_SOFT)]
         for i, (key, title, sub, col, tint) in enumerate(items):
             r, c = divmod(i, 2)
@@ -1591,14 +1591,14 @@ class MainMenu(Entity):
         label(root, "이 PC에만 저장됩니다 (data/client.json).", x, TOP + 110, scale=0.72, col=theme.TEXT_SUB)
         self.settings_values = {}
         self.switches = {}
-        rows = [("sound", "소리"), ("track", "배경 음악"), ("bgm", "배경 음악 음량"), ("sfx", "효과음 음량"),
-                ("fps", "FPS 표시")]
+        rows = [("sound", "소리"), ("bgmute", "백그라운드에서 소리 끄기"), ("track", "배경 음악"),
+                ("bgm", "배경 음악 음량"), ("sfx", "효과음 음량"), ("fps", "FPS 표시")]
         w = 860
         for i, (key, title) in enumerate(rows):
             y = TOP + 180 + i * 88
             box(root, x, y - 38, w, 76, col=theme.PANEL_SOFT)
             label(root, title, x + 28, y, scale=0.9)
-            if key in ("sound", "fps"):
+            if key in ("sound", "bgmute", "fps"):
                 self.switches[key] = Switch(root, x + w - 90, y, on_click=(lambda k=key: self._toggle(k)))
                 continue
             # 화살표 두 개 사이에 값 (곡 이름 또는 음량)
@@ -1620,6 +1620,7 @@ class MainMenu(Entity):
         cfg = self.cfg
         v = self.settings_values
         self.switches["sound"].set(not cfg.muted)
+        self.switches["bgmute"].set(cfg.mute_in_background)
         self.switches["fps"].set(cfg.show_fps)
         names = audio.bgm_names()
         cur = cfg.bgm_track if cfg.bgm_track in names else names[0]
@@ -1630,9 +1631,12 @@ class MainMenu(Entity):
         v["sfx_bar"].set_ratio(cfg.sfx_volume)
 
     def _toggle(self, key: str) -> None:
-        """ON/OFF 스위치 (소리, FPS 표시)."""
+        """ON/OFF 스위치 (소리, 백그라운드에서 소리 끄기, FPS 표시). 누르는 즉시 data/client.json에 저장한다."""
         if key == "sound":
             self.cfg.muted = self.shell.audio.toggle_mute()
+        elif key == "bgmute":
+            self.cfg.mute_in_background = not self.cfg.mute_in_background
+            self.shell.audio.set_mute_in_background(self.cfg.mute_in_background)
         else:
             self.cfg.show_fps = not self.cfg.show_fps
         self.cfg.save()
@@ -1702,6 +1706,7 @@ class Shell(Entity):
         if self.cfg.muted and not self.audio.muted:
             self.audio.toggle_mute()
         self.audio.set_volumes(self.cfg.bgm_volume, self.cfg.sfx_volume)
+        self.audio.set_mute_in_background(self.cfg.mute_in_background)   # B-022: 설정 파일의 값을 따른다
         self.audio.set_bgm(self.cfg.bgm_track)
         self.audio.start_bgm()
         self.session = None
@@ -1726,6 +1731,12 @@ class Shell(Entity):
         return f"● {mm.server_text(cfg, self.dev)}"     # 주소는 개발 모드에서만 (S-055)
 
     def update(self) -> None:
+        # 메인 화면에서도 창이 뒤로 가면 소리를 끈다 (S-023, B-022). 대전 중에는 GameClient가 같은 일을 한다
+        if self.view is None:
+            from client.app import window_in_foreground
+            fg = window_in_foreground()
+            if fg is not None:
+                self.audio.set_background(not fg)
         while self._done_jobs:
             done, res = self._done_jobs.pop(0)
             try:
