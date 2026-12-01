@@ -22,7 +22,7 @@ import time
 from collections import deque
 from dataclasses import dataclass
 
-from core.protocol import ErrorMsg, Hello, Message, Ping, Pong, ProtocolError, Welcome
+from core.protocol import ErrorMsg, Hello, Leave, Message, Ping, Pong, ProtocolError, Welcome
 from net.framing import STREAM_LIMIT, read_message, set_nodelay, write_message
 from net.tls import connect_kwargs
 
@@ -33,6 +33,7 @@ CONNECT_TIMEOUT = 5.0       # TCP 접속 제한 시간 (초)
 RECONNECT_WINDOW = 60.0     # 끊긴 뒤 재접속을 시도하는 시간 (초), 호스트와 같다
 RECONNECT_DELAY = 1.0       # 재접속 시도 간격 (초)
 RTT_KEEP = 50               # 최근 왕복 지연을 몇 개 보관할지
+LEAVE_TIMEOUT = 0.5         # 닫기 전에 leave를 보내며 기다리는 최대 시간 (초)
 
 # 호스트가 이 오류를 보내면 다시 접속해도 소용없으므로 재접속하지 않는다
 FATAL_ERRORS = frozenset({"version", "bad_token", "full", "bad_name", "name_taken", "bad_hello", "login_required"})
@@ -115,13 +116,18 @@ class NetClient:
         """가장 최근 왕복 지연 (초). 아직 없으면 None."""
         return self.rtts[-1] if self.rtts else None
 
-    def close(self) -> None:
-        """연결을 닫고 스레드를 끝낸다."""
+    def close(self, leave: bool = True) -> None:
+        """연결을 닫고 스레드를 끝낸다.
+
+        leave가 True면 닫기 전에 leave를 보내 스스로 나간다고 알린다 (B-024). 호스트는 판 중이면 내 탱크를
+        바로 격파 처리하고(상대는 곧바로 승리) 닉네임을 풀어 준다. False면 그냥 끊는다 (선이 빠진 것과 같아
+        호스트가 60초 동안 재접속을 기다린다. 시험에서 프로그램이 죽은 상황을 만들 때 쓴다).
+        """
         self._closing = True
         loop = self._loop
         if loop is not None:
             try:
-                loop.call_soon_threadsafe(self._stop_loop)
+                loop.call_soon_threadsafe(self._begin_stop, leave)
             except RuntimeError:
                 pass
         if self._thread is not None and self._thread is not threading.current_thread():
@@ -138,6 +144,22 @@ class NetClient:
         finally:
             loop.close()
             self._welcomed.set()
+
+    def _begin_stop(self, leave: bool) -> None:
+        """루프 안에서 불린다: 연결이 살아 있으면 leave를 보낸 뒤, 아니면 바로 루프를 멈춘다."""
+        if leave and self._writer is not None and self._out is not None and self.player_id is not None:
+            asyncio.get_running_loop().create_task(self._leave_then_stop(self._writer))
+        else:
+            self._stop_loop()
+
+    async def _leave_then_stop(self, writer: asyncio.StreamWriter) -> None:
+        """leave 한 줄을 직접 쓰고(보낼 큐를 거치지 않아 바로 나감) 루프를 멈춘다. 실패해도 멈춘다."""
+        try:
+            self._seq += 1
+            await asyncio.wait_for(write_message(writer, Leave(), self._seq), LEAVE_TIMEOUT)
+        except Exception as exc:  # 이미 끊긴 연결 등: 그냥 닫으면 호스트가 재접속 시간 뒤에 처리한다
+            log.info("leave 보내기 실패: %s", exc)
+        self._stop_loop()
 
     def _stop_loop(self) -> None:
         """루프 안에서 불린다: 모든 태스크를 취소한다."""
