@@ -15,7 +15,10 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+from apppaths import APP_ROOT
+
+# 저장 파일은 쓰기 위치에 둔다: 저장소 루트, exe로 켰으면 exe 옆 (apppaths)
+ROOT = APP_ROOT
 HISTORY_PATH = ROOT / "data" / "shot_history.json"
 SLOTS_PATH = ROOT / "data" / "quick_slots.json"
 

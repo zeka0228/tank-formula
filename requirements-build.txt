@@ -1,0 +1,3 @@
+# Build the Windows exe (tools/build_exe.py). ASCII only, see requirements.txt
+-r requirements.txt
+pyinstaller>=6.0

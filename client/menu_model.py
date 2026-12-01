@@ -13,11 +13,13 @@ import re
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
+from apppaths import APP_ROOT
 from client import audio
 from core import progression
 from core.levels import LEVELS, MAX_LEVEL, MIN_LEVEL, get_level
 
-ROOT = Path(__file__).resolve().parent.parent
+# 설정 파일은 쓰기 위치에 둔다: 저장소 루트, exe로 켰으면 exe 옆 (apppaths)
+ROOT = APP_ROOT
 CONFIG_PATH = ROOT / "data" / "client.json"
 
 # 닉네임: 2~16자. 입력기를 끄고 쓰므로 (B-008) 영문, 숫자, _, - 만 받는다

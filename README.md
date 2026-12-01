@@ -25,6 +25,22 @@ python -X utf8 -I main.py join <호스트 IP> --port 7777 --name A
 python -X utf8 -I main.py xp <닉네임> 300 --db data/tank.db   # 관리용: 경험치 더하기
 ```
 
+## 실행 파일(exe)로 배포
+
+파이썬 설치 없이 더블클릭으로 켜는 Windows 실행 파일을 만든다 (PyInstaller).
+
+```powershell
+pip install -r requirements-build.txt
+python -X utf8 tools/build_exe.py      # dist/TankFormula/ 폴더와 dist/TankFormula.zip (약 90 MB)
+```
+
+- `dist/TankFormula/TankFormula.exe`를 더블클릭하면 메인 화면이 뜬다 (`python -X utf8 -I main.py`와 같다).
+  exe는 옆의 `_internal/` 폴더가 있어야 켜지므로 **폴더째로** 옮기거나 zip을 풀어서 쓴다.
+- 빌드할 때 저장소의 `server.json`이 exe 옆으로 복사된다. 배포 후에도 그 파일을 메모장으로 고치면 EC2 주소가 바뀐다.
+  EC2가 꺼져 있으면 1.5초 뒤 로컬 서버로 가므로 검증용으로도 그대로 쓰면 된다.
+- 설정(`data/`)과 로그(`logs/`)는 exe 옆에 생긴다. 오류가 나면 `logs/client-errors.txt`부터 본다.
+- 빌드 결과(`build/`, `dist/`)는 커밋하지 않는다.
+
 ## EC2 서버와 로컬 서버 (자동 전환)
 
 평소에는 EC2 서버에 붙고, **EC2가 응답하지 않으면 게임 안에서 로컬 서버를 띄워** 이 PC만으로 모든 기능을 쓸 수 있다.

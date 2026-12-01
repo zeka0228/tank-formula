@@ -25,9 +25,12 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
+from apppaths import APP_ROOT
+
 log = logging.getLogger(__name__)
 
-ROOT = Path(__file__).resolve().parent.parent
+# server.json과 로컬 DB는 exe로 켰으면 exe 옆에서 찾는다 (사용자가 고치는 파일이므로, apppaths)
+ROOT = APP_ROOT
 SERVER_FILE = ROOT / "server.json"
 LOCAL_DB = ROOT / "data" / "local.db"
 LOCAL_HOST = "127.0.0.1"
