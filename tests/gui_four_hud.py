@@ -1,7 +1,7 @@
 """4인 개인전, 2대2 팀전 화면 확인 스크립트 (S-038). test_client.py의 test_gui_four_hud가 별도 프로세스로 실행한다.
 
 LocalSession으로 4명 판을 열고, 0번 탱크가 가장 가까운 적을 한 번 맞힌 뒤 상단 HP 카드 4장,
-팀 색, 차례 카드, 아군 이름표를 확인한다.
+팀 색, 차례 카드, 아군 이름표를 확인한다. 마지막으로 판 종료를 넣어 결과 창 순위표를 확인한다 (S-048).
 
     python -X utf8 -I tests/gui_four_hud.py ffa|team [스크린숏.png]
 
@@ -84,6 +84,31 @@ def main() -> int:
     if len(sys.argv) > 2:
         from panda3d.core import Filename
         application.base.win.saveScreenshot(Filename.from_os_specific(sys.argv[2]))
+
+    # 결과 창 순위표 (S-048): 위 직격 한 발이 발사 1, 명중 1, 준 피해로 잡히고, 4줄이 순위 순서로 나온다.
+    # 판을 끝까지 하면 오래 걸려서, 호스트가 보낼 MatchOver를 직접 넣는다 (맞은 쪽이 꼴찌, 쏜 쪽이 1등)
+    from core.protocol import MatchOver
+    shooter, victim = me.id, target.id
+    if teams:
+        places = tuple(1 if st.team_of(i) == st.team_of(shooter) else 2 for i in range(4))
+    else:
+        places = tuple(1 if i == shooter else (4 if i == victim else 2) for i in range(4))
+    client.on_exit = lambda: None
+    client.on_event(MatchOver(shooter, st.team_of(shooter), places))
+    client._show_result()
+    step(5)
+    rows = client.rank_rows()
+    assert len(rows) == 4 and len(client.result.table) == 5, (rows, len(client.result.table))
+    assert [r.place for r in rows] == sorted(places), rows
+    top = next(r for r in rows if r.id == shooter)
+    assert top.shots == 1 and top.hits == 1 and top.damage == 100 - st.tank(victim).hp, top
+    assert all(r.shots == 0 for r in rows if r.id != shooter)
+    first = client.result.table[1]
+    assert first[0].text.endswith("1등") and NAMES[rows[0].id] in first[1].text, [t.text for t in first]
+    if teams:
+        assert first[0].text == "1등" and first[1].text.startswith("A팀 · "), first[1].text
+    if len(sys.argv) > 2:
+        application.base.win.saveScreenshot(Filename.from_os_specific(sys.argv[2].replace(".png", "_결과.png")))
     print("OK")
     application.quit()
     return 0

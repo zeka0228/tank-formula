@@ -245,6 +245,82 @@ def winner_title(winner: int | None, names: list[str], teams: tuple[int, ...] = 
     return f"{names[winner]} 승리!"
 
 
+# ---------------------------------------------------------------------------
+# 4인 결과 순위표 (S-048)
+# ---------------------------------------------------------------------------
+
+
+class ShotStats:
+    """판 하나 동안 탱크별 발사 수, 명중 수, 준 피해를 센다 (결과 창 순위표용).
+
+    클라이언트가 받은 ShotFired만으로 센다 (프로토콜 변경 없음). 나와 같은 팀, 자기 자신에게 준 피해는
+    "준 피해"에 넣지 않는다. 명중은 적에게 피해를 1 이상 준 발사 수다.
+    판 중간에 재접속하면 그 전 발사는 모른다 (결과 창 아래에 따로 알리지 않는다, 기록은 호스트 DB가 원본).
+    """
+
+    def __init__(self) -> None:
+        self.shots: dict[int, int] = {}
+        self.hits: dict[int, int] = {}
+        self.damage: dict[int, int] = {}
+
+    def add(self, shooter: int, damages, teams: tuple[int, ...] = ()) -> None:
+        """ShotFired 한 번. damages는 protocol.Damage 목록 (id, amount, hp)."""
+        def ally(i: int) -> bool:
+            return i == shooter or (bool(teams) and i < len(teams) and shooter < len(teams)
+                                    and teams[i] == teams[shooter])
+
+        dealt = sum(d.amount for d in damages if not ally(d.id) and d.amount > 0)
+        self.shots[shooter] = self.shots.get(shooter, 0) + 1
+        if dealt > 0:
+            self.hits[shooter] = self.hits.get(shooter, 0) + 1
+            self.damage[shooter] = self.damage.get(shooter, 0) + dealt
+
+
+@dataclass(frozen=True)
+class RankRow:
+    """순위표 한 줄."""
+
+    id: int
+    place: int
+    place_text: str     # '1등', '공동 2등'
+    name: str           # 팀전이면 'A팀 · cat'
+    hp: int
+    damage: int
+    hits: int
+    shots: int
+    me: bool
+
+
+def rank_rows(names: list[str], places: tuple[int, ...], hp: list[int], stats: ShotStats,
+              teams: tuple[int, ...] = (), my_id: int | None = None) -> list[RankRow]:
+    """결과 창 순위표. 순위가 좋은 순서, 같은 순위면 준 피해가 큰 순서, 그다음 id 순서.
+
+    places가 비었거나 길이가 안 맞으면(예전 호스트) 남은 HP가 큰 순서로 순위를 매긴다.
+    """
+    n = len(names)
+    if len(places) != n:
+        places = tuple(1 + sum(1 for o in hp if o > h) for h in hp)
+    rows = []
+    for i in range(n):
+        # 팀전은 팀원끼리 순위가 늘 같으므로 '공동'을 붙이지 않는다
+        tied = not teams and sum(1 for p in places if p == places[i]) > 1
+        team = f"{TEAM_NAMES[teams[i]]} · " if teams and i < len(teams) else ""
+        rows.append(RankRow(i, places[i], f"{'공동 ' if tied else ''}{places[i]}등", team + names[i],
+                            max(0, hp[i]), stats.damage.get(i, 0), stats.hits.get(i, 0), stats.shots.get(i, 0),
+                            i == my_id))
+    return sorted(rows, key=lambda r: (r.place, -r.damage, r.id))
+
+
+def rank_cells(row: RankRow) -> tuple[str, str, str, str, str]:
+    """순위표 칸 글자: 순위, 이름, 남은 HP, 준 피해, 명중/발사."""
+    name = row.name + (" (나)" if row.me else "")
+    return (row.place_text, name, "격파" if row.hp <= 0 else str(row.hp), str(row.damage),
+            f"{row.hits} / {row.shots}")
+
+
+RANK_HEADERS = ("순위", "이름", "남은 HP", "준 피해", "명중 / 발사")
+
+
 def mmr_text(mmr: int, sigma: int | None = None) -> str:
     """MMR 표시. 불확실도가 크면(배치 중) 표시를 붙인다 (core/rating.PROVISIONAL_SIGMA)."""
     from core import rating

@@ -184,6 +184,7 @@ from client.camera import CameraRig  # noqa: E402
 from client.fonts import setup_korean_font  # noqa: E402
 from client.hud import Banner, FuelPanel, TopHud, center_line, color_index, level_line  # noqa: E402
 from client.input_panel import FormulaPanel, preview_mode  # noqa: E402
+from client.menu_model import ShotStats as mm_ShotStats  # noqa: E402
 from client.minimap import Minimap, distance_line  # noqa: E402
 
 
@@ -264,9 +265,16 @@ class DevUpdatePanel(Entity):
 
 
 class ResultPanel(Entity):
-    """판이 끝난 뒤 가운데 결과 창: 승패, (온라인) 얻은 경험치와 레벨 업, 버튼."""
+    """판이 끝난 뒤 가운데 결과 창: 승패, (온라인) 얻은 경험치와 레벨 업, 버튼.
 
-    def __init__(self, on_menu, on_again=None, **kwargs):
+    rows(menu_model.RankRow 목록)를 주면 3명 이상 판의 순위표를 경험치 막대 아래에 더 그린다 (S-048).
+    창은 표 높이만큼 위아래로 늘어나고, 위쪽 글과 아래 버튼은 창 가장자리에서 같은 거리를 지킨다.
+    """
+
+    ROW_H = 34                                  # 순위표 한 줄 높이 (px)
+    COLS = (-262, -200, 70, 160, 250)           # 순위표 칸 가운데/왼쪽 x (px, 창 가운데 기준)
+
+    def __init__(self, on_menu, on_again=None, rows=None, **kwargs):
         from ursina import Button
         from ursina.models.procedural.quad import Quad
         from client import theme
@@ -274,21 +282,28 @@ class ResultPanel(Entity):
         super().__init__(parent=camera.ui, z=-0.2, **kwargs)
         PX = theme.PX
         self.PX = PX
-        w, h = 620, 330
+        rows = list(rows or [])
+        table_h = (40 + self.ROW_H * len(rows)) if rows else 0
+        lift = table_h / 2                      # 위쪽 글을 올리는 양 (창이 위아래로 같은 만큼 커진다)
+        w, h = (680 if rows else 620), 330 + table_h
         # 화면 전체를 옅게 덮어 결과 창에 눈이 가게 한다
         Entity(parent=self, model="quad", scale=(window.aspect_ratio + 0.1, 1.1), color=theme.rgb(30, 60, 110, 70),
                z=0.01)
         theme.panel(self, (0, 0), (w * PX, h * PX), origin=(0, 0))
-        self.title = Text("", parent=self, position=(0, 100 * PX, -0.02), origin=(0, 0), scale=2.0,
+        self.title = Text("", parent=self, position=(0, (100 + lift) * PX, -0.02), origin=(0, 0), scale=2.0,
                           color=theme.ACCENT_DARK)
-        self.lines = [Text("", parent=self, position=(0, (40 - i * 36) * PX, -0.02), origin=(0, 0), scale=0.85,
-                           color=theme.TEXT, use_tags=False) for i in range(3)]
+        self.lines = [Text("", parent=self, position=(0, (40 - i * 36 + lift) * PX, -0.02), origin=(0, 0),
+                           scale=0.85, color=theme.TEXT, use_tags=False) for i in range(3)]
+        bar_y = -78 + lift
         self.bar_w = 420 * PX
-        self.bar_bg = Entity(parent=self, model=Quad(radius=0.5, aspect=420 / 12), position=(0, -78 * PX, -0.015),
+        self.bar_bg = Entity(parent=self, model=Quad(radius=0.5, aspect=420 / 12), position=(0, bar_y * PX, -0.015),
                              scale=(self.bar_w, 12 * PX), color=theme.BAR_BG)
-        self.bar = Entity(parent=self, model="quad", origin=(-0.5, 0), position=(-self.bar_w / 2, -78 * PX, -0.02),
+        self.bar = Entity(parent=self, model="quad", origin=(-0.5, 0), position=(-self.bar_w / 2, bar_y * PX, -0.02),
                           scale=(0.0001, 12 * PX), color=theme.ACCENT)
         self.bar_parts = [self.bar_bg, self.bar]
+        self.table: list[list[Text]] = []
+        if rows:
+            self._build_table(rows, bar_y - 36, w)
         buttons = [("메인 화면으로 (Enter)", on_menu, True)]
         if on_again is not None:
             buttons.insert(0, ("다시 하기", on_again, False))
@@ -296,13 +311,46 @@ class ResultPanel(Entity):
         for i, (text, cb, primary) in enumerate(buttons):
             bw = 250
             x = (i - (n - 1) / 2) * (bw + 20) * PX
-            b = Button(text=text, parent=self, position=(x, -128 * PX, -0.03), scale=(bw * PX, 52 * PX),
+            b = Button(text=text, parent=self, position=(x, (-128 - lift) * PX, -0.03), scale=(bw * PX, 52 * PX),
                        model=Quad(radius=0.3, aspect=bw / 52),
                        color=theme.ACCENT if primary else theme.rgb(226, 240, 255))
             b.text_color = theme.TEXT_ON_ACCENT if primary else theme.ACCENT_DARK
             b.text_entity.scale *= 0.85
             b.on_click = cb
         self.show_bar(None)
+
+    def _build_table(self, rows, top_y: float, w: float) -> None:
+        """순위표: 머리 줄 + 탱크마다 한 줄. 내 줄은 옅은 크림 바탕, 1등 순위 글자는 강조색.
+
+        top_y는 머리 줄 가운데 y (px, 창 가운데 기준). 이름 칸만 왼쪽 맞춤, 나머지는 가운데 맞춤.
+        """
+        from ursina.models.procedural.quad import Quad
+        from client import menu_model as mm, theme
+        PX = self.PX
+
+        def cell(text: str, i: int, y: float, col, scale: float) -> Text:
+            left = i == 1
+            return Text(text, parent=self, position=(self.COLS[i] * PX, y * PX, -0.03),
+                        origin=(-0.5, 0) if left else (0, 0), scale=scale, color=col, use_tags=False)
+
+        self.table.append([cell(t, i, top_y, theme.TEXT_SUB, 0.68) for i, t in enumerate(mm.RANK_HEADERS)])
+        Entity(parent=self, model="quad", position=(0, (top_y - 18) * PX, -0.02), scale=((w - 60) * PX, 1.5 * PX),
+               color=theme.BAR_BG)
+        for k, row in enumerate(rows):
+            y = top_y - self.ROW_H * (k + 1)
+            if row.me:
+                Entity(parent=self, model=Quad(radius=0.3, aspect=(w - 60) / (self.ROW_H - 4)),
+                       position=(0, y * PX, -0.025), scale=((w - 60) * PX, (self.ROW_H - 4) * PX),
+                       color=theme.TURN_CARD)
+            texts = []
+            for i, t in enumerate(mm.rank_cells(row)):
+                col = theme.TEXT
+                if i == 0 and row.place == 1:
+                    col = theme.ACCENT_DARK
+                elif i == 2 and row.hp <= 0:
+                    col = theme.TEXT_SUB
+                texts.append(cell(t, i, y, col, 0.8))
+            self.table.append(texts)
 
     def show_bar(self, ratio: float | None) -> None:
         """경험치 막대. None이면 숨긴다."""
@@ -386,6 +434,7 @@ class GameClient(Entity):
         self.on_again = on_again
         self.on_reward = on_reward
         self.reward: Reward | None = None
+        self.stats = mm_ShotStats()                 # 탱크별 발사, 명중, 준 피해 (결과 창 순위표, S-048)
         self.places: tuple[int, ...] = ()       # 판 종료 때 받은 탱크별 순위 (4인 개인전 결과 문구)
         self.result: ResultPanel | None = None
         self.confirm: ExitConfirm | None = None
@@ -482,6 +531,7 @@ class GameClient(Entity):
                 self._ensure_world(state)
             self.shown_hp = {t.id: t.hp for t in ev.tanks}
             self.modules, self.kits = {}, {}        # 새 판: 부위 파손과 수리 키트를 처음으로
+            self.stats = mm_ShotStats()
             self.message = None
             self.audio.play("start")
         elif isinstance(ev, Turn):
@@ -513,6 +563,7 @@ class GameClient(Entity):
             if state is not None:
                 self.panel.flash(f"{state.tanks[ev.id].name} 님이 나가 격파 처리되었습니다")
         elif isinstance(ev, ShotFired):
+            self.stats.add(ev.shooter, ev.damages, tuple(state.teams) if state is not None else ())
             self._start_flight(ev, state)
         elif isinstance(ev, ModuleState):
             # 맞아서 부서진 것은 착탄 연출 때(_show_armor) 그리고, 여기서는 상태만 맞춘다
@@ -741,8 +792,19 @@ class GameClient(Entity):
             return
         self._close_confirm()
         self.panel.blur()
-        self.result = ResultPanel(on_menu=self.exit_to_menu, on_again=self.on_again)
+        self.result = ResultPanel(on_menu=self.exit_to_menu, on_again=self.on_again, rows=self.rank_rows())
         self._fill_result()
+
+    def rank_rows(self) -> list:
+        """3명 이상 판이면 결과 창 순위표 줄 (S-048). 1대1은 승패 문구로 충분해 표를 그리지 않는다."""
+        from client import menu_model as mm
+
+        state = self._state()
+        if state is None or len(state.tanks) <= 2:
+            return []
+        names = [t.name for t in state.tanks]
+        hp = [t.hp for t in state.tanks]
+        return mm.rank_rows(names, self.places, hp, self.stats, tuple(state.teams), self.my_id)
 
     def exit_to_menu(self) -> None:
         """메인 화면으로 돌아간다 (실제 전환은 메인 화면 관리자가 다음 프레임에 한다)."""
