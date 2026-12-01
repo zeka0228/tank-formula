@@ -78,7 +78,14 @@ def test_host_debug_server_shows_everything(host_factory, sessions, tmp_path):  
         # 한 판 끝까지
         assert play_until_over(a, b)
         store.flush()
+        # 호스트의 디버그 창은 DB 탭을 숨긴다 (S-062): 개발자 모드 전용
+        assert get_json(base + "/api/info") == {"db": False, "remote": False, "who": None}
         d = get_json(base + "/api/db")
+        assert d["available"] is False and d["dev_only"] and "디버깅 보기" in d["reason"]
+        assert "counts" not in d
+        # DB 현황 내용은 개발자 확인을 거친 길(소켓 없는 allow_db 서버)로 확인한다
+        view = debug.DebugServer(host=h.host, store=store, allow_db=True)
+        d = asyncio.run(view.db())
         assert d["available"] and d["counts"]["matches"] == 1 and d["counts"]["shots"] >= 1
         (m,) = d["recent_matches"]
         assert m["ended_at"] and m["end_reason"] == "hp" and len(m["players"]) == 2
@@ -117,7 +124,8 @@ def test_debug_server_without_db(host_factory):  # noqa: F811
     h = host_factory(debug_port=0)
     base = f"http://127.0.0.1:{h.host.debug_port}"
     d = get_json(base + "/api/db")
-    assert d["available"] is False and "--db" in d["reason"]
+    assert d["available"] is False and d["dev_only"]
+    assert asyncio.run(debug.DebugServer(host=h.host, allow_db=True).db())["reason"].endswith("(--db 없음)")
     assert get_json(base + "/api/events")["events"] == []
     n = get_json(base + "/api/net")
     assert n["connections"] == [] and n["store"]["enabled"] is False
@@ -182,6 +190,10 @@ def test_offline_server_reads_db_file(tmp_path):
         loop = asyncio.get_running_loop()
         try:
             n = await loop.run_in_executor(None, get_json, base + "/api/net")
+            # main.py debug --db 창도 DB 탭은 숨긴다 (S-062). 내용은 allow_db로 확인한다
+            hidden = await loop.run_in_executor(None, get_json, base + "/api/db")
+            assert hidden["available"] is False and hidden["dev_only"]
+            server.allow_db = True
             d = await loop.run_in_executor(None, get_json, base + "/api/db")
             e = await loop.run_in_executor(None, get_json, base + "/api/events?kind=login")
         finally:
@@ -253,3 +265,95 @@ def test_page_has_no_external_resources():
     assert "http://" not in html and "https://" not in html   # 인터넷 없이도 열린다
     for api in ("/api/net", "/api/db", "/api/events"):
         assert api in html
+
+
+# ----------------------------------------------------------------------
+# 디버깅 보기 (S-062): 개발자 계정만, 게임 연결로 받아 오는 창
+# ----------------------------------------------------------------------
+
+
+def test_pack_debug_round_trip_and_limit():
+    """한 줄 16 KB 한도 안으로 나눠 보내고 그대로 되돌린다. 너무 크면 ValueError."""
+    from core.protocol import MAX_LINE_BYTES, DebugData, encode
+    data = {"rows": [{"닉네임": f"탱크{i}", "v": i * 1.5, "x": "가" * (i % 50)} for i in range(3000)]}
+    chunks = debug.pack_debug(data)
+    assert len(chunks) >= 2 and debug.unpack_debug(chunks) == data
+    for i, c in enumerate(chunks):
+        assert len(encode(DebugData("db", True, part=i, parts=len(chunks), chunk=c), 1)) < MAX_LINE_BYTES
+    import os
+    with pytest.raises(ValueError):
+        debug.pack_debug({"noise": os.urandom(debug.CHUNK_CHARS * debug.MAX_PARTS).hex()})
+
+
+def _dev_host(host_factory, tmp_path):  # noqa: F811
+    """회원가입한 alpha가 있는 호스트. (h, store, session)"""
+    from core.protocol import Signup
+    from net.client import account_request
+    store = Store(str(tmp_path / "tank.db"))
+    h = host_factory(store=store, keep=True)
+    session = asyncio.run(account_request("127.0.0.1", h.port, Signup("alpha", "pw1234"))).session
+    return h, store, session
+
+
+def test_debug_request_only_for_dev(host_factory, sessions, tmp_path):  # noqa: F811
+    """debug_request는 DB에서 세션과 역할(dev)을 확인한 뒤에만 자료를 준다. 클라이언트 말은 믿지 않는다."""
+    h, store, session = _dev_host(host_factory, tmp_path)
+    try:
+        fetch = lambda nick, sess, what, q="": asyncio.run(   # noqa: E731
+            debug.RemoteDebug("127.0.0.1", h.port, nick, sess).fetch(what, q))
+        # 보통 계정: 세 가지 모두 거절
+        for what in debug.DEBUG_WHATS:
+            r = fetch("alpha", session, what)
+            assert r["available"] is False and r["code"] == "not_dev"
+        store.set_dev("alpha", True)
+        # 세션이 틀리면 개발자 계정이어도 거절, 없는 자료도 거절
+        assert fetch("alpha", "0" * 32, "db")["code"] == "bad_session"
+        assert fetch("alpha", session, "secret")["code"] == "bad_what"
+        # 개발자: 네트워크, DB, 로그 모두 받는다
+        n = fetch("alpha", session, "net")
+        assert n["available"] and n["port"] == h.port
+        d = fetch("alpha", session, "db")
+        assert d["available"] and "alpha" in {p["nickname"] for p in d["players"]}
+        store.flush()
+        e = fetch("alpha", session, "events", "kind=debug_view&limit=10")["events"]
+        assert e and all(x["kind"] == "debug_view" and x["data"]["ok"] is False for x in e)
+        # 개발자 표시를 끄면 다시 거절
+        store.set_dev("alpha", False)
+        assert fetch("alpha", session, "net")["code"] == "not_dev"
+    finally:
+        store.close()
+
+
+def test_debug_request_without_db(host_factory):  # noqa: F811
+    h = host_factory()
+    r = asyncio.run(debug.RemoteDebug("127.0.0.1", h.port, "alpha", "x").fetch("net"))
+    assert r["available"] is False and r["code"] == "no_db"
+
+
+def test_debug_window_through_game_connection(host_factory, tmp_path):  # noqa: F811
+    """게임의 디버깅 보기 창: 이 PC에 열쇠 달린 서버를 열고, 자료는 호스트에서 게임 연결로 받아 온다."""
+    h, store, session = _dev_host(host_factory, tmp_path)
+    win = debug.DebugWindow()
+    try:
+        store.set_dev("alpha", True)
+        url = win.open("127.0.0.1", h.port, "alpha", session, open_browser=False)
+        assert url.startswith("http://127.0.0.1:") and "?key=" in url
+        base, key = url.split("?")
+        # 열쇠 없이는 같은 PC에서도 못 본다 (개발자 세션을 빌려 쓰지 못하게)
+        assert get(base + "api/info")[0] == 403
+        assert get_json(base + "api/info?" + key) == {"db": True, "remote": True, "who": "alpha"}
+        status, html = get(url)
+        assert status == 200 and 'id="dbtab" hidden' in html.decode("utf-8")
+        assert get_json(base + "api/net?" + key)["port"] == h.port
+        assert get_json(base + "api/db?" + key)["available"]
+        assert "events" in get_json(base + "api/events?limit=5&" + key)
+        # 다시 눌러도 같은 서버 (주소가 그대로)
+        assert win.open("127.0.0.1", h.port, "alpha", session, open_browser=False) == url
+        # 호스트가 개발자가 아니라고 하면 창에는 이유가 보인다
+        store.set_dev("alpha", False)
+        d = get_json(base + "api/db?" + key)
+        assert d["available"] is False and d["code"] == "not_dev"
+        assert get_json(base + "api/events?" + key)["events"] == []
+    finally:
+        win.stop()
+        store.close()

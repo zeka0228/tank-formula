@@ -283,6 +283,22 @@ class DevSetLevel:
     level: int
 
 
+@dataclass(frozen=True)
+class DebugRequest:
+    """디버깅 보기 (S-062): 개발자 계정이 디버그 창 자료 하나를 달라고 한다. hello 없이 보낸다.
+
+    what은 "net"(네트워크 현황), "db"(DB 현황), "events"(이벤트 로그) 중 하나.
+    query는 events의 거르기 조건 (디버그 창 주소의 쿼리 문자열 그대로, 예: "kind=fire&limit=200").
+    호스트는 DevSetLevel과 같이 DB에서 session과 역할(players.role = 'dev')을 확인한 뒤에만 답한다.
+    """
+
+    type: ClassVar[str] = "debug_request"
+    nickname: str
+    session: str
+    what: str
+    query: str = ""
+
+
 # ---------------------------------------------------------------------------
 # 호스트 → 클라이언트
 # ---------------------------------------------------------------------------
@@ -484,6 +500,24 @@ class Account:
 
 
 @dataclass(frozen=True)
+class DebugData:
+    """debug_request의 응답 (S-062). 한 줄 16 KB 한도를 넘지 않게 여러 조각으로 나눠 보낸다.
+
+    자료(JSON)를 zlib으로 줄인 뒤 base64로 바꿔 chunk에 나눠 담는다 (net.debug.pack_debug).
+    part는 0부터, parts는 전체 조각 수. ok가 False면 조각 없이 code와 message에 이유 (parts = 0).
+    """
+
+    type: ClassVar[str] = "debug_data"
+    what: str
+    ok: bool
+    part: int = 0
+    parts: int = 0
+    chunk: str = ""
+    code: str = ""
+    message: str = ""
+
+
+@dataclass(frozen=True)
 class QueueStatus:
     """매칭 대기 중 안내 (07 · 레벨 매칭). 대기열이나 허용 레벨 차이가 바뀔 때 보낸다.
 
@@ -565,12 +599,13 @@ Event = Union[MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired, MatchO
               ModuleState, ItemsUpdate]
 
 ClientMessage = Union[Hello, Ready, Drive, Aim, Turret, Repair, Fire, FlightDone, Ping, StatsRequest, HistoryRequest,
-                      Signup, Login, ProfileUpdate, DevSetLevel]
+                      Signup, Login, ProfileUpdate, DevSetLevel, DebugRequest]
 HostMessage = Union[
     Welcome, MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired,
     MatchOver, Pong, ErrorMsg, Profile, Stats, QueueStatus, Reward, History, Account, RoomInfo, PlayerLeft,
     ModuleState,
     ItemsUpdate,
+    DebugData,
 ]
 Message = Union[ClientMessage, HostMessage]
 

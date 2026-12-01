@@ -25,6 +25,7 @@ MAX_RATE_DROPS = 300           # 속도 상한으로 버린 메시지가 이만�
 RATE_ERROR_INTERVAL = 1.0      # rate 오류를 다시 보내기 전 최소 간격 (초). 오류로 답장 폭탄이 되지 않게
 ACCOUNT_RATE, ACCOUNT_BURST = 0.5, 6.0      # IP당 계정 요청(scrypt): 2초에 1개, 한 번에 6개까지
 HISTORY_RATE, HISTORY_BURST = 2.0, 20.0     # IP당 기록 조회(DB 읽기): 초당 2개, 한 번에 20개까지
+DEBUG_RATE, DEBUG_BURST = 4.0, 30.0         # IP당 디버깅 보기 요청 (S-062): 창이 1~3초마다 3종류를 묻는다
 GLOBAL_ACCOUNT_RATE, GLOBAL_ACCOUNT_BURST = 8.0, 16.0   # 호스트 전체 계정 요청 (IP를 바꿔 가며 보내는 경우)
 ACCOUNT_CONCURRENCY = 2        # 동시에 처리하는 계정 요청 수 (scrypt 한 번 16 MB, 수십 ms)
 MAX_OUT_QUEUE = 2000           # 보내지 못하고 쌓인 메시지 수. 넘으면 받지 않는 연결로 보고 끊는다
@@ -88,6 +89,7 @@ class PeerLimits:
         self.per_ip: dict[str, int] = {}        # IP → 지금 열린 연결 수
         self.account: dict[str, TokenBucket] = {}
         self.history: dict[str, TokenBucket] = {}
+        self.debug: dict[str, TokenBucket] = {}
         self.global_account = TokenBucket(GLOBAL_ACCOUNT_RATE, GLOBAL_ACCOUNT_BURST, clock)
         # 디버그 창용 합계
         self.refused_conns = 0
@@ -121,7 +123,7 @@ class PeerLimits:
 
     def _forget(self, ip: str) -> None:
         """연결이 하나도 없고 통이 다시 가득 찬 IP는 지운다 (기록이 끝없이 쌓이지 않게)."""
-        for table in (self.account, self.history):
+        for table in (self.account, self.history, self.debug):
             b = table.get(ip)
             if b is not None and b.full():
                 del table[ip]
@@ -148,6 +150,18 @@ class PeerLimits:
         b = self.history.get(ip)
         if b is None:
             b = self.history[ip] = TokenBucket(HISTORY_RATE, HISTORY_BURST, self.clock)
+        if not b.take():
+            self.refused_requests += 1
+            return False
+        return True
+
+    def allow_debug(self, ip: str) -> bool:
+        """디버깅 보기 요청(debug_request, S-062)을 받을지. 개발자 확인 전에 거른다."""
+        if self._exempt(ip):
+            return True
+        b = self.debug.get(ip)
+        if b is None:
+            b = self.debug[ip] = TokenBucket(DEBUG_RATE, DEBUG_BURST, self.clock)
         if not b.take():
             self.refused_requests += 1
             return False

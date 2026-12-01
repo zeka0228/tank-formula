@@ -406,6 +406,10 @@ class Store:
         """개발자 계정이 자기 레벨을 정한다 (S-061). 세션과 역할을 DB에서 확인한다. 정해진 경험치를 돌려준다."""
         return self._call(_dev_set_level, nickname, session, level)
 
+    def dev_check(self, nickname: str, session: str) -> None:
+        """세션이 맞는 개발자 계정인지 확인한다 (S-062). 아니면 AccountError."""
+        return self._call(_dev_check, nickname, session)
+
     def set_dev(self, nickname: str, on: bool) -> str:
         """개발자 표시를 켜거나 끈다 (S-061, 관리용). 없는 닉네임이면 ValueError."""
         return self._call(_set_dev, nickname, on)
@@ -1001,6 +1005,17 @@ def _dev_set_level(conn: sqlite3.Connection, nickname: str, session: str, level:
     return _set_xp(conn, nickname, progression.min_xp_for_level(level))
 
 
+def _dev_check(conn: sqlite3.Connection, nickname: str, session: str) -> None:
+    """세션이 맞고 역할이 dev인지 확인한다 (디버깅 보기, S-062). 아니면 AccountError.
+
+    _dev_set_level과 같은 순서로 본다: 세션이 끊겼는지 먼저, 그다음 개발자 계정인지.
+    """
+    if _session_status(conn, nickname, session) != "ok":
+        raise AccountError("bad_session", "로그인이 끊겼습니다. 다시 로그인해 주세요")
+    if _role(conn, nickname) != ROLE_DEV:
+        raise AccountError("not_dev", "개발자 계정만 쓸 수 있습니다")
+
+
 def _set_xp(conn: sqlite3.Connection, nickname: str, xp: int) -> int:
     if not isinstance(xp, int) or isinstance(xp, bool) or not 0 <= xp <= XP_MAX:
         raise AccountError("bad_xp", f"경험치는 0~{XP_MAX}이어야 합니다")
@@ -1300,6 +1315,7 @@ _ASYNC_METHODS: dict[str, Callable[..., Any]] = {
     "update_profile": _update_profile,
     "set_xp": _set_xp,
     "dev_set_level": _dev_set_level,
+    "dev_check": _dev_check,
     "role": _role,
     "set_dev": _set_dev,
     "history": lambda conn, nick, limit=20: _history(conn, nick, limit),

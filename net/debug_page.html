@@ -53,6 +53,7 @@
   #logbox tr.new { animation: flash 1.2s; }
   @keyframes flash { from { background: color-mix(in srgb, var(--accent) 25%, transparent); } to { background: transparent; } }
   .note { color: var(--muted); font-size: 12px; margin-top: 8px; }
+  [hidden] { display: none !important; }   /* DB 탭 숨김 (S-062) */
 </style>
 </head>
 <body>
@@ -66,7 +67,7 @@
 </header>
 <nav>
   <button data-tab="net" class="on">네트워크</button>
-  <button data-tab="db">DB</button>
+  <button data-tab="db" id="dbtab" hidden>DB</button>
   <button data-tab="log">로그</button>
 </nav>
 <main>
@@ -140,8 +141,11 @@ async function refreshNet() {
     const [n, ms] = await getJSON("/api/net");
     $("rtt").textContent = ms.toFixed(1) + " ms";
     $("updated").textContent = new Date().toLocaleTimeString();
-    if (!n.available) { setStatus(true, "DB 파일만 보는 중"); cards("netcards", [["호스트", "없음"]]); return; }
-    setStatus(true, `호스트 ${n.bind}:${n.port}`);
+    if (!n.available) {
+      // 호스트 없이 DB 파일만 보는 중이거나, 디버깅 보기 창에서 호스트가 거절했을 때 (개발자 아님, 로그인 끊김 등)
+      setStatus(!INFO.remote, n.reason || "DB 파일만 보는 중"); cards("netcards", [["호스트", n.reason || "없음", INFO.remote ? "warn" : ""]]); return;
+    }
+    setStatus(true, INFO.remote ? `호스트 ${n.bind}:${n.port} · 개발자 ${INFO.who}` : `호스트 ${n.bind}:${n.port}`);
     $("uptime").textContent = dur(n.uptime_s); $("version").textContent = n.version;
     const waiting = Object.values(n.queues).reduce((a, q) => a + q.length, 0);
     const lag = n.loop_lag_ms.max;
@@ -262,10 +266,18 @@ $("apply").addEventListener("click", reloadLogs);
 $("f-level").addEventListener("change", reloadLogs);
 
 // 주기 ---------------------------------------------------------------
-refreshNet(); refreshDb(); reloadLogs();
-setInterval(refreshNet, 1000);
-setInterval(refreshDb, 3000);
-setInterval(pollLogs, 1000);
+// /api/info: DB 탭을 보일지(개발자 모드 전용, S-062), 자료가 게임 연결을 거쳐 오는지.
+// 게임의 디버깅 보기 창(remote)은 묻는 때마다 호스트에 연결하므로 두 배 느리게 묻는다.
+let INFO = {db: false, remote: false, who: null};
+(async () => {
+  try { [INFO] = await getJSON("/api/info"); } catch (e) { /* 옛 호스트: DB 탭 없이 */ }
+  $("dbtab").hidden = !INFO.db;
+  const slow = INFO.remote ? 2 : 1;
+  refreshNet(); reloadLogs();
+  setInterval(refreshNet, 1000 * slow);
+  setInterval(pollLogs, 1000 * slow);
+  if (INFO.db) { refreshDb(); setInterval(refreshDb, 3000 * slow); }
+})();
 </script>
 </body>
 </html>
