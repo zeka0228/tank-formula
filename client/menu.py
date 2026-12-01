@@ -11,7 +11,7 @@
         ├─ 로컬 대전                  ─ 레벨 고르기 → 게임 화면
         ├─ 프로필                     ─ 전적, 승률, 명중률, 자주 쓴 함수, 해금 → 프로필 편집 / 대전 기록
         ├─ 대전 기록                  ─ 최근 판 (상대, 결과, 경험치, 명중)
-        ├─ 함수 도감 · 연습
+        ├─ 함수 도감 · 연습           ─ 슬라이더 연습장 (계수를 끌어 궤적 보기, S-047)
         ├─ 프로필 편집                ─ 닉네임, 한 줄 소개, 프로필 색, 비밀번호 (호스트 DB에 저장)
         ├─ 설정                       ─ 소리, 배경 음악 고르기, 음량, FPS
         ├─ 계정                       ─ 로그인 / 회원가입 (호스트 주소 포함), 로그아웃 (S-030)
@@ -209,7 +209,7 @@ class MainMenu(Entity):
     """메인 화면. 화면(page) 하나를 그리고, 홈 ↔ 각 화면을 오간다. 버튼은 shell(Shell)의 메서드를 부른다."""
 
     TITLES = {"home": "", "match": "매칭 시작", "local": "로컬 대전", "profile": "프로필", "history": "대전 기록",
-              "dex": "함수 도감 · 연습", "edit": "프로필 편집", "settings": "설정",
+              "dex": "함수 도감 · 연습", "lab": "슬라이더 연습장", "edit": "프로필 편집", "settings": "설정",
               "account": "계정", "dev": "개발자 모드"}
 
     def __init__(self, shell: "Shell", start_page: str = "home", notice: str | None = None):
@@ -229,6 +229,8 @@ class MainMenu(Entity):
         self._orbit = 0.0
         self._seen_version = shell.history_version
         self.notice_text = notice
+        self.lab_level = 1                  # 슬라이더 연습장에서 보는 레벨
+        self.lab = None                     # 지금 열린 슬라이더 연습장 (client.lab_view.LabPage)
 
         self._build_world()
         self.ui = Entity(parent=camera.ui)
@@ -270,6 +272,8 @@ class MainMenu(Entity):
         camera.world_rotation = scene_point((rx, ry, 0))
         if self.online_session is not None:
             self._poll_online()
+        if self.lab is not None and self.page == "lab":
+            self.lab.tick(time.dt)
         # 입력칸: 글을 쓰는 중인 칸은 옅은 하늘색 (Ursina 기본은 검게 바뀐다)
         for f in self._fields():
             f.color = theme.FIELD_ACTIVE if f.active else theme.FIELD
@@ -326,6 +330,7 @@ class MainMenu(Entity):
         if self.page_root is not None:
             destroy(self.page_root)
         self.fields = []
+        self.lab = None
         if key == "dev" and not self.shell.dev:
             key = "home"
         self.page = key if key in self.TITLES else "home"
@@ -337,7 +342,10 @@ class MainMenu(Entity):
         builder(root)
 
     def back(self) -> None:
-        """한 단계 위로: 프로필 편집 → 프로필, 나머지 → 홈."""
+        """한 단계 위로: 프로필 편집 → 프로필, 슬라이더 연습장 → 도감, 나머지 → 홈."""
+        if self.page == "lab":
+            self.open("dex")
+            return
         self.open("profile" if self.page == "edit" and self.logged_in else "home")
 
     def input(self, key: str) -> None:
@@ -789,11 +797,24 @@ class MainMenu(Entity):
             label(root, mm.example_line(entry), x + 20, y + 90, scale=0.64, col=theme.CANON if open_ else theme.TEXT_SUB)
             bx = W - 48 - 40 - 100
             if open_:
+                make_button(root, "슬라이더", bx - 170, y + 54, 150, 54,
+                            on_click=(lambda v=entry.level: self.open_lab(v)), primary=False, text_scale=0.85)
                 make_button(root, "연습", bx, y + 54, 150, 54, on_click=(lambda v=entry.level: self._practice(v)),
                             primary=False, text_scale=0.85)
             else:
                 need = progression.min_xp_for_level(entry.level) - self.cfg.xp
                 label(root, f"잠김 · {need} XP 더", bx, y + 54, scale=0.66, col=theme.TEXT_SUB, origin=(0, 0))
+
+    def open_lab(self, level: int) -> None:
+        """슬라이더 연습장을 그 레벨로 연다 (S-047)."""
+        self.lab_level = level
+        self.open("lab")
+
+    def _page_lab(self, root) -> None:
+        """슬라이더 연습장: 계수를 끌면 대전과 같은 시뮬로 궤적이 바로 바뀐다. 그리기는 client/lab_view.py."""
+        from client.lab_view import LabPage
+        level = self.lab_level if (self.lab_level <= self.cfg.level or self.shell.dev) else 1
+        self.lab = LabPage(self, root, level)
 
     def _practice(self, level: int) -> None:
         self.cfg.local_level = level
