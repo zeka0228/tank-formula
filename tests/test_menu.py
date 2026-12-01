@@ -318,3 +318,15 @@ def test_preview_choice_roundtrip_and_text(tmp_path):
         assert mm.PREVIEW_NAMES[real] in mm.preview_text("auto", level)
         for key in mm.PREVIEW_CHOICES[1:]:
             assert mm.preview_text(key, level)
+
+
+def test_config_keeps_mute_in_background(tmp_path):
+    """"백그라운드에서 소리 끄기"는 기본 켜짐이고, 끈 값은 파일에 저장돼 다음 실행에도 남는다 (B-022).
+    예전 파일(키 없음)은 기본값 켜짐으로 읽는다."""
+    p = tmp_path / "c.json"
+    assert mm.ClientConfig().mute_in_background is True
+    cfg = mm.ClientConfig(nickname="a", mute_in_background=False)
+    cfg.save(p)
+    assert mm.ClientConfig.load(p).mute_in_background is False
+    p.write_text('{"nickname": "a"}', encoding="utf-8")
+    assert mm.ClientConfig.load(p).mute_in_background is True

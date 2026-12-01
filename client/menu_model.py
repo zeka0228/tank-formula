@@ -47,6 +47,7 @@ class ClientConfig:
     sfx_volume: float = 1.0
     bgm_track: str = audio.BGM     # 고른 BGM의 파일 이름 (client.audio.BGM_TRACKS)
     show_fps: bool = False
+    mute_in_background: bool = True  # 창이 뒤로 가면 소리 끄기 (S-023). 설정 화면 스위치로 끌 수 있다 (B-022)
     local_level: int = 1           # 오프라인 대전에서 마지막으로 고른 레벨 (예전 이름 "로컬 대전", 키는 그대로)
     ai_level: int = 1              # AI 대전에서 마지막으로 고른 레벨 (18)
     ai_difficulty: str = "normal"  # AI 대전에서 마지막으로 고른 난이도 'easy', 'normal', 'hard'
