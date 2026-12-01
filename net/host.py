@@ -383,7 +383,7 @@ class Host:
     def __init__(self, port: int = 7777, bind: str = "0.0.0.0", level_id: int | None = None,
                  seed: int | None = None, players: int = 2, store: Any = None,
                  keep: bool = False, clock: Callable[[], float] = time.monotonic, debug_key: str | None = None,
-                 debug_port: int | None = None, debug_bind: str = "127.0.0.1"):
+                 debug_port: int | None = None, debug_bind: str = "127.0.0.1", ssl: Any = None):
         if players < 2:
             raise ValueError("플레이어는 2명 이상이어야 합니다")
         # 예전 --players 값을 기본 모드로 바꾼다: 2명은 1대1, 4명은 4인 개인전 (S-034)
@@ -425,6 +425,7 @@ class Host:
         self.debug_bind = debug_bind
         self.debug_server: Any = None
         self._debug_view: Any = None          # 디버깅 보기(debug_request)용, 소켓 없는 DebugServer (S-062)
+        self.ssl = ssl                        # TLS 컨텍스트 (net/tls.server_context, S-056). None이면 평문
 
     # 예전 단일 판 구조와 같은 이름으로 읽기 (테스트와 로그용) -------------------------
     @property
@@ -453,7 +454,7 @@ class Host:
         """서버 소켓을 열고 시간 처리 태스크를 시작한다."""
         self._account_sem = asyncio.Semaphore(limits.ACCOUNT_CONCURRENCY)
         self._server = await asyncio.start_server(
-            self._on_connect, self.bind, self.port, limit=STREAM_LIMIT,
+            self._on_connect, self.bind, self.port, limit=STREAM_LIMIT, ssl=self.ssl,
         )
         self.port = self._server.sockets[0].getsockname()[1]
         self._spawn(self._tick_loop())
@@ -463,8 +464,9 @@ class Host:
             await self.debug_server.start(self.debug_bind, self.debug_port)
             self.debug_port = self.debug_server.port
         level = f"레벨 {self.level_id} 고정" if self.level_id is not None else "레벨 매칭"
-        log.info("호스트 시작: %s:%d, %s, 판당 %d명, 버전 %s",
-                 self.bind, self.port, level, self.capacity, self.version)
+        log.info("호스트 시작: %s:%d, %s, 판당 %d명, 버전 %s, %s",
+                 self.bind, self.port, level, self.capacity, self.version,
+                 "TLS 암호화" if self.ssl is not None else "평문")
 
     async def serve(self) -> None:
         """start 후 판이 끝날 때까지 기다린다."""
@@ -1475,9 +1477,19 @@ def _make_shot_record(values: dict[str, Any]) -> Any:
 
 def run_host(port: int, db_path: str | None, level_id: int | None = None, seed: int | None = None,
              players: int = 2, bind: str = "0.0.0.0", keep: bool = False, debug_key: str | None = None,
-             debug_port: int | None = None, debug_bind: str = "127.0.0.1") -> None:
-    """호스트를 띄우고 판이 끝날 때까지 돈다. db_path가 None이면 DB를 쓰지 않는다."""
+             debug_port: int | None = None, debug_bind: str = "127.0.0.1",
+             tls_cert: str | None = None, tls_key: str | None = None) -> None:
+    """호스트를 띄우고 판이 끝날 때까지 돈다. db_path가 None이면 DB를 쓰지 않는다.
+
+    tls_cert, tls_key를 주면 게임 포트를 TLS로 연다 (S-056). 디버그 창은 그대로 HTTP (127.0.0.1 + SSH 터널).
+    """
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+    ssl_ctx = None
+    if tls_cert or tls_key:
+        if not (tls_cert and tls_key):
+            raise SystemExit("--tls-cert와 --tls-key는 함께 줘야 합니다")
+        from net.tls import server_context
+        ssl_ctx = server_context(tls_cert, tls_key)   # 파일이 없거나 틀리면 여기서 멈춘다 (평문으로 몰래 뜨지 않게)
     store = None
     if db_path:
         from net.db import Store
@@ -1494,7 +1506,8 @@ def run_host(port: int, db_path: str | None, level_id: int | None = None, seed: 
     async def _main() -> None:
         applog.install_asyncio_handler(asyncio.get_running_loop())
         host = Host(port=port, bind=bind, level_id=level_id, seed=seed, players=players,
-                    store=store, keep=keep, debug_key=debug_key, debug_port=debug_port, debug_bind=debug_bind)
+                    store=store, keep=keep, debug_key=debug_key, debug_port=debug_port, debug_bind=debug_bind,
+                    ssl=ssl_ctx)
         await host.start()
         if host.debug_server is not None:
             log.info("디버그 창: %s", host.debug_server.url)

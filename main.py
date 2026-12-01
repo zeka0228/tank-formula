@@ -68,6 +68,10 @@ def build_parser() -> argparse.ArgumentParser:
     host.add_argument("--debug-bind", default="127.0.0.1",
                       help="디버그 창 주소 (기본 127.0.0.1, 같은 PC만). 다른 주소면 --debug-key가 필요")
 
+    host.add_argument("--tls-cert", default=None,
+                      help="TLS 인증서 파일. --tls-key와 함께 주면 게임 포트를 암호화한다 (EC2, S-056)")
+    host.add_argument("--tls-key", default=None, help="TLS 개인 키 파일 (서버에만 둔다. 저장소에 올리지 않는다)")
+
     join = sub.add_parser("join", help="호스트에 접속")
     join.add_argument("ip", help="호스트 주소")
     join.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -161,7 +165,8 @@ def run_host_mode(args: argparse.Namespace) -> int:
     from net.host import run_host
     run_host(args.port, args.db, level_id=args.level, seed=args.seed, players=args.players,
              bind=args.bind, keep=args.keep, debug_key=args.debug_key or os.environ.get("TANK_DEBUG_KEY") or None,
-             debug_port=args.debug_port, debug_bind=args.debug_bind)
+             debug_port=args.debug_port, debug_bind=args.debug_bind,
+             tls_cert=args.tls_cert, tls_key=args.tls_key)
     return 0
 
 

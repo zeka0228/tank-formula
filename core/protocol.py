@@ -237,8 +237,8 @@ class HistoryRequest:
 class Signup:
     """회원가입 (S-030). hello 없이 보낸다. 성공하면 account {ok, session}.
 
-    비밀번호는 호스트가 소금(salt)을 친 scrypt 해시로만 저장한다. 연결이 암호화되지 않으므로
-    다른 곳에서 쓰는 비밀번호는 쓰지 말라고 화면에 안내한다.
+    비밀번호는 호스트가 소금(salt)을 친 scrypt 해시로만 저장한다. EC2와의 연결은 TLS로 암호화된다
+    (net/tls.py, S-056). 같은 PC 안의 로컬 서버는 평문이지만 이 PC 밖으로 나가지 않는다.
     """
 
     type: ClassVar[str] = "signup"
