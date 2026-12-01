@@ -45,6 +45,22 @@ CARRY_COLOR = (0.47, 0.84, 0.70)   # 비용 이월 안내 글자: 민트 (17)
 # 순수 계산 (ursina 없이 테스트)
 # ---------------------------------------------------------------------------
 
+MIN_FLIGHT_SECONDS = 0.5   # 이보다 빨리 끝나는 비행은 슬로모션으로 늘려 최소 이만큼 보여 준다 (QA, S-066)
+
+
+def playback_rate(impact_t: float, min_seconds: float = MIN_FLIGHT_SECONDS) -> float:
+    """재생 배속 (게임 시간 t / 실제 초). 보통은 1 (t 1 = 1초, 04).
+
+    x = 999*t 처럼 아주 빠른 식은 착탄까지 0.5초도 안 걸려 포탄이 안 보인다.
+    착탄 시각 impact_t는 호스트가 발사 전에 이미 끝까지 시뮬레이션한 값이므로,
+    그게 min_seconds보다 짧으면 배속을 impact_t / min_seconds로 낮춰 화면에서 딱 min_seconds 동안 날게 한다.
+    impact_t가 0이면 (발사 즉시 착탄) 늘릴 비행이 없으므로 1 그대로 둔다.
+    """
+    if 0.0 < impact_t < min_seconds:
+        return impact_t / min_seconds
+    return 1.0
+
+
 
 class FlightPlayback:
     """shot_fired 한 번의 재생 상태 (06 · 비행 연출).
@@ -64,10 +80,20 @@ class FlightPlayback:
         self.samples = clipped
         self.t = 0.0
         self.done = False
+        # 너무 빠른 포탄은 느리게 재생한다. 피해, 착탄 위치, 판정은 그대로이고 화면 속도만 바뀐다
+        self.rate = playback_rate(self.impact_t)
+
+    @property
+    def slow_motion(self) -> bool:
+        """슬로모션으로 재생 중이면 True."""
+        return self.rate < 1.0
 
     def step(self, dt: float) -> Vec3:
-        """dt초 진행하고 포탄 위치를 돌려준다. impact_t에 닿으면 done이 True가 된다."""
-        self.t = min(self.impact_t, self.t + max(0.0, dt))
+        """실제 dt초 진행하고 포탄 위치를 돌려준다. impact_t에 닿으면 done이 True가 된다.
+
+        게임 시간은 dt * rate만큼 흐른다 (슬로모션이면 rate < 1).
+        """
+        self.t = min(self.impact_t, self.t + max(0.0, dt) * self.rate)
         if self.t >= self.impact_t:
             self.done = True
             return self.impact_pos
@@ -741,6 +767,9 @@ class GameClient(Entity):
         if view is not None:
             view.recoil()
         self.cam.shake(0.25, 0.25)
+        if self.flight.slow_motion:
+            # 0.5초도 안 걸리는 빠른 포탄이라 느리게 보여 준다는 걸 알린다
+            effects.TextPopup(ev.muzzle, "슬로모션", (0.75, 0.85, 1.0), size=26, height=1.4, life=0.9)
         self.audio.play("fire")
         self.audio.set_loop("shell_fly", True)
         self.preview_line.clear()

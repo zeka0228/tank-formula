@@ -412,6 +412,37 @@ def test_flight_playback_without_samples():
     assert fp.step(0.016) == (1.0, 2.0, 3.0) and fp.done
 
 
+def test_playback_rate_slows_only_fast_shots():
+    """0.5초보다 빨리 끝나는 비행만 느려진다 (QA, S-066). 보통 비행과 즉시 착탄은 1배속."""
+    assert app.playback_rate(2.0) == 1.0
+    assert app.playback_rate(0.5) == 1.0
+    assert app.playback_rate(0.1) == pytest.approx(0.2)
+    assert app.playback_rate(0.0) == 1.0
+
+
+def test_fast_flight_lasts_half_second():
+    """착탄이 t = 0.1이면 화면에서는 0.5초 동안 날고, 마지막은 호스트 착탄점이다."""
+    samples = [(k * 0.01, (k * 10.0, 0.0, 0.0)) for k in range(11)]   # 0.1초에 100 m
+    fp = app.FlightPlayback(samples, 0.1, (100.0, 0.0, 0.0))
+    assert fp.slow_motion
+    frames = 0
+    while not fp.done:
+        p = fp.step(1 / 60)
+        frames += 1
+    # 60 FPS로 0.5초 = 30프레임 (부동소수 오차로 31까지 허용)
+    assert 30 <= frames <= 31
+    assert p == (100.0, 0.0, 0.0)
+    # 중간 위치는 늦게 재생해도 같은 궤적을 따른다
+    fp2 = app.FlightPlayback(samples, 0.1, (100.0, 0.0, 0.0))
+    assert fp2.step(0.25) == pytest.approx((50.0, 0.0, 0.0))
+
+
+def test_normal_flight_is_not_slowed():
+    samples = [(k * 0.1, (k * 1.0, 0.0, 0.0)) for k in range(31)]
+    fp = app.FlightPlayback(samples, 2.0, (19.5, 0.0, 0.0))
+    assert not fp.slow_motion and fp.rate == 1.0
+
+
 def test_playback_samples_falls_back_to_straight_line():
     """레벨 정보가 없으면(수식 모듈 미구현) 출발점과 착탄점을 잇는 직선으로 재생한다."""
     ev = ShotFired(0, ShotSpec("10*t", "0"), 0.0, (0.0, 1.0, 0.0), 1,
