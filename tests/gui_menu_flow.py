@@ -306,6 +306,20 @@ def main() -> int:
     step(3)
     assert not client.panel.list_open()
     assert client.panel.texts()["y"] == "15*t - 5*t**2", client.panel.texts()
+    # B-020: Del은 커서 오른쪽 글자를 지운다. 실제 키처럼 Ursina 입력 전달(app.input)로 보낸다
+    yf = client.panel.fields["y"]
+    client.panel.focus("y")
+    yf.text_field.cursor.x, yf.text_field.cursor.y = 0, 0
+    app.input("delete")
+    step(1)
+    assert yf.text == "5*t - 5*t**2", yf.text
+    assert int(yf.text_field.cursor.x) == 0
+    app.input("backspace")                         # 맨 앞 Backspace는 아무것도 안 함 (기존 동작)
+    yf.text_field.cursor.x = len(yf.text)
+    app.input("delete")                            # 맨 끝 Del도 아무것도 안 함
+    step(1)
+    assert yf.text == "5*t - 5*t**2", yf.text
+    client.panel.blur()
     end = time.monotonic() + TIME_LIMIT
     while session.state.phase != "over" and time.monotonic() < end:
         st = session.state
