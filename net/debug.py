@@ -144,6 +144,9 @@ def network_snapshot(host: Any) -> dict[str, Any]:
         "rate_in": round(rate_in, 1), "rate_out": round(rate_out, 1),
         "loop_lag_ms": {"max": round(max(recent_lags, default=0.0) * 1000, 1),
                         "avg": round(sum(recent_lags) / len(recent_lags) * 1000, 2) if recent_lags else 0.0},
+        # 과부하 방지로 거절한 수 (S-057): 연결, 무거운 요청(계정, 기록 조회), 속도 상한으로 버린 메시지
+        "limits": {"refused_conns": host.limits.refused_conns, "refused_requests": host.limits.refused_requests,
+                   "rate_drops": host.limits.rate_drops} if hasattr(host, "limits") else None,
         "connections": conns, "queues": queues, "lobbies": lobbies, "rooms": rooms, "store": store_info,
     }
 

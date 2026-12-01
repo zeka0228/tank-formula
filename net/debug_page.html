@@ -152,6 +152,9 @@ async function refreshNet() {
       ["루프 지연 최대 (10초)", lag + " ms", lag > 50 ? "error" : lag > 15 ? "warn" : "good"],
       ["DB 쓰기 대기", n.store.enabled ? fmt(n.store.queue) : "DB 없음", (n.store.queue || 0) > 100 ? "warn" : ""],
       ["DB 쓰기 실패", n.store.enabled ? fmt(n.store.failed_writes) : "-", n.store.failed_writes ? "error" : ""],
+      ...(n.limits ? [["과부하 거절 (연결/요청/메시지)",
+        `${n.limits.refused_conns} / ${n.limits.refused_requests} / ${n.limits.rate_drops}`,
+        n.limits.refused_conns + n.limits.refused_requests + n.limits.rate_drops ? "warn" : ""]] : []),
     ]);
     table("conns", [
       ["주소", (c) => esc(c.peer)], ["닉네임", (c) => esc(fmt(c.nickname))], ["위치", (c) => esc(c.where)],

@@ -278,6 +278,9 @@ async def fetch_history(host: str, port: int, nickname: str, limit: int = 20,
             _, msg = await asyncio.wait_for(read_message(reader), timeout)
             if isinstance(msg, History):
                 return msg
+            if isinstance(msg, ErrorMsg):
+                # 호스트가 거절함 (예: 조회가 너무 잦아 rate, S-057): 기다리지 않고 이유를 올린다
+                raise ConnectionError(msg.message or msg.code)
     finally:
         writer.close()
 
