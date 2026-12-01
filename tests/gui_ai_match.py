@@ -85,17 +85,25 @@ def main() -> int:
     m._pick_ai_difficulty("hard")
     step(2)
     assert "어려움" in m.ai_diff_desc.text
+    # 궤적 미리보기 고르기 (S-063): Lv2여도 "없음"을 고를 수 있다
+    assert sorted(m.ai_preview_buttons) == sorted(mm.PREVIEW_CHOICES)
+    assert "Lv2" in m.ai_preview_desc.text          # "레벨대로" 설명
+    m._pick_ai_preview("none")
+    assert m.ai_preview == "none" and "전혀" in m.ai_preview_desc.text
     shot("02_ai_page")
     m.ai_choice = 4             # 어떤 경로로 잠긴 레벨이 남아 있어도 (B-018) 열린 레벨로 시작한다
     m._start_ai()
     step(3)
     assert orig_load(cfg_path).ai_difficulty == "hard" and orig_load(cfg_path).ai_level == 2
+    assert orig_load(cfg_path).ai_preview == "none"
 
     client = shell.view
     session = shell.session
     assert isinstance(client, GameClient) and isinstance(session, AiSession)
     assert client.my_id == AiSession.HUMAN_ID and client.vs_ai
     assert session.level_id == 2 and session.difficulty == "hard"
+    from client.input_panel import preview_mode
+    assert client.preview_choice == "none" and preview_mode(client.level_id, client.preview_choice)[0] == "none"
     client.input("space")
     step(5)
 

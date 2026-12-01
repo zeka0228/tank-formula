@@ -418,7 +418,7 @@ class GameClient(Entity):
 
     def __init__(self, session: Session, my_id: int | None = None, show_fps: bool = False,
                  audio_player=None, on_exit=None, on_again=None, replay: Sequence = (), on_reward=None,
-                 save_formulas: bool = False, dev_tools: bool = False):
+                 save_formulas: bool = False, dev_tools: bool = False, preview_choice: str = "auto"):
         super().__init__()
         self.session = session
         self.my_id = my_id
@@ -436,6 +436,8 @@ class GameClient(Entity):
         self.flight_event: ShotFired | None = None
         self.shell: effects.ShellView | None = None
         self.preview_on = True
+        # 궤적 미리보기 방식 (S-063): 오프라인·AI 대전 설정창에서 고른 값. 온라인은 늘 "auto"(레벨대로)
+        self.preview_choice = preview_choice
         self.preview_points: list[Vec3] = []
         self.compiled = None                        # 지금 입력된 식의 CompiledShot (포신 방향, 미리보기용)
         self._preview_dirty = True
@@ -996,7 +998,7 @@ class GameClient(Entity):
         if isinstance(compiled, list):
             return
         self.compiled = compiled
-        if not self.preview_on or preview_mode(self.level_id)[0] == "none" or self.preview_blocked():
+        if not self.preview_on or preview_mode(self.level_id, self.preview_choice)[0] == "none" or self.preview_blocked():
             return
         result = trajectory.simulate_shot(compiled, trajectory.muzzle_position(tank), trajectory.aim_yaw(tank),
                                           self.terrain, list(state.tanks), tank.id, elev_deg=tank.elev,
@@ -1005,7 +1007,7 @@ class GameClient(Entity):
 
     def _draw_preview(self, tank: TankState) -> None:
         """미리보기 점선과 유령 궤적을 레벨 규칙에 맞게 그린다."""
-        mode, ratio = preview_mode(self.level_id)
+        mode, ratio = preview_mode(self.level_id, self.preview_choice)
         show = self.preview_on and self.preview_points and self.flight is None
         if show and mode in ("full", "partial"):
             self.preview_line.set_points(self.preview_points, bright_ratio=ratio)

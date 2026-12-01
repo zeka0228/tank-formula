@@ -298,3 +298,23 @@ def test_ai_difficulty_names_match_core():
         for level in range(1, 6):
             assert mm.ai_difficulty_text(key, level).startswith(mm.AI_DIFFICULTY_NAMES[key])
     assert "휘는" not in mm.ai_difficulty_text("hard", 2) and "휘는" in mm.ai_difficulty_text("hard", 4)
+
+
+def test_preview_choice_roundtrip_and_text(tmp_path):
+    """오프라인·AI 대전 궤적 미리보기 방식 (S-063): 기억하고, 틀린 값은 "auto"로, 설명은 레벨을 따른다."""
+    from client import input_panel
+    path = tmp_path / "client.json"
+    mm.ClientConfig(local_preview="none", ai_preview="topdown").save(path)
+    back = mm.ClientConfig.load(path)
+    assert (back.local_preview, back.ai_preview) == ("none", "topdown")
+    path.write_text(json.dumps({"local_preview": "x", "ai_preview": 3}), encoding="utf-8")
+    back = mm.ClientConfig.load(path)
+    assert (back.local_preview, back.ai_preview) == ("auto", "auto")
+    # 메뉴 키와 게임 화면의 방식 표가 같다 ("auto" 빼고)
+    assert set(mm.PREVIEW_CHOICES) - {"auto"} == set(input_panel.PREVIEW_RATIOS)
+    assert set(mm.PREVIEW_NAMES) == set(mm.PREVIEW_CHOICES)
+    for level in range(1, 6):
+        real = input_panel.preview_mode(level)[0]
+        assert mm.PREVIEW_NAMES[real] in mm.preview_text("auto", level)
+        for key in mm.PREVIEW_CHOICES[1:]:
+            assert mm.preview_text(key, level)
