@@ -1,0 +1,9 @@
+[Unit]
+Description=Update DuckDNS at boot and every 5 minutes
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

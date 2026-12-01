@@ -3,6 +3,7 @@
 # Usage (PowerShell, repo root):
 #   powershell -ExecutionPolicy Bypass -File scripts\ec2\deploy.ps1 -Ip 3.35.10.20 -Key C:\keys\tank-key.pem
 # -NoUpload : only write server.json (use after starting a stopped instance; its public IP changes)
+# -Ip may also be the DuckDNS name once setup-duckdns.ps1 has run; then server.json is left as is.
 # ASCII only on purpose: PowerShell 5.1 breaks Korean literals in scripts.
 param(
     [Parameter(Mandatory = $true)][string]$Ip,
@@ -37,9 +38,16 @@ if (-not $NoUpload) {
     if ($LASTEXITCODE -ne 0) { throw "remote setup failed (check: ssh ... journalctl -u tank-host -n 50)" }
 }
 
-# Point the client at this host
-$json = '{' + "`n" + '  "ec2_host": "' + $Ip + '",' + "`n" + '  "port": 7777' + "`n" + '}' + "`n"
-[System.IO.File]::WriteAllText((Join-Path $repo "server.json"), $json)
-Write-Host "server.json -> $Ip"
+# Point the client at this host, unless server.json already holds a fixed name (DuckDNS, S-053)
+$serverFile = Join-Path $repo "server.json"
+$current = ""
+try { $current = (Get-Content $serverFile -Raw | ConvertFrom-Json).ec2_host } catch { }
+if ($current -and $current -notmatch '^\d+\.\d+\.\d+\.\d+$') {
+    Write-Host "server.json keeps $current (fixed name; DuckDNS updates its IP)"
+} else {
+    $json = '{' + "`n" + '  "ec2_host": "' + $Ip + '",' + "`n" + '  "port": 7777' + "`n" + '}' + "`n"
+    [System.IO.File]::WriteAllText($serverFile, $json)
+    Write-Host "server.json -> $Ip"
+}
 
 python -X utf8 -I main.py ping $Ip --port 7777 --count 10

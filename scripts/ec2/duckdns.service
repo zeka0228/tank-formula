@@ -1,0 +1,9 @@
+[Unit]
+Description=Register this host's public IP at DuckDNS
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/duckdns.env
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/duckdns-update.sh
