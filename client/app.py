@@ -627,7 +627,7 @@ class GameClient(Entity):
         elif isinstance(ev, QueueStatus):
             pass
         elif isinstance(ev, PlayerLeft):
-            # 60초 넘게 돌아오지 않은 플레이어는 격파 처리되고 판은 계속된다 (S-034)
+            # 재접속 시간(10초) 넘게 돌아오지 않았거나 나간 플레이어는 격파 처리되고 판은 계속된다 (S-034)
             self.shown_hp[ev.id] = 0
             if state is not None:
                 self.panel.flash(f"{state.tanks[ev.id].name} 님이 나가 격파 처리되었습니다")
