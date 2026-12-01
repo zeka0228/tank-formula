@@ -153,3 +153,17 @@ def test_net_client_session_over_tls(tls_host, certs, monkeypatch):
         assert net.player_id is not None
     finally:
         net.close()
+
+
+@needs_openssl
+def test_debug_view_over_tls(tls_host, certs, monkeypatch):
+    """디버깅 보기(debug_request)도 TLS로 붙어 호스트 답을 받는다 (평문이면 시간 초과가 났음).
+
+    DB 없는 호스트라 거절(no_db 등)이 오지만, 답이 왔다는 것이 핵심이다.
+    """
+    (cert, _), _ = certs
+    use_pinned(monkeypatch, cert)
+    from net import debug
+    r = asyncio.run(debug.RemoteDebug("127.0.0.1", tls_host.port, "alpha", "x", timeout=3.0).fetch("net"))
+    assert r.get("available") is False
+    assert "code" in r, r          # 연결 실패나 시간 초과가 아니라 호스트의 거절 코드
