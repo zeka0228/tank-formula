@@ -125,7 +125,8 @@ def host_factory():
     made: list = []
 
     def make(**kwargs) -> HostThread:
-        attrs = {k: kwargs.pop(k) for k in list(kwargs) if k in ("reconnect_window", "linger", "hello_timeout")}
+        attrs = {k: kwargs.pop(k) for k in list(kwargs)
+                 if k in ("reconnect_window", "linger", "hello_timeout", "long_drop", "max_long_drops")}
         attrs.setdefault("linger", 0.3)
         h = HostThread(**kwargs).start(**attrs)
         made.append(h)
@@ -653,6 +654,51 @@ def test_leave_in_queue_frees_name(host_factory, sessions):
     assert pump([], lambda: h.call(lambda: len(h.host.queue)) == 1, timeout=3)
 
 
+def test_reconnect_window_is_ten_seconds():
+    """S-069: 끊겼을 때 기다리는 시간은 호스트와 클라이언트 모두 10초, 긴 끊김은 5초 넘게, 3번."""
+    from net import client as client_mod
+    assert host_mod.RECONNECT_WINDOW == 10.0 and client_mod.RECONNECT_WINDOW == 10.0
+    assert host_mod.LONG_DROP == 5.0 and host_mod.MAX_LONG_DROPS == 3
+
+
+def _drop_and_return(h, a, b) -> None:
+    """a의 선을 뽑았다가 자동 재접속으로 돌아올 때까지 기다린다 (재접속 시도 간격 1초)."""
+    a.events.clear()
+    _drop_connection(a)
+    assert pump([a, b], lambda: any(isinstance(e, ErrorMsg) and e.code == "disconnected" for e in a.events))
+    assert pump([a, b], lambda: a.status == "connected" and any(isinstance(e, MatchStart) for e in a.events),
+                timeout=5)
+
+
+def test_short_drop_is_not_counted(host_factory, sessions):
+    """S-069: 긴 끊김 기준(여기선 5초 그대로)보다 짧게 끊겼다 돌아오면 세지 않는다."""
+    h, a, b = joined_pair(host_factory, sessions)
+    _drop_and_return(h, a, b)
+    assert h.call(lambda: h.host.rooms[0].slots[0].long_drops) == 0
+    assert b.state.phase != "over"
+
+
+def test_after_three_long_drops_next_drop_loses_at_once(host_factory, sessions):
+    """S-069: 긴 끊김이 3번 쌓이면 그다음 끊김은 재접속 시간을 기다리지 않고 바로 상대 승리.
+
+    시험에서는 긴 끊김 기준을 0.2초로 줄인다 (자동 재접속이 1초 뒤라 끊길 때마다 긴 끊김이 된다).
+    재접속 시간은 30초로 늘려, 판이 끝난 것이 시간 초과가 아니라 즉시 처리 때문임을 보인다.
+    """
+    store = FakeStore()
+    h, a, b = joined_pair(host_factory, sessions, store=store, reconnect_window=30.0, long_drop=0.2)
+    for n in (1, 2, 3):
+        _drop_and_return(h, a, b)
+        assert h.call(lambda: h.host.rooms[0].slots[0].long_drops) == n
+        assert b.state.phase != "over"
+    t0 = time.monotonic()
+    _drop_connection(a)
+    assert pump([b], lambda: b.state.phase == "over", timeout=5)
+    assert time.monotonic() - t0 < 5
+    assert b.state.winner == 1
+    end = [c for c in store.calls if c[0] == "end_match"]
+    assert end and end[0][3] == "disconnect"
+
+
 def test_lobby_disconnect_frees_seat(host_factory, sessions):
     """판 전에 나가면 자리가 비고, 다음 사람이 0번을 받는다."""
     h = host_factory()
@@ -1021,6 +1067,46 @@ def test_dev_set_level_only_for_dev_role(host_factory, sessions, tmp_path):
         assert pump([], lambda: h.call(lambda: len(h.host.queue)) == 0)
         store.set_dev("alpha", False)
         assert ask(DevSetLevel("alpha", session, 5)).code == "not_dev"
+    finally:
+        store.close()
+
+
+def test_dev_players_over_network(host_factory, sessions, tmp_path):
+    """개발자 모드 플레이어 조회·조정 (S-067): hello 없이도, 판 중 연결에서도 되고, 요청마다 역할을 다시 본다."""
+    from core.protocol import DevPlayerSet, DevPlayersRequest, Signup
+    from net.client import account_request, fetch_history
+    store = _store_with_xp(tmp_path)
+    try:
+        h = host_factory(store=store, keep=True)
+        ask = lambda msg: asyncio.run(account_request("127.0.0.1", h.port, msg))   # noqa: E731
+        session = ask(Signup("dev_a", "pw1234")).session
+        other = ask(Signup("bravo", "pw1234")).session
+        # 보통 계정은 목록도 조정도 거절
+        r = ask(DevPlayersRequest("dev_a", session))
+        assert (r.type, r.ok, r.code, r.rows) == ("dev_player_list", False, "not_dev", ())
+        assert ask(DevPlayerSet("bravo", other, "dev_a", level=5)).code == "not_dev"
+        store.set_dev("dev_a", True)
+        assert ask(DevPlayersRequest("dev_a", "0" * 32)).code == "bad_session"
+        r = ask(DevPlayersRequest("dev_a", session, "bra"))
+        assert r.ok and r.total == 1 and r.rows[0].nickname == "bravo" and r.rows[0].level == 1
+        r = ask(DevPlayerSet("dev_a", session, "bravo", level=3, mmr=1900))
+        assert r.ok and (r.rows[0].level, r.rows[0].mmr) == (3, 1900)
+        hist = asyncio.run(fetch_history("127.0.0.1", h.port, "bravo"))
+        assert (hist.level, hist.mmr) == (3, 1900)
+        assert ask(DevPlayerSet("dev_a", session, "bravo", mmr=99999)).code == "bad_mmr"
+        # 대상이 매칭 중이어도 바꿀 수 있다 (자기 레벨과 달리 판에 끼어들지 않는 디버깅용)
+        s = sessions(h.port, "bravo", session=other)
+        assert s.connect() and pump([s], lambda: s.my_id is not None)
+        assert ask(DevPlayerSet("dev_a", session, "bravo", level=2)).ok
+        s.close()
+        # 이벤트 로그에 조정이 남는다 (세션 원문은 남기지 않는다)
+        assert pump([], lambda: bool(store.query_events(kind="dev_player_set")))
+        ev = store.query_events(kind="dev_player_set")
+        assert any(e["data"].get("target") == "bravo" and e["data"].get("ok") for e in ev)
+        assert session not in json.dumps(ev, ensure_ascii=False, default=str)
+        # 역할을 끄면 바로 다음 요청부터 거절
+        store.set_dev("dev_a", False)
+        assert ask(DevPlayersRequest("dev_a", session)).code == "not_dev"
     finally:
         store.close()
 

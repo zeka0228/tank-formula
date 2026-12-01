@@ -27,6 +27,7 @@ from typing import Any, ClassVar, Literal, Union
 from core.armor import ArmorHit
 from core.curve import CurveBonus
 from core.items import ItemDrop, ItemPickup
+from core.match_settings import DEFAULT as DEFAULT_SETTINGS, MatchSettings
 from core.types import FormulaError, Impact, ShotSpec, TankState, Vec3
 
 # 프로토콜 버전. 봉투의 v가 이것과 다르면 호스트가 error {code: "version"}을 보내고 끊는다.
@@ -149,6 +150,28 @@ class Ready:
 
 
 @dataclass(frozen=True)
+class RoomReady:
+    """커스텀 방 대기실에서 준비 완료(True)나 준비 취소(False) (S-068).
+
+    방이 가득 차고 모두 준비 완료면 판이 시작된다. 판 안의 ready(Ready)와는 다른 메시지다.
+    """
+
+    type: ClassVar[str] = "room_ready"
+    ready: bool
+
+
+@dataclass(frozen=True)
+class RoomSettings:
+    """커스텀 방의 판 설정 바꾸기 (S-068). 방장만 보낼 수 있다.
+
+    호스트는 값을 고를 수 있는 값으로 다시 맞추고(match_settings.clamp), 바뀌면 모두의 준비를 푼다.
+    """
+
+    type: ClassVar[str] = "room_settings"
+    settings: MatchSettings
+
+
+@dataclass(frozen=True)
 class Drive:
     """차체 이동과 회전. 20 Hz로 보낸다."""
 
@@ -218,7 +241,7 @@ class Ping:
 class Leave:
     """플레이어가 스스로 나간다 (Esc → 나가기, 매칭 취소, 메인 화면으로). 보낸 뒤 클라이언트가 연결을 닫는다.
 
-    연결이 그냥 끊긴 것(재접속을 60초 기다림)과 달리, 판 중이면 호스트가 그 탱크를 바로 격파 처리해
+    연결이 그냥 끊긴 것(재접속을 10초 기다림)과 달리, 판 중이면 호스트가 그 탱크를 바로 격파 처리해
     남은 사람이 곧바로 연결 끊김 승리를 받는다. 이 자리로는 재접속할 수 없고 닉네임도 바로 풀린다.
     """
 
@@ -310,6 +333,40 @@ class DebugRequest:
     query: str = ""
 
 
+@dataclass(frozen=True)
+class DevPlayersRequest:
+    """개발자 모드 (S-067): 개발자 계정이 플레이어 목록을 본다. hello 없이 보낸다.
+
+    query는 닉네임 일부 (빈 값이면 모두), offset/limit은 쪽 나누기 (limit은 호스트가 1~50으로 자른다).
+    호스트는 DevSetLevel과 같이 요청마다 DB에서 session과 역할(players.role = 'dev')을 확인한다.
+    답은 dev_player_list.
+    """
+
+    type: ClassVar[str] = "dev_players"
+    nickname: str
+    session: str
+    query: str = ""
+    offset: int = 0
+    limit: int = 20
+
+
+@dataclass(frozen=True)
+class DevPlayerSet:
+    """개발자 모드 (S-067): 개발자 계정이 다른 플레이어(target)의 레벨과 MMR을 정한다 (디버깅용).
+
+    level은 1~5 (0이면 그대로), mmr은 0~MMR 상한 (-1이면 그대로). 둘 다 그대로면 거절한다.
+    레벨은 그 레벨이 시작되는 경험치로, MMR은 TrueSkill mu로 정한다 (sigma는 그대로).
+    호스트는 요청마다 DB에서 session과 역할(dev)을 확인한다. 답은 바뀐 줄 하나가 든 dev_player_list.
+    """
+
+    type: ClassVar[str] = "dev_player_set"
+    nickname: str
+    session: str
+    target: str
+    level: int = 0
+    mmr: int = -1
+
+
 # ---------------------------------------------------------------------------
 # 호스트 → 클라이언트
 # ---------------------------------------------------------------------------
@@ -337,6 +394,7 @@ class MatchStart:
     turn_player: int
     teams: tuple[int, ...] = ()      # 탱크별 팀 번호 (S-032). 비어 있으면 개인전 (모두 자기 팀)
     friendly_fire: bool = True       # 아군 피해 여부 (팀전에서만 의미 있음)
+    settings: MatchSettings = DEFAULT_SETTINGS   # 판 설정 (S-068): 턴 시간, 비용 한도, 연료, 체력
 
 
 @dataclass(frozen=True)
@@ -529,6 +587,39 @@ class DebugData:
 
 
 @dataclass(frozen=True)
+class DevPlayerRow:
+    """dev_player_list의 한 줄: 플레이어 한 명의 요약 (S-067)."""
+
+    nickname: str
+    level: int
+    xp: int
+    mmr: int                     # TrueSkill mu (반올림)
+    mmr_sigma: int               # 불확실도 (쉬는 기간만큼 커진 값)
+    dev: bool                    # 개발자 계정인지
+    has_account: bool            # 비밀번호가 있는 계정인지 (False면 손님 닉네임)
+    matches: int                 # 끝난 판 수
+    created_at: str
+
+
+@dataclass(frozen=True)
+class DevPlayerList:
+    """dev_players, dev_player_set의 응답 (S-067).
+
+    action은 요청 type. ok가 False면 rows 없이 code와 message에 이유.
+    total은 query에 맞는 전체 플레이어 수 (dev_player_set이면 1), offset은 요청한 시작 위치.
+    """
+
+    type: ClassVar[str] = "dev_player_list"
+    action: str
+    ok: bool
+    rows: tuple[DevPlayerRow, ...] = ()
+    total: int = 0
+    offset: int = 0
+    code: str = ""
+    message: str = ""
+
+
+@dataclass(frozen=True)
 class QueueStatus:
     """매칭 대기 중 안내 (07 · 레벨 매칭). 대기열이나 허용 레벨 차이가 바뀔 때 보낸다.
 
@@ -563,7 +654,8 @@ class Reward:
 class RoomInfo:
     """커스텀 방 안내 (S-034). 방을 만들거나 누가 들어오고 나갈 때 방 안 모두에게 보낸다.
 
-    메시지 type 이름은 room. 정원이 차면 판이 바로 시작된다 (match_start).
+    메시지 type 이름은 room. 정원이 차고 모두 준비 완료(room_ready)면 판이 시작된다 (S-068).
+    방장이 설정(room_settings)을 바꿀 때도 보낸다.
     """
 
     type: ClassVar[str] = "room"
@@ -573,6 +665,11 @@ class RoomInfo:
     capacity: int
     owner: str
     friendly_fire: bool = True
+    # 아래는 S-068 (준비 완료와 판 설정)
+    ready: tuple[bool, ...] = ()               # members와 같은 순서로 준비 완료 여부
+    settings: MatchSettings = DEFAULT_SETTINGS  # 방장이 고른 판 설정
+    auto_level: int = 1                        # 설정 레벨이 '자동'일 때 판 레벨 (참가자 중 가장 낮은 레벨)
+    max_level: int = 5                         # 고를 수 있는 가장 높은 레벨 (참가자 모두가 연 레벨)
 
 
 @dataclass(frozen=True)
@@ -610,13 +707,15 @@ Event = Union[MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired, MatchO
               ModuleState, ItemsUpdate]
 
 ClientMessage = Union[Hello, Ready, Drive, Aim, Turret, Repair, Fire, FlightDone, Ping, StatsRequest, HistoryRequest,
-                      Signup, Login, ProfileUpdate, DevSetLevel, DebugRequest, Leave]
+                      Signup, Login, ProfileUpdate, DevSetLevel, DebugRequest, Leave, RoomReady, RoomSettings,
+                      DevPlayersRequest, DevPlayerSet]
 HostMessage = Union[
     Welcome, MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired,
     MatchOver, Pong, ErrorMsg, Profile, Stats, QueueStatus, Reward, History, Account, RoomInfo, PlayerLeft,
     ModuleState,
     ItemsUpdate,
     DebugData,
+    DevPlayerList,
 ]
 Message = Union[ClientMessage, HostMessage]
 

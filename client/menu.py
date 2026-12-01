@@ -49,6 +49,7 @@ PX = theme.PX
 MENU_SEED = 20261130      # 메인 화면 배경 지형 시드 (늘 같은 풍경)
 CONNECT_TIMEOUT = 10.0    # 온라인 접속을 기다리는 최대 시간 (초)
 TOP = 130                 # 제목 줄 아래, 화면 본문이 시작하는 높이 (px)
+ROOM_ROW = 58             # 커스텀 방 대기실 판의 줄 간격 (px, S-068)
 HISTORY_ROWS = 10         # 대전 기록 화면에 보이는 줄 수
 HOME_ROWS = 5             # 홈 화면 '최근 대전'에 보이는 줄 수
 TILE_STEP = 92            # 홈 화면 메뉴 칸 한 줄 높이 (칸 80 + 틈 12, px)
@@ -242,7 +243,7 @@ class MainMenu(Entity):
     TITLES = {"home": "", "match": "매칭 시작", "local": "오프라인 대전", "ai": "AI 대전", "profile": "프로필", "history": "대전 기록",
               "dex": "함수 도감 · 연습", "lab": "슬라이더 연습장", "edit": "프로필 편집", "settings": "설정",
               "slots": "퀵슬롯 등록",
-              "account": "계정", "dev": "개발자 모드"}
+              "account": "계정", "dev": "개발자 모드", "dev_players": "플레이어 조회·조정"}
 
     def __init__(self, shell: "Shell", start_page: str = "home", notice: str | None = None):
         super().__init__()
@@ -271,6 +272,13 @@ class MainMenu(Entity):
         self.hangul_on = True               # 소개 칸은 한글 모드로 시작한다 (S-064: 한글로 쓰고 싶다는 요청)
         self._hangul_toggled_at = 0.0
         self._hangul_key_was_down = False
+        # 플레이어 조회·조정 화면 (S-067): 찾는 글, 쪽 시작 위치, 받은 줄, 전체 수, 고른 닉네임
+        self.dp_query = ""
+        self.dp_offset = 0
+        self.dp_rows: tuple = ()
+        self.dp_total = 0
+        self.dp_selected = ""
+        self.dp_loaded = False
 
         self._build_world()
         self.ui = Entity(parent=camera.ui)
@@ -385,7 +393,7 @@ class MainMenu(Entity):
         self.fields = []
         self.hangul = None          # 한 줄 소개 칸의 한글 조합기 (프로필 편집 화면에서만)
         self.lab = None
-        if key == "dev" and not self.shell.dev:
+        if key in ("dev", "dev_players") and not self.shell.dev:
             key = "home"
         self.page = key if key in self.TITLES else "home"
         root = Entity(parent=self.ui)
@@ -396,9 +404,12 @@ class MainMenu(Entity):
         builder(root)
 
     def back(self) -> None:
-        """한 단계 위로: 프로필 편집 → 프로필, 슬라이더 연습장 → 도감, 나머지 → 홈."""
+        """한 단계 위로: 프로필 편집 → 프로필, 슬라이더 연습장 → 도감, 플레이어 조회·조정 → 개발자 모드, 나머지 → 홈."""
         if self.page == "lab":
             self.open("dex")
+            return
+        if self.page == "dev_players":
+            self.open("dev")
             return
         self.open("profile" if self.page == "edit" and self.logged_in else "home")
 
@@ -559,6 +570,14 @@ class MainMenu(Entity):
         # 접속 서버는 보여 주기만 한다 (S-055). 주소는 게임이 정하고 플레이어가 바꾸지 않는다
         label(root, "서버", x + 830, TOP + 230, scale=0.7, col=theme.TEXT_SUB)
         label(root, mm.server_text(cfg, self.shell.dev), x + 830, TOP + 266, scale=1.1)
+        # 아래쪽(접속 안내, 공개 매칭, 커스텀 방 만들기)은 한 묶음이다. 커스텀 방 대기실에 들어가면 이 묶음을
+        # 숨기고 같은 자리에 대기실 판(준비 완료, 판 설정)을 그린다 (S-068)
+        root_page = root
+        root = self.match_lower = Entity(parent=root_page)
+        self.room_root = None               # 커스텀 방 대기실 판 (방 안내를 받을 때마다 다시 그린다)
+        self._room_drawn = None             # 마지막으로 그린 방 안내 (같으면 다시 그리지 않음)
+        self._room_pending = None           # 방장이 마지막으로 보낸 설정과 보낸 시각 (답을 기다리는 중)
+        self.match_page_root = root_page
         self.online_status = label(root, "", x, TOP + 335, scale=0.95, col=theme.ACCENT_DARK, wordwrap=80)
         self.online_queue = label(root, "", x, TOP + 380, scale=0.72, col=theme.TEXT_SUB, wordwrap=110)
         # 공개 매칭 (왼쪽)
@@ -676,6 +695,7 @@ class MainMenu(Entity):
         if s is not None:
             s.close()
         if self.page == "match":
+            self._hide_room()
             for b in (self.match_btn, self.room_create_btn, self.room_join_btn):
                 b.enabled = True
             self.cancel_btn.enabled = False
@@ -714,8 +734,10 @@ class MainMenu(Entity):
         if s.room_info is not None:
             info = s.room_info
             self.online_status.text = (f"커스텀 방 {info.code} · 친구에게 이 코드를 알려 주세요 "
-                                       f"({len(info.members)}/{info.capacity}명, 다 모이면 시작)")
+                                       f"({len(info.members)}/{info.capacity}명, 모두 준비 완료를 누르면 시작)")
             self.online_queue.text = mm.room_line(info)
+            if s.state is None and self.page == "match":
+                self._show_room(s, info)
         else:
             self.online_status.text = f"{mm.MODE_NAMES.get(self.cfg.match_mode, '')} 상대를 찾는 중… {waited}초"
             if s.queue_status is not None:
@@ -725,6 +747,103 @@ class MainMenu(Entity):
             self.online_session = None
             s._handlers.remove(self.online_events.append)
             self.shell.start_online(s, list(self.online_events))
+
+    # 커스텀 방 대기실 (S-068) ----------------------------------------------------------
+    def _show_room(self, s, info) -> None:
+        """커스텀 방 대기실 판을 그린다: 왼쪽 판 설정(방장만 화살표), 오른쪽 참가자와 준비, 아래 버튼.
+
+        방 안내(room)가 올 때마다 통째로 다시 그린다. 같은 안내면 그대로 둔다.
+        """
+        if self._room_drawn is info:
+            return
+        self._room_drawn = info
+        if self.room_root is not None:
+            destroy(self.room_root)
+        self.match_lower.enabled = False
+        root = self.room_root = Entity(parent=self.match_page_root)
+        me = self.cfg.nickname
+        owner = info.owner == me
+        x = 48 + 40
+        ff = "" if info.mode != "team" else (" · 아군 피해 켬" if info.friendly_fire else " · 아군 피해 끔")
+        label(root, f"커스텀 방 {info.code}", x, TOP + 305, scale=1.25, col=theme.ACCENT_DARK)
+        label(root, f"{mm.MODE_NAMES.get(info.mode, info.mode)}{ff} · 친구에게 방 코드를 알려 주세요 "
+                    f"(MMR, 경험치 변화 없음)", x + 300, TOP + 305, scale=0.72, col=theme.TEXT_SUB)
+        self.room_status_label = label(root, mm.room_status(info, me), x, TOP + 345, scale=0.72,
+                                       col=theme.TEXT_SUB, wordwrap=120)
+        # 왼쪽: 판 설정
+        label(root, "판 설정" + ("" if owner else " (방장만 바꿀 수 있음)"), x, TOP + 390, scale=0.8)
+        w = 620
+        for i, (key, title, text) in enumerate(mm.room_settings_rows(info)):
+            y = TOP + 435 + i * ROOM_ROW
+            box(root, x, y - 25, w, 50, col=theme.PANEL_SOFT)
+            label(root, title, x + 24, y, scale=0.85)
+            if owner:
+                arrow_button(root, x + 250, y, -1, (lambda k=key: self._room_step(k, -1)))
+                arrow_button(root, x + w - 40, y, 1, (lambda k=key: self._room_step(k, 1)))
+            label(root, text, x + (250 + w - 40) / 2, y, scale=0.82, col=theme.ACCENT_DARK, origin=(0, 0),
+                  fit=w - 250 - 100)
+        # 오른쪽: 참가자와 준비
+        rx, rw = x + 680, 560
+        label(root, "참가자", rx, TOP + 390, scale=0.8)
+        for i, seat in enumerate(mm.room_seats(info, me)):
+            y = TOP + 435 + i * ROOM_ROW
+            box(root, rx, y - 25, rw, 50, col=theme.MINT_SOFT if seat.ready else theme.PANEL_SOFT)
+            if seat.team:
+                label(root, seat.team, rx + 20, y, scale=0.66, col=theme.TEXT_SUB)
+            nx = rx + (90 if seat.team else 24)
+            if not seat.name:
+                label(root, "빈 자리", nx, y, scale=0.8, col=theme.TEXT_SUB)
+                continue
+            tags = " (방장)" if seat.owner else ""
+            tags += " · 나" if seat.me else ""
+            label(root, seat.name + tags, nx, y, scale=0.82, col=theme.TEXT, fit=rw - (nx - rx) - 150)
+            label(root, "준비 완료" if seat.ready else "준비 중", rx + rw - 24, y, scale=0.78,
+                  col=theme.TOGGLE_ON if seat.ready else theme.TEXT_SUB, origin=(0.5, 0))
+        # 아래 버튼: 준비 완료 / 준비 취소, 방 나가기
+        mine = mm.my_ready(info, me)
+        by = TOP + 435 + 4 * ROOM_ROW          # 참가자는 4줄까지라 다섯째 줄 자리에 버튼을 둔다
+        # 준비 전이면 진한 '준비 완료', 준비한 뒤면 옅은 '준비 취소'
+        self.room_ready_btn = make_button(root, "준비 취소" if mine else "준비 완료", rx + 150, by, 300, 56,
+                                          on_click=self._room_toggle_ready, primary=not mine, text_scale=1.05)
+        make_button(root, "방 나가기", rx + 430, by, 220, 56, on_click=self.cancel_online, primary=False)
+
+    def _hide_room(self) -> None:
+        """대기실 판을 지우고 원래 매칭 화면 아래쪽을 다시 보인다 (방을 나갔을 때)."""
+        if getattr(self, "room_root", None) is not None:
+            destroy(self.room_root)
+            self.room_root = None
+        self._room_drawn = None
+        self._room_pending = None
+        if getattr(self, "match_lower", None) is not None:
+            self.match_lower.enabled = True
+
+    def _room_step(self, key: str, d: int) -> None:
+        """방장: 판 설정 한 항목을 화살표로 한 칸 옮겨 호스트에 보낸다. 화면은 돌아온 방 안내로 바뀐다."""
+        from core import match_settings as ms
+        s = self.online_session
+        info = s.room_info if s is not None else None
+        if info is None or info.owner != self.cfg.nickname:
+            return
+        # 빠르게 여러 번 누르면 호스트 답이 오기 전에 다음 칸을 보낸다. 마지막으로 보낸 값에서 이어 가야
+        # 앞서 바꾼 항목이 지난 값으로 덮이지 않는다. 보낸 값이 돌아오거나 2초가 지나면 방 안내 값을 쓴다
+        pending = self._room_pending
+        base = info.settings
+        if pending is not None and _time.monotonic() - pending[1] < 2.0 and pending[0] != info.settings:
+            base = pending[0]
+        new = ms.step(base, key, d, info.max_level)
+        if new != base:
+            s.room_settings(new)
+            self._room_pending = (new, _time.monotonic())
+            self.shell.audio.play("click")
+
+    def _room_toggle_ready(self) -> None:
+        """준비 완료 ↔ 준비 취소."""
+        s = self.online_session
+        info = s.room_info if s is not None else None
+        if info is None:
+            return
+        s.room_ready(not mm.my_ready(info, self.cfg.nickname))
+        self.shell.audio.play("click")
 
     # 오프라인 대전 ----------------------------------------------------------------
     def _page_local(self, root) -> None:
@@ -1367,6 +1486,10 @@ class MainMenu(Entity):
         self.edit_status = label(root, "", x, TOP + 420, scale=0.75, col=theme.TEXT_SUB)
         label(root, "개발자 표시는 호스트 DB에서만 켜고 끕니다: python -X utf8 -I main.py dev 닉네임 on|off --db <DB 파일>",
               x, TOP + 480, scale=0.58, col=theme.TEXT_SUB)
+        # 다른 플레이어 조회·조정 (S-067)
+        make_button(root, "플레이어 조회·조정", x + 160, TOP + 570, 320, 60, on_click=self.dev_players_open)
+        label(root, "모든 플레이어를 찾아보고 레벨과 MMR을 바꿉니다 (디버깅용)", x + 340, TOP + 570, scale=0.66,
+              col=theme.TEXT_SUB)
 
     def _dev_show_level(self) -> None:
         self.dev_now.text = f"지금: {mm.level_title(self.cfg.level)} · 경험치 {self.cfg.xp}"
@@ -1396,6 +1519,161 @@ class MainMenu(Entity):
             self._say(f"{mm.level_title(self.cfg.level)}로 바꿨습니다 (경험치 {res.xp})", ok=True)
         self._refresh_header()
         self.shell.refresh_history(force=True)
+
+    # 플레이어 조회·조정 (개발자 계정, S-067) --------------------------------------------
+    def _page_dev_players(self, root) -> None:
+        """모든 플레이어를 찾아보고, 고른 플레이어의 레벨과 MMR을 바꾼다 (디버깅용).
+
+        왼쪽: 닉네임 찾기 칸, 표(한 쪽 10줄), 이전/다음 쪽. 줄을 누르면 고른다.
+        오른쪽: 고른 플레이어의 지금 값, 레벨 버튼 Lv1~Lv5, MMR 입력칸과 적용 버튼.
+        화면 입구는 개발자에게만 보이지만, 목록과 조정은 호스트가 요청마다 DB에서 세션과 역할을 다시 확인한다.
+        """
+        W = screen_w_px()
+        x = 48 + 40
+        table_w = min(980.0, W - 96 - 80 - 520)   # 오른쪽 조정 판에 약 500 px을 남긴다
+        self.dp_query_field = self._field(root, x, TOP + 110, mm.NICK_CHARS, self.dp_query, w=360,
+                                          on_submit=self.dev_players_search)
+        make_button(root, "찾기", x + 360 + 80, TOP + 110, 120, 48, on_click=self.dev_players_search, text_scale=0.85)
+        label(root, "닉네임 일부 (비우면 전체, 최근 가입 순)", x + 360 + 160, TOP + 110, scale=0.6, col=theme.TEXT_SUB)
+        # 표 머리
+        cols = (0, 0.34, 0.46, 0.62, 0.78, 0.86)            # 표 너비에 대한 열 시작 비율
+        y0 = TOP + 170
+        for c, h in zip(cols, mm.DEV_HEADERS):
+            label(root, h, x + 16 + c * table_w, y0, scale=0.62, col=theme.TEXT_SUB)
+        row_h = 44
+        for i, row in enumerate(self.dp_rows):
+            y = y0 + 40 + i * row_h
+            sel = row.nickname == self.dp_selected
+            make_button(root, "", x + table_w / 2, y, table_w, row_h - 6, primary=False,
+                        col=theme.MINT_SOFT if sel else theme.PANEL_SOFT,
+                        on_click=(lambda n=row.nickname: self.dev_players_pick(n)))
+            for c, text in zip(cols, mm.dev_row_cols(row)):
+                t = label(root, text, x + 16 + c * table_w, y, scale=0.66,
+                          col=theme.ACCENT_DARK if sel else theme.TEXT,
+                          fit=(0.32 * table_w if c == 0 else 0))
+                t.z = -0.03                                   # 줄 버튼 위에 보이게
+        if not self.dp_rows:
+            label(root, "불러오는 중…" if not self.dp_loaded else "찾은 플레이어가 없습니다", x + 16, y0 + 40,
+                  scale=0.7, col=theme.TEXT_SUB)
+        y_nav = y0 + 40 + mm.DEV_PAGE_ROWS * row_h + 10
+        make_button(root, "이전 쪽", x + 70, y_nav, 140, 44, primary=False, text_scale=0.8,
+                    on_click=lambda: self.dev_players_page(-1))
+        make_button(root, "다음 쪽", x + 230, y_nav, 140, 44, primary=False, text_scale=0.8,
+                    on_click=lambda: self.dev_players_page(1))
+        label(root, mm.dev_page_text(self.dp_offset, len(self.dp_rows), self.dp_total), x + 330, y_nav, scale=0.66,
+              col=theme.TEXT_SUB)
+        label(root, "MMR 옆 *는 배치 중 (불확실도가 큼)", x + table_w - 300, y_nav, scale=0.56, col=theme.TEXT_SUB)
+        # 오른쪽: 고른 플레이어 조정
+        rx = x + table_w + 40
+        box(root, rx, TOP + 150, W - 96 - (rx - 48) - 24, 520, col=theme.PANEL_SOFT)
+        rx += 24
+        picked = next((r for r in self.dp_rows if r.nickname == self.dp_selected), None)
+        if picked is None:
+            label(root, "왼쪽 표에서 플레이어를 고르세요", rx, TOP + 200, scale=0.75, col=theme.TEXT_SUB)
+        else:
+            label(root, picked.nickname, rx, TOP + 200, scale=1.0, fit=W - 96 - (rx - 48) - 60)
+            label(root, f"{mm.level_title(picked.level)} · 경험치 {picked.xp} · {mm.mmr_text(picked.mmr, picked.mmr_sigma)}",
+                  rx, TOP + 245, scale=0.62, col=theme.TEXT_SUB, fit=W - 96 - (rx - 48) - 60)
+            label(root, "레벨 (그 레벨이 시작되는 경험치로)", rx, TOP + 300, scale=0.62, col=theme.TEXT_SUB)
+            for i in range(len(progression.LEVEL_XP)):
+                lv = progression.MIN_LEVEL + i
+                make_button(root, f"Lv{lv}", rx + 40 + i * 86, TOP + 350, 76, 56, primary=(lv == picked.level),
+                            on_click=(lambda v=lv: self.dev_players_set(level=v)), text_scale=0.95)
+            label(root, f"MMR (0~{mm.DEV_MMR_MAX}, 처음 값 1500)", rx, TOP + 420, scale=0.62, col=theme.TEXT_SUB)
+            self.dp_mmr_field = self._field(root, rx, TOP + 470, "0123456789", str(picked.mmr), w=200,
+                                            on_submit=self.dev_players_apply_mmr)
+            make_button(root, "MMR 적용", rx + 200 + 90, TOP + 470, 150, 48, on_click=self.dev_players_apply_mmr,
+                        text_scale=0.85)
+            label(root, "불확실도는 그대로 둡니다. 바꾼 값은 호스트 DB에 바로 저장됩니다.", rx, TOP + 530, scale=0.56,
+                  col=theme.TEXT_SUB)
+        self.edit_status = label(root, "", rx, TOP + 620, scale=0.68, col=theme.TEXT_SUB,
+                                 fit=W - 96 - (rx - 48) - 60)
+        if not self.dp_loaded:
+            self.dev_players_load()
+
+    def dev_players_open(self) -> None:
+        """개발자 모드 화면의 버튼: 목록을 새로 받으며 플레이어 조회·조정 화면을 연다 (찾던 글은 기억)."""
+        self.dp_loaded = False
+        self.dp_rows = ()
+        self.open("dev_players")
+
+    def dev_players_load(self) -> None:
+        """지금 찾는 글과 쪽으로 호스트에 dev_players를 보낸다."""
+        from core.protocol import DevPlayersRequest
+        if self.busy or not self.logged_in:
+            return
+        self.busy = True
+        self.shell.account(DevPlayersRequest(self.cfg.nickname, self.cfg.session, self.dp_query, self.dp_offset,
+                                             mm.DEV_PAGE_ROWS), self._dev_players_loaded)
+
+    def _dev_players_loaded(self, res) -> None:
+        self.busy = False
+        self.dp_loaded = True
+        if self.page != "dev_players":
+            return
+        if isinstance(res, str) or not res.ok:
+            self.dp_rows, self.dp_total = (), 0
+            self.open("dev_players", sound=False)
+            self._say(res if isinstance(res, str) else (res.message or res.code))
+            return
+        self.dp_rows, self.dp_total = res.rows, res.total
+        self.open("dev_players", sound=False)
+
+    def dev_players_search(self) -> None:
+        """찾기: 입력칸의 글로 첫 쪽부터 다시 받는다."""
+        self.dp_query = self.dp_query_field.text.strip()
+        self.dp_offset = 0
+        self.dp_selected = ""
+        self.dp_loaded = False
+        self.open("dev_players", sound=False)
+
+    def dev_players_page(self, step: int) -> None:
+        """이전(-1) / 다음(+1) 쪽. 범위 밖이면 무시한다."""
+        new = self.dp_offset + step * mm.DEV_PAGE_ROWS
+        if new < 0 or new >= max(self.dp_total, 1) or self.busy:
+            return
+        self.dp_offset = new
+        self.dp_loaded = False
+        self.open("dev_players")
+
+    def dev_players_pick(self, nickname: str) -> None:
+        """표의 줄을 눌러 플레이어를 고른다."""
+        self.dp_selected = nickname
+        self.open("dev_players")
+
+    def dev_players_apply_mmr(self) -> None:
+        v = mm.dev_mmr_value(self.dp_mmr_field.text)
+        if isinstance(v, str):
+            self._say(v)
+            return
+        self.dev_players_set(mmr=v)
+
+    def dev_players_set(self, level: int = 0, mmr: int = -1) -> None:
+        """고른 플레이어의 레벨(0=그대로)이나 MMR(-1=그대로)을 호스트에 dev_player_set으로 보낸다."""
+        from core.protocol import DevPlayerSet
+        if self.busy or not self.dp_selected:
+            return
+        self._say("호스트에 보내는 중…", wait=True)
+        self.busy = True
+        self.shell.account(DevPlayerSet(self.cfg.nickname, self.cfg.session, self.dp_selected, level, mmr),
+                           self._dev_players_set_done)
+
+    def _dev_players_set_done(self, res) -> None:
+        self.busy = False
+        if isinstance(res, str) or not res.ok:
+            self._say(res if isinstance(res, str) else (res.message or res.code))
+            return
+        row = res.rows[0]
+        self.dp_rows = tuple(row if r.nickname == row.nickname else r for r in self.dp_rows)
+        if self.page == "dev_players":
+            self.open("dev_players", sound=False)
+            self._say(f"{row.nickname}: {mm.level_title(row.level)} · 경험치 {row.xp} · MMR {row.mmr}로 바꿨습니다",
+                      ok=True)
+        if row.nickname == self.cfg.nickname:      # 자기 계정을 바꿨으면 위쪽 칩도 새로
+            self.cfg.xp = row.xp
+            self.cfg.save()
+            self._refresh_header()
+            self.shell.refresh_history(force=True)
 
     # 퀵슬롯 등록 (S-049) -------------------------------------------------------------
     def _page_slots(self, root) -> None:

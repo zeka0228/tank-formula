@@ -11,6 +11,7 @@ import pytest
 from core import protocol as p
 from core.types import FormulaError, Impact, ShotSpec, TankState
 from core.items import ItemDrop, ItemPickup
+from core.match_settings import MatchSettings
 
 TANK_A = TankState(id=0, name="A", pos=(-30.0, 2.5, 0.0), yaw=0.0, hp=100, fuel=15.0)
 TANK_B = TankState(id=1, name="탱크B", pos=(30.0, 1.25, -4.0), yaw=180.0, hp=70, fuel=0.0)
@@ -56,6 +57,10 @@ SAMPLES = [
     p.QueueStatus(waiting=3, level=2, gap=1),
     p.Reward(xp_gain=100, xp=160, level=2, prev_level=1),
     p.RoomInfo(code="AB12", mode="team", members=("가나", "bob"), capacity=4, owner="가나", friendly_fire=False),
+    p.RoomInfo(code="CD34", mode="duel", members=("a", "b"), capacity=2, owner="a", ready=(True, False),
+               settings=MatchSettings(level=2, turn_time=30, cost_cap=60, fuel=5, hp=200), auto_level=1, max_level=3),
+    p.RoomReady(True),
+    p.RoomSettings(MatchSettings(turn_time=90, hp=150)),
     p.PlayerLeft(id=3),
     p.ItemsUpdate(items=(ItemDrop(id=0, kind="heal", pos=(1.0, 2.0, 3.0)),), boosts=(0, 2), dropped=(0,),
                   picked=ItemPickup(tank_id=1, item_id=4, kind="boost", pos=(0.5, 1.0, -2.0), hp=60, boost=3)),
@@ -77,6 +82,12 @@ SAMPLES = [
     p.DebugRequest(nickname="UNICUS", session="s", what="events", query="kind=fire&limit=200"),
     p.DebugData(what="db", ok=True, part=0, parts=2, chunk="eJxLTEpOSU1JTQEAD8ID9Q=="),
     p.DebugData(what="net", ok=False, code="not_dev", message="개발자 계정만 쓸 수 있습니다"),
+    p.DevPlayersRequest(nickname="UNICUS", session="s", query="al", offset=20, limit=20),
+    p.DevPlayerSet(nickname="UNICUS", session="s", target="alpha", level=3, mmr=1800),
+    p.DevPlayerList(action="dev_players", ok=True, total=41, offset=20, rows=(
+        p.DevPlayerRow(nickname="alpha", level=3, xp=400, mmr=1800, mmr_sigma=420, dev=False, has_account=True,
+                       matches=7, created_at="2026-12-01T00:00:00Z"),)),
+    p.DevPlayerList(action="dev_player_set", ok=False, code="not_dev", message="개발자 계정만 쓸 수 있습니다"),
     p.Turret(player_id=0, turret=-30.0, elev=12.5),
     p.Repair(player_id=1),
     p.ModuleState(id=1, broken=("tracks", "turret"), changed=("turret",), reason="hit", kits=2),

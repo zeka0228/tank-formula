@@ -38,7 +38,8 @@ from typing import Any, Callable
 
 from core import progression, rating
 from core.levels import LEVELS, MIN_LEVEL
-from core.protocol import FuncCount, History, LevelProgress, MatchRecord, MatchSummary, ShotFired
+from core.protocol import (DevPlayerRow, FuncCount, History, LevelProgress, MatchRecord, MatchSummary,
+                           ShotFired)
 from core.types import FormulaError, Impact, ShotSpec
 
 log = logging.getLogger(__name__)
@@ -77,6 +78,10 @@ SCRYPT_N, SCRYPT_R, SCRYPT_P = 1 << 14, 8, 1
 
 # 계정 역할 (S-061, migration 006). 'dev'는 개발자 계정
 ROLE_PLAYER, ROLE_DEV = "player", "dev"
+
+# 개발자 모드 플레이어 조회·조정 (S-067)
+DEV_LIST_MAX = 50                # 한 번에 돌려주는 플레이어 수 상한 (한 줄 16 KB 한도 안에 들도록)
+MMR_MAX = 5000                   # 개발자가 정할 수 있는 MMR(mu) 상한. 하한은 0
 
 # DB를 열 때마다 심는 개발자 계정: (닉네임, 비밀번호의 scrypt 해시).
 # 비밀번호 원문은 저장소 어디에도 두지 않는다. 해시는 hash_password(원문)으로 한 번 만들어 붙여 넣었다.
@@ -409,6 +414,15 @@ class Store:
     def dev_check(self, nickname: str, session: str) -> None:
         """세션이 맞는 개발자 계정인지 확인한다 (S-062). 아니면 AccountError."""
         return self._call(_dev_check, nickname, session)
+
+    def dev_players(self, nickname: str, session: str, query: str = "", offset: int = 0,
+                    limit: int = 20) -> tuple[tuple[DevPlayerRow, ...], int]:
+        """개발자 모드: 플레이어 목록 (S-067). 세션과 역할을 DB에서 확인한다. (줄들, 전체 수)."""
+        return self._call(_dev_players, nickname, session, query, offset, limit)
+
+    def dev_player_set(self, nickname: str, session: str, target: str, level: int = 0, mmr: int = -1) -> DevPlayerRow:
+        """개발자 모드: target의 레벨(0=그대로)과 MMR(-1=그대로)을 정한다 (S-067). 바뀐 줄을 돌려준다."""
+        return self._call(_dev_player_set, nickname, session, target, level, mmr)
 
     def set_dev(self, nickname: str, on: bool) -> str:
         """개발자 표시를 켜거나 끈다 (S-061, 관리용). 없는 닉네임이면 ValueError."""
@@ -1016,6 +1030,76 @@ def _dev_check(conn: sqlite3.Connection, nickname: str, session: str) -> None:
         raise AccountError("not_dev", "개발자 계정만 쓸 수 있습니다")
 
 
+def _dev_row(conn: sqlite3.Connection, pid: int) -> DevPlayerRow:
+    """플레이어 한 명을 개발자 목록의 한 줄로 만든다 (S-067)."""
+    nickname, xp, role, has_account, created = conn.execute(
+        "SELECT nickname, xp, role, password_hash IS NOT NULL, created_at FROM players WHERE id = ?",
+        (pid,)).fetchone()
+    mu, sigma = _player_rating(conn, pid)
+    matches = conn.execute(
+        "SELECT COUNT(*) FROM match_players mp JOIN matches m ON m.id = mp.match_id "
+        "WHERE mp.player_id = ? AND m.ended_at IS NOT NULL", (pid,)).fetchone()[0]
+    return DevPlayerRow(nickname, progression.level_for_xp(xp), xp, round(mu), round(sigma), role == ROLE_DEV,
+                        bool(has_account), matches, created or "")
+
+
+def _dev_players(conn: sqlite3.Connection, nickname: str, session: str, query: str = "", offset: int = 0,
+                 limit: int = 20) -> tuple[tuple[DevPlayerRow, ...], int]:
+    """개발자 모드: 플레이어 목록 (S-067). (이번 쪽의 줄들, query에 맞는 전체 수)를 돌려준다.
+
+    요청마다 세션과 역할(dev)을 DB에서 다시 본다 (_dev_check). 클라이언트가 보낸 '개발자'라는 말은 믿지 않는다.
+    query는 닉네임 일부 (대소문자 무시). LIKE의 %, _는 글자 그대로 찾도록 이스케이프한다.
+    정렬은 최근에 만든 플레이어부터 (id 내림차순).
+    """
+    _dev_check(conn, nickname, session)
+    if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+        offset = 0
+    if not isinstance(limit, int) or isinstance(limit, bool):
+        limit = 20
+    limit = max(1, min(DEV_LIST_MAX, limit))
+    q = (query or "").strip()[:NICK_MAX]
+    pattern = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    where = "WHERE nickname LIKE ? ESCAPE '\\'"
+    total = conn.execute(f"SELECT COUNT(*) FROM players {where}", (pattern,)).fetchone()[0]
+    ids = [r[0] for r in conn.execute(f"SELECT id FROM players {where} ORDER BY id DESC LIMIT ? OFFSET ?",
+                                      (pattern, limit, offset))]
+    return tuple(_dev_row(conn, pid) for pid in ids), total
+
+
+def _dev_player_set(conn: sqlite3.Connection, nickname: str, session: str, target: str, level: int = 0,
+                    mmr: int = -1) -> DevPlayerRow:
+    """개발자 모드: 다른 플레이어(target)의 레벨과 MMR을 정한다 (S-067, 디버깅용). 바뀐 뒤의 줄을 돌려준다.
+
+    - level 1~5: 그 레벨이 시작되는 경험치로 맞춘다 (_set_xp와 같아 그 레벨까지 해금된다). 0이면 그대로.
+    - mmr 0~MMR_MAX: TrueSkill mu를 그 값으로 정한다. sigma(불확실도)는 그대로 두고, rated_at을 지금으로
+      바꿔 쉬는 기간 계산을 새로 시작한다. -1이면 그대로.
+    세션과 역할 확인이 먼저다 (값이 틀려도 개발자가 아니면 not_dev가 나간다). 한 트랜잭션으로 바꾼다.
+    """
+    _dev_check(conn, nickname, session)
+    def _is_int(v: Any) -> bool:
+        return isinstance(v, int) and not isinstance(v, bool)
+    if not _is_int(level) or not (level == 0 or MIN_LEVEL <= level <= progression.MAX_LEVEL):
+        raise AccountError("bad_level", f"레벨은 {MIN_LEVEL}~{progression.MAX_LEVEL}이어야 합니다")
+    if not _is_int(mmr) or not (mmr == -1 or 0 <= mmr <= MMR_MAX):
+        raise AccountError("bad_mmr", f"MMR은 0~{MMR_MAX}이어야 합니다")
+    if level == 0 and mmr == -1:
+        raise AccountError("nothing", "바꿀 값이 없습니다")
+    target = (target or "").strip()
+    with _Tx(conn):
+        row = conn.execute("SELECT id FROM players WHERE nickname = ?", (target,)).fetchone()
+        if row is None:
+            raise AccountError("no_account", f"없는 닉네임입니다: {target}")
+        pid = row[0]
+        now = _now()
+        if level:
+            conn.execute("UPDATE players SET xp = ? WHERE id = ?", (progression.min_xp_for_level(level), pid))
+            _unlock_up_to(conn, pid, level, now)
+        if mmr != -1:
+            # sigma는 쉬는 기간만큼 커진 값이 아니라 DB에 저장된 값을 그대로 둔다
+            conn.execute("UPDATE players SET mu = ?, rated_at = ? WHERE id = ?", (float(mmr), now, pid))
+    return _dev_row(conn, pid)
+
+
 def _set_xp(conn: sqlite3.Connection, nickname: str, xp: int) -> int:
     if not isinstance(xp, int) or isinstance(xp, bool) or not 0 <= xp <= XP_MAX:
         raise AccountError("bad_xp", f"경험치는 0~{XP_MAX}이어야 합니다")
@@ -1316,6 +1400,8 @@ _ASYNC_METHODS: dict[str, Callable[..., Any]] = {
     "set_xp": _set_xp,
     "dev_set_level": _dev_set_level,
     "dev_check": _dev_check,
+    "dev_players": _dev_players,
+    "dev_player_set": _dev_player_set,
     "role": _role,
     "set_dev": _set_dev,
     "history": lambda conn, nick, limit=20: _history(conn, nick, limit),
