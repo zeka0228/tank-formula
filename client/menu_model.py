@@ -47,13 +47,16 @@ class ClientConfig:
     sfx_volume: float = 1.0
     bgm_track: str = audio.BGM     # 고른 BGM의 파일 이름 (client.audio.BGM_TRACKS)
     show_fps: bool = False
-    local_level: int = 1           # 로컬 대전에서 마지막으로 고른 레벨
+    local_level: int = 1           # 오프라인 대전에서 마지막으로 고른 레벨 (예전 이름 "로컬 대전", 키는 그대로)
+    ai_level: int = 1              # AI 대전에서 마지막으로 고른 레벨 (18)
+    ai_difficulty: str = "normal"  # AI 대전에서 마지막으로 고른 난이도 'easy', 'normal', 'hard'
     session: str = ""              # 로그인 세션 (S-030). 비밀번호가 아니라 호스트가 준 무작위 값. 빈 값이면 로그아웃 상태
     color: int = 0                 # 프로필 색 번호 사본 (theme.PROFILE_COLORS)
     match_mode: str = "duel"       # 매칭 화면에서 마지막으로 고른 모드 'duel', 'ffa', 'team' (S-034)
     mmr: int = 1500                # 마지막으로 호스트에게 받은 MMR (표시용 사본)
     room_code: str = ""            # 마지막으로 입력한 커스텀 방 코드
     friendly_fire: bool = True     # 커스텀 방을 만들 때 아군 피해
+    same_level: bool = False       # 공개 매칭에서 레벨 다른 사람과 매칭하지 않기 (S-059)
     # 접속 대상 (S-051): "ec2" 또는 "local". 위의 host~mmr은 지금 대상의 값이고,
     # 다른 대상의 계정(닉네임, 세션, 경험치 사본)은 profiles에 따로 둔다. EC2 DB와 로컬 DB의 계정은 서로 다르기 때문
     target: str = ""
@@ -103,6 +106,8 @@ class ClientConfig:
         self.sfx_volume = round(min(1.0, max(0.0, self.sfx_volume)), 2)
         self.bgm_track = self.bgm_track if self.bgm_track in audio.bgm_names() else audio.BGM
         self.local_level = min(MAX_LEVEL, max(MIN_LEVEL, self.local_level))
+        self.ai_level = min(MAX_LEVEL, max(MIN_LEVEL, self.ai_level))
+        self.ai_difficulty = self.ai_difficulty if self.ai_difficulty in AI_DIFFICULTIES else "normal"
         self.color = self.color if 0 <= self.color < 6 else 0   # theme.PROFILE_COLORS 개수
         self.match_mode = self.match_mode if self.match_mode in MODE_NAMES else "duel"
         self.room_code = "".join(c for c in self.room_code.upper() if c.isalnum())[:8]
@@ -210,19 +215,43 @@ def wrap(text: str, width: int) -> str:
 
 
 def local_levels(xp: int, dev: bool = False) -> list[int]:
-    """로컬 대전에서 고를 수 있는 레벨: 경험치로 연 레벨까지. 개발 모드면 전부."""
+    """오프라인 대전과 AI 대전에서 고를 수 있는 레벨: 경험치로 연 레벨까지. 개발 모드면 전부."""
     top = MAX_LEVEL if dev else progression.level_for_xp(xp)
     return list(range(MIN_LEVEL, top + 1))
 
 
 def allowed_local_level(level: int, xp: int, dev: bool = False) -> int:
-    """로컬 대전을 시작할 레벨을 확정한다 (B-018).
+    """오프라인 대전과 AI 대전을 시작할 레벨을 확정한다 (B-018).
 
     잠긴 레벨 버튼이 눌려도, client.json에 잠긴 레벨이 남아 있어도 열린 레벨로만 시작하게 하는 마지막 관문.
     열린 레벨이면 그대로, 아니면 연 레벨 중 가장 높은 것을 돌려준다.
     """
     allowed = local_levels(xp, dev)
     return level if level in allowed else allowed[-1]
+
+
+# ---------------------------------------------------------------------------
+# AI 대전 (18)
+# ---------------------------------------------------------------------------
+
+# 난이도 키와 이름. core.ai.DIFFICULTIES와 같은 값 (메뉴가 sympy를 쓰는 core.ai를 import하지 않게 따로 둔다)
+AI_DIFFICULTIES = ("easy", "normal", "hard")
+AI_DIFFICULTY_NAMES = {"easy": "쉬움", "normal": "보통", "hard": "어려움"}
+_AI_TEXT = {
+    "easy": "쉬움: 직선과 포물선만 쓰고 조준이 많이 흔들립니다. 막혔을 때만 자리를 옮기고, 수리하지 않습니다.",
+    "normal": "보통: 레벨 3까지의 곧은 식을 골라 쓰고, 쏠 곳이 없으면 자리를 옮깁니다. 부서지면 수리합니다.",
+    "hard": "어려움: 그 레벨의 모든 식(옆으로 휘는 식, 구간 함수)을 견주어 피해가 가장 큰 것을 고르고, "
+            "HP가 낮은 적을 노리며 아이템도 주우러 갑니다.",
+}
+
+
+def ai_difficulty_text(key: str, level: int) -> str:
+    """AI 대전 화면의 난이도 설명 한 줄. 레벨 1, 2는 휘는 식이 없어서 어려움 설명을 줄인다."""
+    text = _AI_TEXT.get(key, "")
+    if key == "hard" and level < 4:
+        text = "어려움: 그 레벨의 모든 식을 견주어 피해가 가장 큰 것을 고르고, 조준이 거의 흔들리지 않습니다. " \
+               "HP가 낮은 적을 노리며 아이템도 주우러 갑니다."
+    return text
 
 
 # ---------------------------------------------------------------------------
@@ -404,9 +433,10 @@ def mmr_text(mmr: int, sigma: int | None = None) -> str:
 
 def queue_line(q) -> str:
     """매칭 대기 안내 한 줄. q는 protocol.QueueStatus."""
-    gap = "제한 없음" if q.mmr_gap < 0 else f"±{q.mmr_gap}"
+    # 허용 폭은 10초마다 80씩 넓어지는 어림값이라 "약"을 붙인다 (S-059)
+    gap = "제한 없음" if q.mmr_gap < 0 else f"약 ±{q.mmr_gap}"
     return (f"{MODE_NAMES.get(q.mode, q.mode)} 대기 {q.waiting}명 · 내 MMR {q.mmr} · 허용 MMR 차 {gap}"
-            f" · 레벨 {q.level} (±{q.gap})")
+            f" · 레벨 {q.level} ({'같은 레벨만' if q.gap == 0 else f'±{q.gap}'})")
 
 
 def room_line(info) -> str:

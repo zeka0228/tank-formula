@@ -189,6 +189,27 @@ def missing_chars(raw: list[str], typed: list[str]) -> list[str]:
     return out
 
 
+# Del 키 이름. Ursina는 누르고 있으면 "delete hold"를 반복해서 보낸다
+DELETE_KEYS = ("delete", "delete hold")
+
+
+def delete_forward(text: str, x: int, y: int) -> str:
+    """커서(x열, y줄) 오른쪽 글자 하나를 지운 글을 돌려준다 (B-020).
+
+    Ursina TextField(7.0, 8.3 모두)에는 Backspace(왼쪽 지우기)만 있고 Del(오른쪽 지우기)이 없다.
+    줄 끝이면 다음 줄을 끌어올리고, 글 맨 끝이면 그대로 둔다. 커서 위치는 바뀌지 않는다.
+    """
+    lines = text.split("\n")
+    if y >= len(lines):
+        return text
+    line = lines[y]
+    if x < len(line):
+        lines[y] = line[:x] + line[x + 1:]
+    elif y + 1 < len(lines):
+        lines[y] = line + lines.pop(y + 1)
+    return "\n".join(lines)
+
+
 def tab_action(typed: str, example: str, locked: bool) -> str:
     """입력칸에서 Tab을 누르면 할 일. 빈 칸에 회색 예시가 보이면 "fill"(예시를 그대로 채움), 아니면 "next"(다음 칸)."""
     return "fill" if placeholder_text(example, typed, locked) else "next"
@@ -498,6 +519,9 @@ class FormulaPanel(Entity):
                     self._tab_frame = frame
                     self.press_tab(comp)
                 return True
+            if key in DELETE_KEYS and field.active:
+                self._delete_forward(field, comp)
+                return True
             if field.active:
                 from ursina import held_keys
                 ch = raw_key_char(key, bool(held_keys["shift"]), bool(held_keys["control"]), bool(held_keys["alt"]))
@@ -537,6 +561,21 @@ class FormulaPanel(Entity):
                 lines[y] = lines[y][:x] + lines[y][x + 1:]
                 field.text = "\n".join(lines)
                 tf.cursor.x, tf.cursor.y = x, y
+
+    def _delete_forward(self, field: InputField, comp: str) -> None:
+        """Del: 선택한 글이 있으면 그것을, 없으면 커서 오른쪽 글자 하나를 지운다 (B-020)."""
+        tf = field.text_field
+        if tf.selection and tf.selection[0] != tf.selection[1]:
+            tf.delete_selected()                # Backspace와 같이 선택 영역부터 지운다
+        else:
+            x, y = int(tf.cursor.x), int(tf.cursor.y)
+            after = delete_forward(field.text, x, y)
+            if after == field.text:
+                return                          # 맨 끝: 지울 것이 없다
+            field.text = after                  # text를 넣으면 커서가 끝으로 가므로 되돌린다
+            tf.cursor.x, tf.cursor.y = x, y
+            tf.render()
+        self._changed(comp)
 
     def _flush_missing_keys(self) -> None:
         """지난 프레임들에서 키는 눌렸는데 글자 이벤트가 안 온 글자를 직접 넣는다 (B-014)."""

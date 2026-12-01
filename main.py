@@ -2,7 +2,8 @@
 
     python main.py                               # 메인 화면 (EC2가 꺼져 있으면 이 PC 안의 로컬 서버로)
     python main.py menu --offline                # EC2를 찾지 않고 바로 로컬 서버로
-    python main.py local                         # 같은 PC 2인 핫시트
+    python main.py local                         # 오프라인 대전 (같은 PC 2인 핫시트)
+    python main.py ai --level 3 --difficulty hard  # AI 대전 (서버 없이, 개발·확인용. 메뉴는 잠긴 레벨을 막는다)
     python main.py host --port 7777 --db data/tank.db
     python main.py join <ip> --port 7777 --name A
     python main.py ping <ip> --port 7777            # 왕복 지연 측정
@@ -38,9 +39,15 @@ def build_parser() -> argparse.ArgumentParser:
     menu.add_argument("--offline", action="store_true", default=None,
                       help="EC2를 찾지 않고 바로 로컬 서버로 실행")
 
-    local = sub.add_parser("local", help="같은 PC에서 2인 대전")
+    local = sub.add_parser("local", help="오프라인 대전: 같은 PC에서 2인 대전")
     local.add_argument("--seed", type=int, default=None, help="지형 시드 (없으면 무작위)")
     local.add_argument("--level", type=int, default=1, help="레벨 번호 (1~5)")
+
+    ai = sub.add_parser("ai", help="AI 대전: 서버 없이 AI와 1대1 (18 AI 대전)")
+    ai.add_argument("--seed", type=int, default=None, help="지형 시드 (없으면 무작위)")
+    ai.add_argument("--level", type=int, default=1, help="레벨 번호 (1~5)")
+    ai.add_argument("--difficulty", default="normal", choices=["easy", "normal", "hard"],
+                    help="AI 난이도: easy(쉬움), normal(보통), hard(어려움)")
 
     host = sub.add_parser("host", help="화면 없는 호스트 서버")
     host.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -71,6 +78,7 @@ def build_parser() -> argparse.ArgumentParser:
     join.add_argument("--room", default="",
                       help="커스텀 방: new면 새 방을 만들고 코드를 받는다, 코드를 적으면 그 방에 들어간다")
     join.add_argument("--no-friendly-fire", action="store_true", help="새 커스텀 방에서 아군 피해를 끈다")
+    join.add_argument("--same-level", action="store_true", help="공개 매칭에서 레벨이 같은 사람하고만 묶는다")
 
     ping = sub.add_parser("ping", help="호스트까지 왕복 지연 측정 (자리를 차지하지 않음)")
     ping.add_argument("ip", help="호스트 주소")
@@ -92,7 +100,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def make_local_session(seed: int | None, level_id: int, names: list[str] | None = None):
-    """로컬 핫시트용 LocalSession을 만든다. seed가 없으면 무작위로 정해 화면에 알려 준다.
+    """오프라인 대전(핫시트)용 LocalSession을 만든다. seed가 없으면 무작위로 정해 화면에 알려 준다.
 
     ursina 없이도 부를 수 있게 분리했다 (테스트에서 사용).
     """
@@ -114,10 +122,31 @@ def run_local(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f"시작할 수 없습니다: {exc}")
         return 2
-    print(f"로컬 대전 시작: seed {session.seed}, 레벨 {session.level_id}")
+    print(f"오프라인 대전 시작: seed {session.seed}, 레벨 {session.level_id}")
     from client.app import run_app   # ursina는 여기서만 불러온다 (host 모드는 ursina 없이 동작)
 
     run_app(session)
+    return 0
+
+
+def run_ai(args: argparse.Namespace) -> int:
+    """AI 대전을 메뉴 없이 바로 연다 (개발·확인용). 나는 탱크 0, AI는 탱크 1."""
+    import random
+
+    from core import levels
+    from session import AiSession
+
+    try:
+        levels.get_level(args.level)
+    except ValueError as exc:
+        print(f"시작할 수 없습니다: {exc}")
+        return 2
+    seed = args.seed if args.seed is not None else random.randrange(1_000_000)
+    session = AiSession(seed=seed, level_id=args.level, difficulty=args.difficulty)
+    print(f"AI 대전 시작: seed {seed}, 레벨 {args.level}, 난이도 {session.skill.name}")
+    from client.app import run_app
+
+    run_app(session, my_id=AiSession.HUMAN_ID)
     return 0
 
 
@@ -153,7 +182,8 @@ def run_join_mode(args: argparse.Namespace) -> int:
     from session import RemoteSession
 
     session = RemoteSession(args.ip, args.port, args.name, token=args.token, version=code_version(),
-                            mode=args.match_mode, room=args.room, friendly_fire=not args.no_friendly_fire)
+                            mode=args.match_mode, room=args.room, friendly_fire=not args.no_friendly_fire,
+                            same_level=args.same_level)
     print(f"{args.ip}:{args.port}에 접속하는 중…")
     if not session.connect():
         print(f"접속 실패: {session.last_error or '응답이 없습니다'}")
@@ -215,6 +245,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.mode == "local":
         return run_local(args)
+    if args.mode == "ai":
+        return run_ai(args)
     if args.mode == "host":
         return run_host_mode(args)
     if args.mode == "join":
@@ -230,7 +262,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 # 모드별 로그 파일 이름 (applog.py, logs/<이름>.txt). ping, xp 같은 짧은 관리 명령은 화면 출력만
-LOG_PROCESS = {None: "client", "menu": "client", "local": "client", "join": "client",
+LOG_PROCESS = {None: "client", "menu": "client", "local": "client", "ai": "client", "join": "client",
                "host": "host", "debug": "debug"}
 
 

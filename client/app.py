@@ -4,7 +4,7 @@
 Command로 바꿔 session.send()로 보낸다 (02 아키텍처 · 의존 규칙).
 
 - my_id가 None이면 핫시트(같은 PC 2인): 지금 차례인 탱크를 조작하고, 각자의 수식을 따로 기억한다.
-- my_id가 있으면 온라인: 그 탱크만 조작하고 카메라도 그 탱크를 따라간다.
+- my_id가 있으면 온라인 또는 AI 대전: 그 탱크만 조작하고 카메라도 그 탱크를 따라간다.
 
 실행 예 (main.py local 연결은 통합 담당이 한다):
 
@@ -412,7 +412,7 @@ class GameClient(Entity):
     """session과 화면 요소를 잇는 컨트롤러. 매 프레임 update에서 상태를 읽어 그린다.
 
     메인 화면(client/menu.py)에서 띄울 때는 audio_player(공용 소리), on_exit(메인 화면으로),
-    on_again(로컬 다시 하기), replay(화면을 만들기 전에 받은 Event), on_reward(경험치 반영)를 넘긴다.
+    on_again(오프라인·AI 대전 다시 하기), replay(화면을 만들기 전에 받은 Event), on_reward(경험치 반영)를 넘긴다.
     on_exit가 없으면 예전처럼 결과 창 없이 판 종료 안내만 띄운다 (main.py local/join 직접 실행).
     """
 
@@ -422,6 +422,7 @@ class GameClient(Entity):
         super().__init__()
         self.session = session
         self.my_id = my_id
+        self.vs_ai = bool(getattr(session, "is_ai", False))   # AI 대전 (18): 서버 없음, 경험치 없음
         self.seed: int | None = None
         self.level: LevelSpec | None = None
         self.level_id = 1
@@ -846,10 +847,12 @@ class GameClient(Entity):
             self.result.set_text(title, mm.reward_lines(r.xp_gain, r.xp, r.level, r.prev_level, outcome,
                                                         r.mmr, r.mmr_delta, r.ranked))
             self.result.show_bar(progression.xp_bar(r.xp).ratio)
+        elif self.vs_ai:
+            self.result.set_text(title, ["AI 대전은 경험치가 쌓이지 않습니다", "다시 하기로 같은 레벨과 난이도를 한 판 더"])
         elif self.my_id is not None:
             self.result.set_text(title, ["경험치를 받는 중…", "(호스트에 DB가 없으면 경험치가 쌓이지 않습니다)"])
         else:
-            self.result.set_text(title, ["로컬 대전은 경험치가 쌓이지 않습니다", "온라인 매칭에서 레벨을 올려 보세요"])
+            self.result.set_text(title, ["오프라인 대전은 경험치가 쌓이지 않습니다", "온라인 매칭에서 레벨을 올려 보세요"])
 
     def _show_result(self) -> None:
         """판이 끝나고 마지막 포탄 연출이 끝나면 결과 창을 띄운다."""
@@ -882,7 +885,8 @@ class GameClient(Entity):
         if self.confirm is not None:
             self._close_confirm()
             return
-        self.confirm = ExitConfirm(self.my_id is not None, on_yes=self.exit_to_menu, on_no=self._close_confirm)
+        # AI 대전은 내 탱크만 조작하지만 서버가 없으니 나가도 연결 끊김 패배가 아니다
+        self.confirm = ExitConfirm(self.my_id is not None and not self.vs_ai, on_yes=self.exit_to_menu, on_no=self._close_confirm)
 
     def _close_confirm(self) -> None:
         if self.confirm is not None:
