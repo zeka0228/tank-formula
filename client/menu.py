@@ -2001,7 +2001,7 @@ class Shell(Entity):
         self._again = False                   # 받는 중에 다시 받기를 요청받음
         self._done_jobs: list = []            # 계정 요청 스레드가 넣는 (done, 결과)
         self._pending: Callable[[], None] | None = None
-        # 새 버전 확인 (S-070): 설치한 exe로 켰을 때만 GitHub에 묻는다. 기다리지 않고 다른 스레드에서 하며,
+        # 새 버전 확인 (S-072): 설치한 exe로 켰을 때만 GitHub에 묻는다. 기다리지 않고 다른 스레드에서 하며,
         # 오프라인이면 조용히 넘어간다. 새 버전이 있으면 메인 화면 위에 업데이트 창을 띄운다
         from client import updater
         self.updater = updater.UpdateChecker()
@@ -2043,7 +2043,7 @@ class Shell(Entity):
             self._show_update_prompt()
 
     def _show_update_prompt(self) -> None:
-        """새 버전 안내 창 (S-070). 업데이트를 누르면 받아서 설치 프로그램을 띄우고 게임을 끝낸다."""
+        """새 버전 안내 창 (S-072). 업데이트를 누르면 받아서 설치 프로그램을 띄우고 게임을 끝낸다."""
         from client.update_view import UpdatePrompt
         self.update_prompt = UpdatePrompt(self.updater, on_quit=self.quit)
 
