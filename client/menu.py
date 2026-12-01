@@ -244,6 +244,8 @@ class MainMenu(Entity):
         self.local_choice = self.cfg.local_level
         self.ai_choice = self.cfg.ai_level              # AI 대전에서 고른 레벨
         self.ai_difficulty = self.cfg.ai_difficulty     # AI 대전에서 고른 난이도 ("easy" 등)
+        self.local_preview = self.cfg.local_preview     # 오프라인 대전 궤적 미리보기 방식 (S-063)
+        self.ai_preview = self.cfg.ai_preview           # AI 대전 궤적 미리보기 방식 (S-063)
         self.fields: list[InputField] = []  # 지금 화면의 입력칸 (Tab으로 돌아가며 옮긴다)
         self.account_mode = "login"         # 계정 화면: "login" 또는 "signup"
         self.busy = False                   # 호스트에 계정 요청을 보내고 답을 기다리는 중
@@ -715,8 +717,11 @@ class MainMenu(Entity):
             self.level_buttons[lv] = b
         self.local_desc = label(root, "", x, TOP + 320, scale=0.75, col=theme.TEXT_SUB)
         self.local_example = label(root, "", x, TOP + 370, scale=0.75, col=theme.CANON)
+        # 궤적 미리보기 고르기 (S-063): 레벨과 상관없이 연습할 수 있게
+        self.local_preview_buttons, self.local_preview_desc = self._preview_row(
+            root, x, TOP + 430, self.local_preview, self._pick_local_preview)
         self._pick_local(self.local_choice, sound=False)
-        make_button(root, "대전 시작", x + 160, TOP + 470, 320, 84, on_click=self._start_local, text_scale=1.3)
+        make_button(root, "대전 시작", x + 160, TOP + 620, 320, 84, on_click=self._start_local, text_scale=1.3)
 
     def _pick_local(self, level: int, sound: bool = True) -> None:
         if level not in mm.local_levels(self.cfg.xp, dev=self.shell.dev):
@@ -731,13 +736,40 @@ class MainMenu(Entity):
         spec = get_level(level)
         self.local_desc.text = mm.wrap(f"{entry.desc}  (비용 한도 {spec.cost_cap})", 90)
         self.local_example.text = "예시  " + mm.example_line(entry)
+        self._pick_local_preview(self.local_preview, sound=False)   # "레벨대로" 설명이 레벨을 따라 바뀐다
+        if sound:
+            self.shell.audio.play("click")
+
+    # 궤적 미리보기 고르기 (S-063) ---------------------------------------------------
+    def _preview_row(self, root, x: float, y: float, chosen: str, on_pick) -> tuple[dict, Text]:
+        """"궤적 미리보기" 제목, 방식 버튼 5개, 설명 한 줄을 그린다. 버튼 묶음과 설명 Text를 돌려준다."""
+        label(root, "궤적 미리보기", x, y, scale=0.85)
+        buttons = {}
+        for i, key in enumerate(mm.PREVIEW_CHOICES):
+            buttons[key] = make_button(root, mm.PREVIEW_NAMES[key], x + 95 + i * 210, y + 50, 190, 60,
+                                       on_click=(lambda k=key: on_pick(k)), primary=key == chosen, text_scale=0.9)
+        desc = label(root, "", x, y + 105, scale=0.72, col=theme.CANON)
+        return buttons, desc
+
+    def _pick_local_preview(self, key: str, sound: bool = True) -> None:
+        self.local_preview = key if key in mm.PREVIEW_CHOICES else "auto"
+        self._paint_choice(self.local_preview_buttons, self.local_preview)
+        self.local_preview_desc.text = mm.wrap(mm.preview_text(self.local_preview, self.local_choice), 90)
+        if sound:
+            self.shell.audio.play("click")
+
+    def _pick_ai_preview(self, key: str, sound: bool = True) -> None:
+        self.ai_preview = key if key in mm.PREVIEW_CHOICES else "auto"
+        self._paint_choice(self.ai_preview_buttons, self.ai_preview)
+        self.ai_preview_desc.text = mm.wrap(mm.preview_text(self.ai_preview, self.ai_choice), 90)
         if sound:
             self.shell.audio.play("click")
 
     def _start_local(self) -> None:
         self.cfg.local_level = self.local_choice
+        self.cfg.local_preview = self.local_preview
         self.cfg.save()
-        self.shell.start_local(self.local_choice)
+        self.shell.start_local(self.local_choice, self.local_preview)
 
     # AI 대전 (18) ---------------------------------------------------------------
     def _page_ai(self, root) -> None:
@@ -775,8 +807,11 @@ class MainMenu(Entity):
                 text_scale=0.9)
         self.ai_desc = label(root, "", x, TOP + 410, scale=0.72, col=theme.TEXT_SUB)
         self.ai_diff_desc = label(root, "", x, TOP + 450, scale=0.72, col=theme.CANON)
+        # 궤적 미리보기 고르기 (S-063). 난이도 설명이 두 줄이 될 수 있어 그 아래에 둔다
+        self.ai_preview_buttons, self.ai_preview_desc = self._preview_row(
+            root, x, TOP + 495, self.ai_preview, self._pick_ai_preview)
         self._pick_ai(self.ai_choice, sound=False)
-        make_button(root, "AI와 대전 시작", x + 160, TOP + 545, 320, 84, on_click=self._start_ai, text_scale=1.2)
+        make_button(root, "AI와 대전 시작", x + 160, TOP + 665, 320, 76, on_click=self._start_ai, text_scale=1.2)
 
     def _paint_choice(self, buttons: dict, chosen) -> None:
         """고른 버튼만 진한 색으로 (잠긴 버튼은 그대로)."""
@@ -795,6 +830,7 @@ class MainMenu(Entity):
         entry = mm.ENCYCLOPEDIA[level - 1]
         self.ai_desc.text = mm.wrap(f"{entry.desc}  (비용 한도 {get_level(level).cost_cap})", 90)
         self._pick_ai_difficulty(self.ai_difficulty, sound=False)
+        self._pick_ai_preview(self.ai_preview, sound=False)   # "레벨대로" 설명이 레벨을 따라 바뀐다
         if sound:
             self.shell.audio.play("click")
 
@@ -812,8 +848,9 @@ class MainMenu(Entity):
             self.ai_choice = allowed[-1]
         self.cfg.ai_level = self.ai_choice
         self.cfg.ai_difficulty = self.ai_difficulty
+        self.cfg.ai_preview = self.ai_preview
         self.cfg.save()
-        self.shell.start_ai(self.ai_choice, self.ai_difficulty)
+        self.shell.start_ai(self.ai_choice, self.ai_difficulty, self.ai_preview)
 
     # 프로필 ---------------------------------------------------------------------
     def _page_profile(self, root) -> None:
@@ -1711,10 +1748,12 @@ class Shell(Entity):
         self._later(lambda: self.show_menu(page, notice))
 
     # 게임 화면 -------------------------------------------------------------------
-    def start_local(self, level: int) -> None:
-        self._later(lambda: self._run_local(level))
+    def start_local(self, level: int, preview: str | None = None) -> None:
+        """오프라인 대전 시작. preview(궤적 미리보기 방식, S-063)를 안 주면 마지막으로 고른 값."""
+        preview = self.cfg.local_preview if preview is None else preview
+        self._later(lambda: self._run_local(level, preview))
 
-    def _run_local(self, level: int) -> None:
+    def _run_local(self, level: int, preview: str = "auto") -> None:
         from session import LocalSession
         # 마지막 관문: 어느 경로로 들어왔든 경험치로 연 레벨까지만 (개발 모드는 전부) (B-018)
         level = mm.allowed_local_level(level, self.cfg.xp, dev=self.dev)
@@ -1724,13 +1763,15 @@ class Shell(Entity):
         session = LocalSession(seed=seed, level_id=level, names=["1P", "2P"])
         self.session = session
         self.view = GameClient(session, None, show_fps=self.cfg.show_fps, audio_player=self.audio, save_formulas=True,
-                               on_exit=self._game_exit, on_again=lambda: self.start_local(level),
-                               dev_tools=self.dev)
+                               on_exit=self._game_exit, on_again=lambda: self.start_local(level, preview),
+                               dev_tools=self.dev, preview_choice=preview)
 
-    def start_ai(self, level: int, difficulty: str) -> None:
-        self._later(lambda: self._run_ai(level, difficulty))
+    def start_ai(self, level: int, difficulty: str, preview: str | None = None) -> None:
+        """AI 대전 시작. preview(궤적 미리보기 방식, S-063)를 안 주면 마지막으로 고른 값."""
+        preview = self.cfg.ai_preview if preview is None else preview
+        self._later(lambda: self._run_ai(level, difficulty, preview))
 
-    def _run_ai(self, level: int, difficulty: str) -> None:
+    def _run_ai(self, level: int, difficulty: str, preview: str = "auto") -> None:
         """AI 대전 (18): 나는 탱크 0, AI는 탱크 1. 온라인처럼 내 탱크만 조작하고 카메라도 내 탱크를 따라간다."""
         from session import AiSession
         from client.app import GameClient
@@ -1743,7 +1784,8 @@ class Shell(Entity):
         self.session = session
         self.view = GameClient(session, AiSession.HUMAN_ID, show_fps=self.cfg.show_fps, audio_player=self.audio,
                                save_formulas=True, on_exit=self._game_exit,
-                               on_again=lambda: self.start_ai(level, difficulty), dev_tools=self.dev)
+                               on_again=lambda: self.start_ai(level, difficulty, preview), dev_tools=self.dev,
+                               preview_choice=preview)
 
     def logged_in_any(self) -> bool:
         """로그인해 있으면 True (AI 대전에서 내 탱크 이름을 닉네임으로)."""

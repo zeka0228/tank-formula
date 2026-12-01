@@ -118,12 +118,20 @@ def status_line(results: dict[str, ComponentResult], cap: int | None, checker_re
     return f"발사 가능 · 남은 비용 {cap - total}", True
 
 
-def preview_mode(level_id: int) -> tuple[str, float]:
-    """레벨별 대전 미리보기 방식 (09 게임성 제안 · 대전 미리보기 단계, 추측).
+# 미리보기 방식별 진하게 그리는 앞부분 비율. 키는 client.menu_model.PREVIEW_CHOICES("auto" 빼고)와 같다
+PREVIEW_RATIOS: dict[str, float] = {"full": 1.0, "partial": 0.3, "topdown": 1.0, "none": 0.0}
+
+
+def preview_mode(level_id: int, choice: str = "auto") -> tuple[str, float]:
+    """대전 미리보기 방식 (09 게임성 제안 · 대전 미리보기 단계, 추측).
 
     ('full', 1.0) 전체 / ('partial', 0.3) 앞 30% / ('topdown', 1.0) 미니맵에만 / ('none', 0.0) 없음
+    choice가 "auto"(기본, 온라인 대전은 항상 이것)면 레벨로 정한다.
+    오프라인·AI 대전 설정창에서 고른 방식(S-063)이 오면 레벨과 상관없이 그 방식을 쓴다.
     LevelSpec에 미리보기 필드가 생기면 그것을 따르도록 바꾼다.
     """
+    if choice in PREVIEW_RATIOS:
+        return choice, PREVIEW_RATIOS[choice]
     if level_id <= 2:
         return "full", 1.0
     if level_id == 3:
