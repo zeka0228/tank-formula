@@ -1,20 +1,20 @@
-"""수식 탱크 대전을 Windows 실행 파일(exe)로 빌드한다 (S-053).
+"""수식 탱크 대전을 파일 하나짜리 Windows 실행 파일(exe)로 빌드한다 (S-053, S-054).
 
     pip install -r requirements-build.txt
-    python -X utf8 tools/build_exe.py            # dist/TankFormula/ 폴더와 dist/TankFormula.zip
-    python -X utf8 tools/build_exe.py --no-zip   # 폴더만
+    python -X utf8 tools/build_exe.py            # dist/TankFormula.exe
 
-결과 폴더의 TankFormula.exe를 더블클릭하면 메인 화면이 뜬다. 폴더째로(또는 zip으로) 옮겨야 한다:
-exe 혼자서는 옆의 _internal/ 없이 켜지지 않는다.
+dist/TankFormula.exe 하나만 옮기면 된다. 더블클릭하면 메인 화면이 뜨고,
+설정(data/)과 로그(logs/)는 처음 켤 때 exe 옆에 생긴다.
 
-- server.json: 저장소 루트의 지금 파일을 exe 옆에 복사한다. EC2를 끈 채 배포할 거면 ec2_host를 비워 두거나
-  그대로 둬도 된다 (응답이 없으면 1.5초 뒤 로컬 서버로 간다, net/endpoint.py).
+- server.json: 저장소 루트의 지금 파일을 exe 안에 넣는다. 배포 후 주소를 바꾸려면 exe 옆에 server.json을 두면
+  그쪽을 먼저 쓴다. EC2가 응답하지 않으면 1.5초 뒤 로컬 서버로 간다 (net/endpoint.py).
 - 빌드 결과(build/, dist/)는 커밋하지 않는다 (.gitignore).
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import subprocess
 import sys
@@ -43,8 +43,8 @@ def git_version() -> str:
     return f"{head}-dirty" if dirty else head
 
 
-def build(make_zip: bool = True) -> Path:
-    """PyInstaller로 빌드하고 server.json을 exe 옆에 둔다. 결과 폴더 경로를 돌려준다."""
+def build() -> Path:
+    """PyInstaller로 파일 하나짜리 exe를 만든다. exe 경로를 돌려준다."""
     try:
         import PyInstaller.__main__ as pyinstaller
     except ImportError:
@@ -55,28 +55,25 @@ def build(make_zip: bool = True) -> Path:
     (BUILD_DIR / "build_version.txt").write_text(version, encoding="utf-8")
     print(f"빌드 버전 {version}")
 
+    # exe 안에 넣을 server.json (spec이 build/server.json을 읽는다). 저장소에 없으면 빈 주소 (바로 로컬 서버)
+    server_file = ROOT / "server.json"
+    if server_file.exists():
+        shutil.copy2(server_file, BUILD_DIR / "server.json")
+    else:
+        empty = {"ec2_host": "", "port": 7777}
+        (BUILD_DIR / "server.json").write_text(json.dumps(empty, indent=2) + "\n", encoding="utf-8")
+
     pyinstaller.run([str(SPEC), "--noconfirm", "--clean",
                      "--distpath", str(DIST_DIR), "--workpath", str(BUILD_DIR / "pyinstaller")])
 
-    out = DIST_DIR / APP_NAME
-    server_file = ROOT / "server.json"
-    if server_file.exists():
-        shutil.copy2(server_file, out / "server.json")
-    else:   # 저장소에 없으면 빈 주소로 만든다 (바로 로컬 서버)
-        (out / "server.json").write_text('{\n  "ec2_host": "",\n  "port": 7777\n}\n', encoding="utf-8")
-
-    if make_zip:
-        archive = shutil.make_archive(str(DIST_DIR / APP_NAME), "zip", root_dir=DIST_DIR, base_dir=APP_NAME)
-        print(f"압축 파일: {archive}")
-    print(f"완료: {out / (APP_NAME + '.exe')}")
+    out = DIST_DIR / f"{APP_NAME}.exe"
+    print(f"완료: {out} ({out.stat().st_size / 1e6:.0f} MB)")
     return out
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="수식 탱크 대전 exe 빌드")
-    parser.add_argument("--no-zip", action="store_true", help="zip 파일을 만들지 않는다")
-    args = parser.parse_args(argv)
-    build(make_zip=not args.no_zip)
+    argparse.ArgumentParser(description="수식 탱크 대전 exe 빌드 (파일 하나)").parse_args(argv)
+    build()
     return 0
 
 
