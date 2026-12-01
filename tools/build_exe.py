@@ -28,11 +28,13 @@ APP_NAME = "TankFormula"
 
 
 def git_version() -> str:
-    """지금 커밋 앞 7자리. 커밋 안 된 변경이 있으면 '-dirty'를 붙인다. git이 없으면 'unknown'."""
+    """지금 커밋 앞 7자리. 커밋 안 된 변경(server.json 제외)이 있으면 '-dirty'를 붙인다. git이 없으면 'unknown'."""
     try:
         head = subprocess.run(["git", "rev-parse", "--short=7", "HEAD"], cwd=ROOT,
                               capture_output=True, text=True, timeout=5).stdout.strip()
-        dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT,
+        # server.json은 EC2 IP를 적느라 늘 고쳐져 있으므로 dirty 판단에서 뺀다
+        dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no", "--", ".", ":!server.json"],
+                               cwd=ROOT,
                                capture_output=True, text=True, timeout=5).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return "unknown"
