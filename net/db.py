@@ -38,7 +38,7 @@ from typing import Any, Callable
 
 from core import progression, rating
 from core.levels import LEVELS, MIN_LEVEL
-from core.protocol import FuncCount, History, LevelProgress, MatchRecord, MatchSummary, ShotFired
+from core.protocol import FuncCount, History, LevelProgress, MatchRecord, MatchSummary, ShotFired, SocialPlayer
 from core.types import FormulaError, Impact, ShotSpec
 
 log = logging.getLogger(__name__)
@@ -421,6 +421,28 @@ class Store:
     def set_xp(self, nickname: str, xp: int) -> int:
         """개발자 모드: 경험치를 xp로 정한다 (0~XP_MAX). 그 레벨까지 해금한다. 없는 닉네임이면 AccountError."""
         return self._call(_set_xp, nickname, xp)
+
+    # 친구 (19 친구와 초대, S-065). 거절되면 AccountError(code, message)
+
+    def search_players(self, me: str, query: str, limit: int = 20) -> tuple[SocialPlayer, ...]:
+        """닉네임 일부로 가입한 계정을 찾는다 (대소문자 무시). relation은 me 입장의 관계."""
+        return self._call(_search_players, me, query, limit)
+
+    def friend_list(self, me: str) -> tuple[SocialPlayer, ...]:
+        """me의 친구, 보낸 요청, 받은 요청 (status는 비워 둔다. 접속 상태는 호스트가 채운다)."""
+        return self._call(_friend_list, me)
+
+    def friend_request(self, me: str, other: str) -> str:
+        """친구 요청. 'sent'(요청을 보냄) 또는 'accepted'(상대가 먼저 요청해 두어 바로 친구가 됨)."""
+        return self._call(_friend_request, me, other)
+
+    def friend_reply(self, me: str, other: str, accept: bool) -> str:
+        """받은 요청에 답한다. 'accepted' 또는 'declined'."""
+        return self._call(_friend_reply, me, other, accept)
+
+    def friend_remove(self, me: str, other: str) -> bool:
+        """친구를 끊거나 보낸 요청을 취소한다. 지운 줄이 있으면 True."""
+        return self._call(_friend_remove, me, other)
 
     # profile / stats 메시지용 (07 네트워크, 10 데이터베이스 · 네트워크 메시지 추가)
 
@@ -1300,6 +1322,138 @@ def _backup(conn: sqlite3.Connection, dest: str) -> str:
     return dest
 
 
+# ---------------------------------------------------------------------------
+# 친구 (19 친구와 초대, S-065)
+# ---------------------------------------------------------------------------
+
+SEARCH_MAX = 20          # 검색 결과 최대 인원 (메시지 한 줄 16 KB 안에 넉넉히 들어감)
+SEARCH_QUERY_MAX = 16    # 검색어 최대 길이 (닉네임 최대 길이와 같다)
+FRIEND_MAX = 50          # 친구와 보낸 요청을 합친 최대 수 (목록 메시지 크기와 화면 길이를 생각한 값)
+
+
+def _account_id(conn: sqlite3.Connection, nickname: str) -> int | None:
+    """가입한 계정(비밀번호 있음)의 id. 손님 닉네임이나 없는 닉네임이면 None."""
+    row = conn.execute("SELECT id FROM players WHERE nickname = ? AND password_hash IS NOT NULL",
+                       (nickname,)).fetchone()
+    return row[0] if row else None
+
+
+def _relations(conn: sqlite3.Connection, me_id: int) -> dict[int, str]:
+    """me_id 입장의 관계 {상대 id: 'friend' | 'sent' | 'received'}."""
+    out: dict[int, str] = {}
+    for a, b, status in conn.execute(
+            "SELECT player_id, friend_id, status FROM friends WHERE player_id = ?1 OR friend_id = ?1", (me_id,)):
+        other = b if a == me_id else a
+        if status == "accepted":
+            out[other] = "friend"
+        else:
+            out[other] = "sent" if a == me_id else "received"
+    return out
+
+
+def _social_row(conn: sqlite3.Connection, pid: int, nickname: str, xp: int, intro: str, color: int,
+                relation: str) -> SocialPlayer:
+    mu, _ = _player_rating(conn, pid)
+    return SocialPlayer(nickname, progression.level_for_xp(xp), round(mu), int(color or 0), intro or "", relation)
+
+
+def _like_pattern(query: str) -> str:
+    """LIKE의 특수 문자(%, _)를 글자 그대로 찾도록 \\로 감싼다 (닉네임에 _가 들어갈 수 있다)."""
+    return query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _search_players(conn: sqlite3.Connection, me: str, query: str, limit: int = SEARCH_MAX) -> tuple[SocialPlayer, ...]:
+    query = (query or "").strip()[:SEARCH_QUERY_MAX]
+    if not query:
+        return ()
+    limit = max(1, min(SEARCH_MAX, int(limit)))
+    esc = _like_pattern(query)
+    # 같은 닉네임 → 앞부분이 같은 닉네임 → 가나다순. SQLite의 LIKE는 ASCII 대소문자를 구분하지 않는다
+    rows = conn.execute(
+        """SELECT id, nickname, xp, intro, color FROM players
+           WHERE password_hash IS NOT NULL AND nickname LIKE ?1 ESCAPE '\\'
+           ORDER BY (lower(nickname) = lower(?2)) DESC, (nickname LIKE ?3 ESCAPE '\\') DESC, lower(nickname)
+           LIMIT ?4""",
+        ("%" + esc + "%", query, esc + "%", limit)).fetchall()
+    me_id = _account_id(conn, me)
+    rel = _relations(conn, me_id) if me_id is not None else {}
+    return tuple(_social_row(conn, pid, nick, xp, intro, color, "me" if pid == me_id else rel.get(pid, ""))
+                 for pid, nick, xp, intro, color in rows)
+
+
+def _friend_list(conn: sqlite3.Connection, me: str) -> tuple[SocialPlayer, ...]:
+    me_id = _account_id(conn, me)
+    if me_id is None:
+        return ()
+    rel = _relations(conn, me_id)
+    if not rel:
+        return ()
+    marks = ",".join("?" * len(rel))
+    rows = conn.execute(f"SELECT id, nickname, xp, intro, color FROM players WHERE id IN ({marks})",
+                        tuple(rel)).fetchall()
+    order = {"received": 0, "friend": 1, "sent": 2}   # 받은 요청을 맨 위에 (답해야 하므로)
+    out = [_social_row(conn, pid, nick, xp, intro, color, rel[pid]) for pid, nick, xp, intro, color in rows]
+    out.sort(key=lambda p: (order[p.relation], p.nickname.lower()))
+    return tuple(out)
+
+
+def _friend_request(conn: sqlite3.Connection, me: str, other: str) -> str:
+    me_id = _account_id(conn, me)
+    if me_id is None:
+        raise AccountError("bad_session", "로그인한 계정만 친구를 추가할 수 있습니다")
+    other_id = _account_id(conn, other)
+    if other_id is None:
+        raise AccountError("no_player", "가입한 계정이 아닙니다")
+    if other_id == me_id:
+        raise AccountError("self", "나 자신은 친구로 추가할 수 없습니다")
+    with _Tx(conn):
+        rel = _relations(conn, me_id).get(other_id, "")
+        if rel == "friend":
+            raise AccountError("already", "이미 친구입니다")
+        if rel == "sent":
+            raise AccountError("already", "이미 친구 요청을 보냈습니다")
+        if rel == "received":
+            # 상대가 먼저 보낸 요청이 있다: 새 줄을 만들지 않고 그 요청을 받아들인다
+            conn.execute("UPDATE friends SET status = 'accepted', accepted_at = ? WHERE player_id = ? AND friend_id = ?",
+                         (_now(), other_id, me_id))
+            return "accepted"
+        mine = conn.execute("SELECT COUNT(*) FROM friends WHERE player_id = ?1 OR (friend_id = ?1 AND status = 'accepted')",
+                            (me_id,)).fetchone()[0]
+        if mine >= FRIEND_MAX:
+            raise AccountError("limit", f"친구와 보낸 요청은 {FRIEND_MAX}명까지입니다")
+        conn.execute("INSERT INTO friends (player_id, friend_id, status, created_at) VALUES (?, ?, 'pending', ?)",
+                     (me_id, other_id, _now()))
+        return "sent"
+
+
+def _friend_reply(conn: sqlite3.Connection, me: str, other: str, accept: bool) -> str:
+    me_id, other_id = _account_id(conn, me), _account_id(conn, other)
+    if me_id is None or other_id is None:
+        raise AccountError("no_request", "받은 친구 요청이 없습니다")
+    with _Tx(conn):
+        row = conn.execute("SELECT 1 FROM friends WHERE player_id = ? AND friend_id = ? AND status = 'pending'",
+                           (other_id, me_id)).fetchone()
+        if row is None:
+            raise AccountError("no_request", "받은 친구 요청이 없습니다")
+        if accept:
+            conn.execute("UPDATE friends SET status = 'accepted', accepted_at = ? WHERE player_id = ? AND friend_id = ?",
+                         (_now(), other_id, me_id))
+            return "accepted"
+        conn.execute("DELETE FROM friends WHERE player_id = ? AND friend_id = ?", (other_id, me_id))
+        return "declined"
+
+
+def _friend_remove(conn: sqlite3.Connection, me: str, other: str) -> bool:
+    me_id, other_id = _account_id(conn, me), _account_id(conn, other)
+    if me_id is None or other_id is None:
+        return False
+    with _Tx(conn):
+        # 친구 사이면 어느 쪽 줄이든 지우고, 요청 중이면 내가 보낸 요청만 지운다 (받은 요청은 friend_reply로 거절)
+        cur = conn.execute("""DELETE FROM friends WHERE (player_id = ?1 AND friend_id = ?2)
+                              OR (player_id = ?2 AND friend_id = ?1 AND status = 'accepted')""", (me_id, other_id))
+        return cur.rowcount > 0
+
+
 # Store.call로 부를 수 있는 (값을 돌려주는) 메서드
 _ASYNC_METHODS: dict[str, Callable[..., Any]] = {
     "upsert_player": _upsert_player,
@@ -1317,6 +1471,11 @@ _ASYNC_METHODS: dict[str, Callable[..., Any]] = {
     "dev_set_level": _dev_set_level,
     "dev_check": _dev_check,
     "role": _role,
+    "search_players": _search_players,
+    "friend_list": _friend_list,
+    "friend_request": _friend_request,
+    "friend_reply": _friend_reply,
+    "friend_remove": _friend_remove,
     "set_dev": _set_dev,
     "history": lambda conn, nick, limit=20: _history(conn, nick, limit),
     "profile_progress": _profile_progress,
