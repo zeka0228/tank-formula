@@ -25,13 +25,24 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-from apppaths import APP_ROOT
+from apppaths import APP_ROOT, RES_ROOT
 
 log = logging.getLogger(__name__)
 
 # server.json과 로컬 DB는 exe로 켰으면 exe 옆에서 찾는다 (사용자가 고치는 파일이므로, apppaths)
 ROOT = APP_ROOT
-SERVER_FILE = ROOT / "server.json"
+
+
+def _server_file() -> Path:
+    """쓸 server.json. exe 옆(또는 저장소 루트)에 있으면 그것, 없으면 exe 안에 묶어 둔 사본 (S-054).
+
+    파일 하나짜리 exe는 server.json을 안에 넣어 배포하고, 주소를 바꾸고 싶으면 exe 옆에 같은 이름의 파일을 두면 된다.
+    """
+    outside = APP_ROOT / "server.json"
+    return outside if outside.exists() else RES_ROOT / "server.json"
+
+
+SERVER_FILE = _server_file()
 LOCAL_DB = ROOT / "data" / "local.db"
 LOCAL_HOST = "127.0.0.1"
 DEFAULT_PORT = 7777
