@@ -38,6 +38,8 @@ def build_parser() -> argparse.ArgumentParser:
                       help="이번만 이 EC2 주소로 (예: 3.35.10.20 또는 3.35.10.20:7777). 없으면 server.json")
     menu.add_argument("--offline", action="store_true", default=None,
                       help="EC2를 찾지 않고 바로 로컬 서버로 실행")
+    menu.add_argument("--multi", action="store_true", default=None,
+                      help="게임 창을 여러 개 켤 수 있게 한다 (개발용: 한 PC에서 대전 시험). 환경 변수 TANK_MULTI=1과 같음")
 
     local = sub.add_parser("local", help="오프라인 대전: 같은 PC에서 2인 대전")
     local.add_argument("--seed", type=int, default=None, help="지형 시드 (없으면 무작위)")
@@ -273,6 +275,12 @@ def main(argv: list[str] | None = None) -> int:
     """인자를 읽어 모드별로 실행한다. 종료 코드를 돌려준다."""
     args = build_parser().parse_args(argv)
     if args.mode in (None, "menu"):
+        import singleton
+        # 게임 아이콘을 여러 번 눌러도 창은 하나만 (B-025). 이미 켜져 있으면 그 창을 앞으로 꺼내고 끝낸다
+        if not singleton.multi_allowed(getattr(args, "multi", None)) and not singleton.acquire():
+            singleton.focus_existing()
+            print("게임이 이미 켜져 있습니다. 켜져 있는 창을 앞으로 가져옵니다.")
+            return 0
         from client.menu import run_menu   # ursina는 여기서만 불러온다
         run_menu(server=getattr(args, "server", None), offline=getattr(args, "offline", None))
         return 0

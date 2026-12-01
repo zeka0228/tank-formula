@@ -361,6 +361,16 @@ def _make(kind: str, oid: int, x: float, z: float, yaw: float, terrain: Terrain,
                     swing=swing, period=SHIELD_PERIOD if kind == "shield" else 0.0)
 
 
+def without(lay: Layout, gone: frozenset[int] | set[int]) -> Layout:
+    """gone에 든 id의 장애물을 뺀 배치. 한 번 터진 기뢰를 판에서 지울 때 쓴다 (S-070).
+
+    layout()은 캐시된 원본을 돌려주므로 고치지 않고 새 Layout을 만든다. 링은 그대로 둔다.
+    """
+    if not gone:
+        return lay
+    return Layout(tuple(ob for ob in lay.obstacles if ob.id not in gone), lay.rings)
+
+
 def _far_enough(x: float, z: float, placed: Sequence[Obstacle], gap: float) -> bool:
     """이미 놓은 장애물 중심들과 수평 거리 gap 이상이면 True."""
     return all(math.hypot(o.center[0] - x, o.center[2] - z) >= gap for o in placed)

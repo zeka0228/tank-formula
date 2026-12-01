@@ -785,3 +785,39 @@ def test_delete_forward_removes_char_right_of_cursor():
     assert input_panel.delete_forward("", 0, 0) == ""
     assert input_panel.delete_forward("ab\ncd", 2, 0) == "abcd"      # 줄 끝: 다음 줄을 끌어올림
     assert set(input_panel.DELETE_KEYS) == {"delete", "delete hold"}
+
+
+# ---------------------------------------------------------------------------
+# 수식 결과 깜빡임 (B-026)
+# ---------------------------------------------------------------------------
+
+
+def test_canon_display_holds_last_value_while_error():
+    """식이 맞으면 그 정규화 식, 오류가 나면 마지막으로 맞았던 식을 흐리게 붙잡는다."""
+    ok = input_panel.ComponentResult(4, "5*cos(t)", [])
+    typing = input_panel.ComponentResult(0, "", [FormulaError("x", "syntax", "문법", 3)])
+    assert input_panel.canon_display(ok, "") == ("= 5*cos(t)", False)
+    assert input_panel.canon_display(typing, "5*cos(t)") == ("= 5*cos(t)", True)
+    assert input_panel.canon_display(typing, "") == ("", False)
+
+
+def test_set_text_if_changed_skips_same_text():
+    """같은 글이면 text를 다시 넣지 않는다 (Ursina Text는 넣을 때마다 글자를 새로 만든다)."""
+    class Fake:
+        def __init__(self):
+            self._t, self.sets = "", 0
+
+        @property
+        def text(self):
+            return self._t
+
+        @text.setter
+        def text(self, v):
+            self._t, self.sets = v, self.sets + 1
+
+    t = Fake()
+    input_panel.set_text_if_changed(t, "= t")
+    input_panel.set_text_if_changed(t, "= t")
+    assert t.sets == 1
+    input_panel.set_text_if_changed(t, "= 2*t")
+    assert t.sets == 2 and t.text == "= 2*t"
