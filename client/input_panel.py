@@ -194,7 +194,7 @@ DELETE_KEYS = ("delete", "delete hold")
 
 
 def delete_forward(text: str, x: int, y: int) -> str:
-    """커서(x열, y줄) 오른쪽 글자 하나를 지운 글을 돌려준다 (B-019).
+    """커서(x열, y줄) 오른쪽 글자 하나를 지운 글을 돌려준다 (B-020).
 
     Ursina TextField(7.0, 8.3 모두)에는 Backspace(왼쪽 지우기)만 있고 Del(오른쪽 지우기)이 없다.
     줄 끝이면 다음 줄을 끌어올리고, 글 맨 끝이면 그대로 둔다. 커서 위치는 바뀌지 않는다.
@@ -563,7 +563,7 @@ class FormulaPanel(Entity):
                 tf.cursor.x, tf.cursor.y = x, y
 
     def _delete_forward(self, field: InputField, comp: str) -> None:
-        """Del: 선택한 글이 있으면 그것을, 없으면 커서 오른쪽 글자 하나를 지운다 (B-019)."""
+        """Del: 선택한 글이 있으면 그것을, 없으면 커서 오른쪽 글자 하나를 지운다 (B-020)."""
         tf = field.text_field
         if tf.selection and tf.selection[0] != tf.selection[1]:
             tf.delete_selected()                # Backspace와 같이 선택 영역부터 지운다

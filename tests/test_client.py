@@ -737,7 +737,7 @@ def test_missing_chars_only_fills_lost_keystrokes():
 
 
 def test_delete_forward_removes_char_right_of_cursor():
-    """B-019: Del은 커서 오른쪽 글자를 지우고, 커서 위치는 그대로다."""
+    """B-020: Del은 커서 오른쪽 글자를 지우고, 커서 위치는 그대로다."""
     assert input_panel.delete_forward("sin(t)", 0, 0) == "in(t)"
     assert input_panel.delete_forward("sin(t)", 3, 0) == "sint)"
     assert input_panel.delete_forward("sin(t)", 6, 0) == "sin(t)"     # 맨 끝: 그대로
