@@ -309,6 +309,7 @@ class Slot:
     room: "Room | None" = None            # 들어간 방. 대기 중이면 None
     last_queue_info: tuple | None = None  # 마지막으로 보낸 queue 안내 (같은 내용을 반복해 보내지 않게)
     mode: str = "duel"                    # 기다리는 모드 'duel', 'ffa', 'team' (S-034)
+    same_level: bool = False              # 같은 레벨하고만 매칭 (S-059)
     mu: float = rating.MU0                # MMR (TrueSkill mu, DB 없으면 기본값)
     sigma: float = rating.SIGMA0          # MMR 불확실도
     lobby: "Lobby | None" = None          # 들어간 커스텀 방 (판이 시작되기 전)
@@ -544,7 +545,7 @@ class Host:
         room = slot.room
         self._log("queue_join", slot=slot, conn=conn, version=hello.version, player_level=slot.level, xp=slot.xp,
                   logged_in=bool(hello.session), queue_size=len(self.queue), mode=slot.mode,
-                  mmr=round(slot.mu), sigma=round(slot.sigma), custom_code=slot.lobby.code if slot.lobby else None,
+                  mmr=round(slot.mu), sigma=round(slot.sigma), same_level=slot.same_level, custom_code=slot.lobby.code if slot.lobby else None,
                   matched_now=room is not None)
 
     def _log_events(self, room: "Room", events: list[Event], sender: "Slot | None") -> None:
@@ -754,7 +755,7 @@ class Host:
                 return False
 
         slot = Slot(id=0, name=name, token=secrets.token_hex(16), conn=conn, queued_at=self.clock(),
-                    mode=lobby.mode if lobby is not None else mode)
+                    mode=lobby.mode if lobby is not None else mode, same_level=bool(hello.same_level))
         conn.slot = slot
         slot.db_id = self._db("upsert_player", name, slot.token)
         if slot.db_id is not None:
@@ -930,7 +931,7 @@ class Host:
     # 매칭 ----------------------------------------------------------------------
     def _ticket(self, s: Slot, now: float, key: int = 0) -> matchmaking.Ticket:
         """대기열 자리를 매칭 알고리즘 입력으로. key는 waiting 목록의 위치 (Slot은 해시가 안 됨)."""
-        return matchmaking.Ticket(key, s.mu, s.sigma, s.level, now - s.queued_at)
+        return matchmaking.Ticket(key, s.mu, s.sigma, s.level, now - s.queued_at, s.same_level)
 
     def _try_match(self, force: bool = False) -> None:
         """모드별 대기열을 매칭 알고리즘(core/matchmaking.plan)으로 묶어 방을 만든다 (S-034).
@@ -983,7 +984,7 @@ class Host:
         for s in self.queue:
             waited = now - s.queued_at
             if self.level_id is None:
-                gap = progression.allowed_gap(waited)
+                gap = 0 if s.same_level else progression.allowed_gap(waited)   # 0이면 같은 레벨만 (S-059)
                 tol = matchmaking.mmr_tolerance(self._ticket(s, now))
                 mmr_gap = -1 if tol == float("inf") else round(tol)
             else:

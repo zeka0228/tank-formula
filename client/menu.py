@@ -88,6 +88,22 @@ def make_button(parent, text: str, x_px: float, y_px: float, w_px: float, h_px: 
     return b
 
 
+def style_toggle(b: Button, on: bool, enabled: bool = True) -> None:
+    """켬/끔 버튼 색 (S-059, QA): 켜면 진한 민트 바탕, 끄면 진한 회색 바탕, 둘 다 흰 글자.
+
+    옅은 보조 버튼 색으로는 켬과 끔이 구분되지 않는다는 의견에 따라 두 상태 모두 진한 색으로 칠한다.
+    쓸 수 없을 때(예: 2대2가 아닐 때 아군 피해)만 옅은 색.
+    """
+    if not enabled:
+        b.color = theme.BUTTON_SOFT
+        if b.text_entity is not None:
+            b.text_color = theme.TEXT_SUB
+        return
+    b.color = theme.TOGGLE_ON if on else theme.TOGGLE_OFF
+    if b.text_entity is not None:
+        b.text_color = theme.TEXT_ON_ACCENT
+
+
 def label(parent, text: str, x_px: float, y_px: float, scale: float = 0.8, col=None, origin=(-0.5, 0),
           wordwrap: int = 0) -> Text:
     """글 한 줄 (기본 왼쪽 기준). wordwrap은 줄바꿈 글자 수 (0이면 안 함)."""
@@ -497,6 +513,10 @@ class MainMenu(Entity):
         self.cancel_btn = make_button(root, "매칭 취소", x + 170, TOP + 480, 340, 80, on_click=self.cancel_online,
                                       primary=False)
         self.cancel_btn.enabled = False
+        # 레벨 다른 사람과 매칭하지 않기 (S-059): 켜면 같은 레벨하고만, 끄면 기다릴수록 레벨 차를 넓힌다
+        self.level_btn = make_button(root, "", x + 170, TOP + 565, 340, 52, on_click=self._toggle_level,
+                                     text_scale=0.78)
+        self._toggle_level(flip=False)
         # 커스텀 방 (오른쪽)
         cx = x + 420
         label(root, "커스텀 방 (MMR, 경험치 변화 없음)", cx, TOP + 440, scale=0.72, col=theme.TEXT_SUB)
@@ -516,7 +536,7 @@ class MainMenu(Entity):
             self.online_status.color = theme.PINK
             for b in (self.match_btn, self.room_create_btn, self.room_join_btn):
                 b.enabled = False
-            make_button(root, "로그인 / 회원가입", x + 170, TOP + 580, 340, 56, on_click=lambda: self.open("account"),
+            make_button(root, "로그인 / 회원가입", x + 170, TOP + 640, 340, 56, on_click=lambda: self.open("account"),
                         primary=False)
 
     def _pick_mode(self, key: str, sound: bool = True) -> None:
@@ -541,6 +561,19 @@ class MainMenu(Entity):
             self.shell.audio.play("click")
         self.ff_btn.text = "아군 피해 켬" if self.cfg.friendly_fire else "아군 피해 끔"
         self.ff_btn.enabled = self.cfg.match_mode == "team"
+        style_toggle(self.ff_btn, self.cfg.friendly_fire, self.ff_btn.enabled)
+
+    def _toggle_level(self, flip: bool = True) -> None:
+        """공개 매칭의 "레벨 다른 사람과 매칭하지 않기" 켜고 끄기 (S-059). 매칭 중에는 바꾸지 않는다."""
+        if flip:
+            if self.online_session is not None:
+                return
+            self.cfg.same_level = not self.cfg.same_level
+            self.cfg.save()
+            self.shell.audio.play("click")
+        on = self.cfg.same_level
+        self.level_btn.text = "레벨 다른 사람과 매칭 안 함: " + ("켬" if on else "끔")
+        style_toggle(self.level_btn, on, True)
 
     def _join_code(self) -> None:
         """입력한 코드의 커스텀 방에 들어간다."""
@@ -566,7 +599,8 @@ class MainMenu(Entity):
         cfg = self.cfg
         self.online_events = []
         s = RemoteSession(cfg.host, cfg.port, cfg.nickname, version=code_version(), session=cfg.session,
-                          mode=cfg.match_mode, room=room, friendly_fire=cfg.friendly_fire)
+                          mode=cfg.match_mode, room=room, friendly_fire=cfg.friendly_fire,
+                          same_level=cfg.same_level)
         s.on_event(self.online_events.append)
         s.net.start()
         self.online_session = s

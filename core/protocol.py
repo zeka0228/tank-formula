@@ -137,6 +137,7 @@ class Hello:
     mode: str = ""               # 'duel', 'ffa', 'team' (S-034). 빈 값이면 호스트 기본 모드
     room: str = ""               # 커스텀 방: ""이면 공개 매칭, "new"면 새 방 만들기, 그 밖에는 방 코드로 들어가기
     friendly_fire: bool = True   # 새 커스텀 방의 아군 피해 (팀전에서만 의미 있음)
+    same_level: bool = False     # 공개 매칭에서 레벨이 같은 사람하고만 묶기 (S-059). 끄면 예전처럼 레벨 차를 넓혀 간다
 
 
 @dataclass(frozen=True)

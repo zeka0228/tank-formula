@@ -57,11 +57,14 @@ MODES: dict[str, Mode] = {
 # 수치 (추측 값, 시험 매치 뒤 조정)
 # ---------------------------------------------------------------------------
 
-# 허용 MMR 폭 = G_MIN + K_SIGMA · (sigma / SIGMA0) + K_TIME · min(기다린 초 / T_FULL, 1)
+# 허용 MMR 폭 = round10(G_MIN + K_SIGMA · (sigma / SIGMA0)) + STEP_MMR · min(⌊기다린 초 / STEP_SECONDS⌋, STEP_MAX)
+# 기다린 시간 몫은 1초마다 조금씩이 아니라 10초마다 80씩 계단으로 넓힌다 (S-059). 화면 숫자가 계속 바뀌면
+# 정신없다는 사용자 의견. 60초에 +480으로 예전 연속식(60초에 +450)과 거의 같은 속도다.
 G_MIN = 150.0
 K_SIGMA = 150.0          # 배치 중(불확실도 큼)이면 넓게: 어차피 실력을 잘 모른다
-K_TIME = 450.0
-T_FULL = 60.0
+STEP_MMR = 80.0          # 한 계단에 넓히는 MMR
+STEP_SECONDS = 10.0      # 계단 간격 (초)
+STEP_MAX = 6             # 계단 수 상한 (60초, +480)
 FORCE_AFTER = 90.0       # 이만큼 기다리면 MMR 폭 제한을 푼다 (codeground의 강제 매칭, 레벨 폭은 그대로)
 LAMBDA0 = 10.0           # 못 묶인 사람 한 명의 기본 벌점 (cost 한 판보다 충분히 크게)
 WAIT_REF = 30.0          # 30초 기다릴 때마다 벌점이 기본값만큼 더 커진다
@@ -80,6 +83,7 @@ class Ticket:
     sigma: float
     level: int
     waited: float        # 기다린 시간 (초)
+    same_level: bool = False   # 레벨이 같은 사람하고만 묶기 (S-059)
 
 
 @dataclass(frozen=True)
@@ -114,11 +118,15 @@ class Plan:
 
 
 def mmr_tolerance(t: Ticket) -> float:
-    """이 사람이 받아들이는 MMR 폭. FORCE_AFTER초를 넘으면 무한대."""
+    """이 사람이 받아들이는 MMR 폭. FORCE_AFTER초를 넘으면 무한대.
+
+    기본 폭은 10 단위로 반올림하고, 기다린 시간은 STEP_SECONDS초마다 STEP_MMR씩 계단으로 더한다 (S-059).
+    """
     if t.waited >= FORCE_AFTER:
         return _INF
-    return (G_MIN + K_SIGMA * min(t.sigma / rating.SIGMA0, 1.0)
-            + K_TIME * min(max(t.waited, 0.0) / T_FULL, 1.0))
+    base = round((G_MIN + K_SIGMA * min(t.sigma / rating.SIGMA0, 1.0)) / 10.0) * 10.0
+    steps = min(int(max(t.waited, 0.0) // STEP_SECONDS), STEP_MAX)
+    return base + STEP_MMR * steps
 
 
 def feasible(group: Sequence[Ticket]) -> bool:
@@ -130,7 +138,10 @@ def feasible(group: Sequence[Ticket]) -> bool:
     longest = max(group, key=lambda t: (t.waited, -t.sigma))
     spread = max(t.mu for t in group) - min(t.mu for t in group)
     lv_spread = max(t.level for t in group) - min(t.level for t in group)
-    return spread <= mmr_tolerance(longest) and lv_spread <= progression.allowed_gap(longest.waited)
+    # "레벨 다른 사람과 매칭하지 않기"를 켠 사람이 한 명이라도 있으면 그 판은 모두 같은 레벨이어야 한다 (S-059).
+    # 켠 사람은 자기 약속이 지켜지고, 끈 사람은 같은 레벨인 켠 사람과도 묶일 수 있다
+    lv_limit = 0 if any(t.same_level for t in group) else progression.allowed_gap(longest.waited)
+    return spread <= mmr_tolerance(longest) and lv_spread <= lv_limit
 
 
 def skip_penalty(t: Ticket) -> float:
