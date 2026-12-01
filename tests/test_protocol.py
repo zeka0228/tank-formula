@@ -71,7 +71,7 @@ SAMPLES = [
     p.Signup(nickname="alpha", password="비밀번호123"),
     p.Login(nickname="alpha", password="pw1234"),
     p.ProfileUpdate(nickname="alpha", session="s", new_nickname="alpha2", intro="안녕", color=3, new_password=""),
-    p.DevSetXp(target="bravo", xp=400, dev_key="k"),
+    p.DevSetLevel(nickname="bravo", session="s", level=3),
     p.Account(action="login", ok=True, nickname="alpha", session="abc"),
     p.Account(action="signup", ok=False, code="name_taken", message="이미 있는 닉네임입니다"),
     p.Turret(player_id=0, turret=-30.0, elev=12.5),

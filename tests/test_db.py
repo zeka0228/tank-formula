@@ -113,7 +113,7 @@ def test_token_stored_as_hash_only(store):
     store.upsert_player("alice", "secret-token")
     store.flush()
     conn = sqlite3.connect(store.path)
-    (h,) = conn.execute("SELECT token_hash FROM players").fetchone()
+    (h,) = conn.execute("SELECT token_hash FROM players WHERE nickname = 'alice'").fetchone()
     conn.close()
     assert h == hash_token("secret-token") and len(h) == 64
     assert "secret-token" not in Path(store.path).read_bytes().decode("latin-1")
@@ -145,7 +145,8 @@ def test_same_nickname_is_same_player_and_token_rotates(store):
     assert store.verify_token("alice", "tok-2") == a
     assert store.verify_token("alice", "tok-1") is None
     conn = sqlite3.connect(store.path)
-    assert conn.execute("SELECT COUNT(*) FROM players").fetchone()[0] == 1
+    # 심어 둔 개발자 계정(S-061)은 빼고 센다
+    assert conn.execute("SELECT COUNT(*) FROM players WHERE role != 'dev'").fetchone()[0] == 1
     conn.close()
 
 
@@ -769,3 +770,75 @@ def test_history_mmr_fields(store):
     (a,) = _players(store, ["alice"])
     h = store.history("alice")
     assert h.mmr == 1500 and h.mmr_sigma == 500
+
+
+# ---------------------------------------------------------------------------
+# 개발자 계정 (S-061)
+# ---------------------------------------------------------------------------
+
+
+def test_dev_account_seeded_with_hash_only(store, tmp_path):
+    """DB를 열면 개발자 계정이 심겨 있다. 비밀번호는 scrypt 해시로만 있고, 다시 열어도 하나뿐이다."""
+    nick, pw_hash = dbmod.DEV_ACCOUNTS[0]
+    assert pw_hash.startswith("scrypt$")
+    assert store.role(nick) == dbmod.ROLE_DEV
+    h = store.history(nick)
+    assert h.found and h.has_account and h.dev and h.level == 1
+    store.close()
+    again = Store(str(tmp_path / "tank.db"))
+    try:
+        conn = sqlite3.connect(str(tmp_path / "tank.db"))
+        assert conn.execute("SELECT COUNT(*) FROM players WHERE nickname = ?", (nick,)).fetchone()[0] == 1
+        assert conn.execute("SELECT password_hash FROM players WHERE nickname = ?", (nick,)).fetchone()[0] == pw_hash
+        conn.close()
+    finally:
+        again.close()
+
+
+def test_seed_keeps_switched_off_flag_and_claims_guest(tmp_path):
+    """끈 개발자 표시는 다시 열어도 그대로. 손님 닉네임으로만 있었으면 이어받아 개발자 계정이 된다."""
+    nick = dbmod.DEV_ACCOUNTS[0][0]
+    path = str(tmp_path / "t.db")
+    with Store(path) as s:
+        s.set_dev(nick, False)
+    with Store(path) as s:
+        assert s.role(nick) == dbmod.ROLE_PLAYER
+    conn = sqlite3.connect(str(tmp_path / "g.db"))
+    apply_migrations(conn)
+    conn.execute("INSERT INTO players (nickname, token_hash, created_at) VALUES (?, 'x', '2026-01-01T00:00:00Z')",
+                 (nick,))
+    conn.commit()
+    conn.close()
+    with Store(str(tmp_path / "g.db")) as s:
+        assert s.role(nick) == dbmod.ROLE_DEV and s.history(nick).has_account
+
+
+def test_dev_set_level_checks_session_and_role(store):
+    from net.db import AccountError
+    session = store.signup("alpha", "pw1234")
+    with pytest.raises(AccountError) as e:
+        store.dev_set_level("alpha", session, 3)
+    assert e.value.code == "not_dev"
+    store.set_dev("alpha", True)
+    for sess, lv, code in (("bad", 3, "bad_session"), (session, 0, "bad_level"), (session, 6, "bad_level"),
+                           (session, True, "bad_level")):
+        with pytest.raises(AccountError) as e:
+            store.dev_set_level("alpha", sess, lv)
+        assert e.value.code == code
+    assert store.dev_set_level("alpha", session, 5) == 1200
+    assert store.history("alpha").level == 5
+    assert store.dev_set_level("alpha", session, 2) == 150
+    with pytest.raises(ValueError):
+        store.set_dev("nobody", True)
+
+
+def test_match_with_dev_account_keeps_mmr(store):
+    """개발자 계정이 낀 ranked 판은 MMR을 바꾸지 않는다 (경험치와 승패는 그대로)."""
+    a, b = _players(store, ["alice", "bob"])
+    store.set_dev("bob", True)
+    mid = store.start_match(1, 1, [a, b], "v", "duel", True)
+    store.end_match(mid, a, "hp", {a: 50, b: 0}, {a: 1, b: 2}, ())
+    store.flush()
+    assert store.player_rating(a) == (1500.0, 500.0) and store.player_rating(b) == (1500.0, 500.0)
+    assert store.history("alice").wins == 1
+    assert {r[0]: r[1] for r in store.match_rewards(mid)}[a] == 100

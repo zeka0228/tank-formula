@@ -75,6 +75,18 @@ XP_MAX = 99_999                  # 개발자 모드로 정할 수 있는 경험�
 # scrypt 매개변수: n=2^14, r=8, p=1 (메모리 16 MB, 한 번에 수십 ms). 바꾸면 저장 문자열에 함께 남아 예전 해시도 검사된다
 SCRYPT_N, SCRYPT_R, SCRYPT_P = 1 << 14, 8, 1
 
+# 계정 역할 (S-061, migration 006). 'dev'는 개발자 계정
+ROLE_PLAYER, ROLE_DEV = "player", "dev"
+
+# DB를 열 때마다 심는 개발자 계정: (닉네임, 비밀번호의 scrypt 해시).
+# 비밀번호 원문은 저장소 어디에도 두지 않는다. 해시는 hash_password(원문)으로 한 번 만들어 붙여 넣었다.
+# 처음 한 번만 만든다. 이미 있는 계정은 건드리지 않는다: 나중에 `main.py dev 닉네임 off`로 끈 표시나
+# 바꾼 비밀번호가 DB를 다시 열 때 되살아나지 않게 하려는 것이다.
+DEV_ACCOUNTS: tuple[tuple[str, str], ...] = (
+    ("UNICUS", "scrypt$16384$8$1$19db3d385e667949ee67e85667179123"
+               "$bc7173f085ce4c0b95b4d0e117856fbb61c77adc92ac057ff1109941da92c42f"),
+)
+
 
 class AccountError(Exception):
     """계정 요청이 거절된 이유. code는 account 메시지의 code로 그대로 보낸다."""
@@ -208,6 +220,7 @@ class Store:
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute("PRAGMA foreign_keys=ON")
             apply_migrations(conn, migrations_dir)
+            seed_dev_accounts(conn)
         except BaseException as exc:  # 시작 실패는 생성자에게 그대로 전한다
             ready.set_exception(exc)
             return
@@ -388,6 +401,18 @@ class Store:
                        new_password: str = "") -> str:
         """프로필 편집. 바뀐 닉네임을 돌려준다."""
         return self._call(_update_profile, nickname, session, new_nickname, intro, color, new_password)
+
+    def dev_set_level(self, nickname: str, session: str, level: int) -> int:
+        """개발자 계정이 자기 레벨을 정한다 (S-061). 세션과 역할을 DB에서 확인한다. 정해진 경험치를 돌려준다."""
+        return self._call(_dev_set_level, nickname, session, level)
+
+    def set_dev(self, nickname: str, on: bool) -> str:
+        """개발자 표시를 켜거나 끈다 (S-061, 관리용). 없는 닉네임이면 ValueError."""
+        return self._call(_set_dev, nickname, on)
+
+    def role(self, nickname: str) -> str:
+        """닉네임의 역할 ('player', 'dev'). 없는 닉네임이면 ''."""
+        return self._call(_role, nickname)
 
     def set_xp(self, nickname: str, xp: int) -> int:
         """개발자 모드: 경험치를 xp로 정한다 (0~XP_MAX). 그 레벨까지 해금한다. 없는 닉네임이면 AccountError."""
@@ -709,7 +734,12 @@ def _end_match(conn: sqlite3.Connection, match_id: int, winner_id: int | None, r
             _unlock_up_to(conn, pid, progression.level_for_xp(new_xp), now)
 
         # MMR (S-034): 순위가 있는 ranked 판만. 팀(개인전은 slot)별로 묶어 TrueSkill로 갱신한다
-        if ranked and places and len(set(places.values())) >= 1 and set(places) == set(pids):
+        # 개발자 계정(S-061)이 낀 판은 MMR을 바꾸지 않는다. 레벨을 마음대로 정하는 계정이라 실력 추정을 흐린다
+        has_dev = conn.execute(
+            "SELECT 1 FROM match_players mp JOIN players p ON p.id = mp.player_id "
+            "WHERE mp.match_id = ? AND p.role = ?", (match_id, ROLE_DEV)).fetchone() is not None \
+            if "role" in _columns(conn, "players") else False
+        if ranked and not has_dev and places and len(set(places.values())) >= 1 and set(places) == set(pids):
             _update_ratings(conn, match_id, mode, pids, places, now)
 
 
@@ -803,6 +833,7 @@ def _history(conn: sqlite3.Connection, nickname: str, limit: int) -> History:
     if row is None:
         return History(nickname, False, 1, 0, 0, 0, 0, 0, 0, "", (), ())
     pid, xp, created, intro, color, has_account = row
+    is_dev = "role" in _columns(conn, "players") and _role(conn, nickname) == ROLE_DEV
     mu, sigma = _player_rating(conn, pid)
     # 끝난 판의 승, 패, 무승부
     wins, losses, draws = conn.execute(
@@ -843,7 +874,7 @@ def _history(conn: sqlite3.Connection, nickname: str, limit: int) -> History:
                                    mode or "duel", bool(ranked), delta, int(place or 0)))
     return History(nickname, True, progression.level_for_xp(xp), xp, wins, losses, draws, shots, hits,
                    created, _top_funcs(conn, pid, 5), tuple(matches), intro or "", int(color or 0),
-                   bool(has_account), round(mu), round(sigma))
+                   bool(has_account), round(mu), round(sigma), is_dev)
 
 
 def _new_session(conn: sqlite3.Connection, pid: int) -> str:
@@ -916,6 +947,58 @@ def _update_profile(conn: sqlite3.Connection, nickname: str, session: str, new_n
         if new_password:
             conn.execute("UPDATE players SET password_hash = ? WHERE id = ?", (hash_password(new_password), pid))
     return new_nickname
+
+
+def seed_dev_accounts(conn: sqlite3.Connection, accounts: tuple[tuple[str, str], ...] = DEV_ACCOUNTS) -> None:
+    """개발자 계정을 심는다 (S-061). 여러 번 불러도 결과가 같다.
+
+    - 없으면: 비밀번호 해시와 역할 dev로 새로 만들고 레벨 1을 연다.
+    - 비밀번호 없는 손님 닉네임으로만 있으면: 그 기록을 이어받아 해시와 역할 dev를 넣는다 (가입과 같은 규칙).
+    - 비밀번호가 있는 계정이면: 건드리지 않는다 (끈 개발자 표시, 바꾼 비밀번호를 지킨다).
+    EC2 DB, 로컬 DB(data/local.db), exe 안의 로컬 서버 모두 Store를 열 때 이 함수를 지나므로 따로 할 일이 없다.
+    """
+    if "role" not in _columns(conn, "players"):
+        return   # 006 전의 마이그레이션 폴더로 연 DB (테스트용 예전 스키마)
+    with _Tx(conn):
+        for nickname, pw_hash in accounts:
+            row = conn.execute("SELECT id, password_hash FROM players WHERE nickname = ?", (nickname,)).fetchone()
+            if row is None:
+                pid = conn.execute(
+                    "INSERT INTO players (nickname, token_hash, created_at, password_hash, role) VALUES (?, ?, ?, ?, ?)",
+                    (nickname, "-", _now(), pw_hash, ROLE_DEV),
+                ).lastrowid
+                _unlock_up_to(conn, pid, MIN_LEVEL, _now())
+            elif not row[1]:
+                conn.execute("UPDATE players SET role = ?, password_hash = ? WHERE id = ?", (ROLE_DEV, pw_hash, row[0]))
+
+
+def _set_dev(conn: sqlite3.Connection, nickname: str, on: bool) -> str:
+    """개발자 표시를 켜거나 끈다 (관리용 main.py dev). 바뀐 역할을 돌려준다."""
+    role = ROLE_DEV if on else ROLE_PLAYER
+    with _Tx(conn):
+        cur = conn.execute("UPDATE players SET role = ? WHERE nickname = ?", (role, nickname))
+        if cur.rowcount == 0:
+            raise ValueError(f"없는 닉네임입니다: {nickname}")
+    return role
+
+
+def _role(conn: sqlite3.Connection, nickname: str) -> str:
+    row = conn.execute("SELECT role FROM players WHERE nickname = ?", (nickname,)).fetchone()
+    return row[0] if row else ""
+
+
+def _dev_set_level(conn: sqlite3.Connection, nickname: str, session: str, level: int) -> int:
+    """개발자 계정의 레벨을 level이 시작되는 경험치로 정한다. 정한 경험치를 돌려준다.
+
+    클라이언트가 보낸 값은 믿지 않는다: 세션이 맞는지, 그 계정의 역할이 dev인지 DB에서 본다.
+    """
+    if _session_status(conn, nickname, session) != "ok":
+        raise AccountError("bad_session", "로그인이 끊겼습니다. 다시 로그인해 주세요")
+    if _role(conn, nickname) != ROLE_DEV:
+        raise AccountError("not_dev", "개발자 계정만 쓸 수 있습니다")
+    if not isinstance(level, int) or isinstance(level, bool) or not MIN_LEVEL <= level <= progression.MAX_LEVEL:
+        raise AccountError("bad_level", f"레벨은 {MIN_LEVEL}~{progression.MAX_LEVEL}이어야 합니다")
+    return _set_xp(conn, nickname, progression.min_xp_for_level(level))
 
 
 def _set_xp(conn: sqlite3.Connection, nickname: str, xp: int) -> int:
@@ -1216,6 +1299,9 @@ _ASYNC_METHODS: dict[str, Callable[..., Any]] = {
     "session_status": _session_status,
     "update_profile": _update_profile,
     "set_xp": _set_xp,
+    "dev_set_level": _dev_set_level,
+    "role": _role,
+    "set_dev": _set_dev,
     "history": lambda conn, nick, limit=20: _history(conn, nick, limit),
     "profile_progress": _profile_progress,
     "recent_matches": lambda conn, pid, limit=10: _recent_matches(conn, pid, limit),

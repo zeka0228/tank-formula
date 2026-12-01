@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import hmac
 import logging
 import secrets
 import subprocess
@@ -41,7 +40,7 @@ from core.protocol import (
     Account,
     CLIENT_TYPES,
     Command,
-    DevSetXp,
+    DevSetLevel,
     Drive,
     ErrorMsg,
     Event,
@@ -92,7 +91,7 @@ LINGER_AFTER_OVER = 3.0     # match_over 뒤 연결을 닫기 전 기다리는 �
 MAX_PROBE_PINGS = 100       # hello 전에 답해 주는 ping 수 (지연 측정 전용 접속)
 NAME_MIN, NAME_MAX = 2, 16  # 닉네임 길이 (10 데이터베이스 · players)
 MAX_WAITING = 16            # --keep 호스트의 매칭 대기열 최대 인원
-ACCOUNT_TYPES = (Signup, Login, ProfileUpdate, DevSetXp)   # hello 없이도 받는 계정 요청 (S-030)
+ACCOUNT_TYPES = (Signup, Login, ProfileUpdate, DevSetLevel)   # hello 없이도 받는 계정 요청 (S-030, S-061)
 MAX_ROOMS = 8               # 동시에 돌리는 방(판) 최대 개수 (t4g.micro 한 대 기준 넉넉한 값, 추측)
 MATCH_INTERVAL = 1.0        # 대기열이 그대로일 때 매칭 알고리즘을 다시 돌리는 주기 (초, codeground와 같음)
 MAX_LOBBIES = 16            # 동시에 열어 둘 수 있는 커스텀 방 수
@@ -381,7 +380,7 @@ class Host:
 
     def __init__(self, port: int = 7777, bind: str = "0.0.0.0", level_id: int | None = None,
                  seed: int | None = None, players: int = 2, store: Any = None,
-                 keep: bool = False, clock: Callable[[], float] = time.monotonic, dev_key: str | None = None,
+                 keep: bool = False, clock: Callable[[], float] = time.monotonic, debug_key: str | None = None,
                  debug_port: int | None = None, debug_bind: str = "127.0.0.1"):
         if players < 2:
             raise ValueError("플레이어는 2명 이상이어야 합니다")
@@ -397,7 +396,8 @@ class Host:
         self.store = store if store is not None else NullStore()
         self.keep = keep
         self.clock = clock
-        self.dev_key = dev_key or None        # 개발자 모드 열쇠 (S-030). None이면 dev_set_xp를 받지 않는다
+        # 디버그 창 열쇠 (루프백 밖에 열 때만 필요). 개발자 모드와는 상관없다: 개발자 모드는 DB 역할로만 연다 (S-061)
+        self.debug_key = debug_key or None
         self.version = code_version()
         # 테스트에서 줄일 수 있는 시간 값
         self.reconnect_window = RECONNECT_WINDOW
@@ -456,7 +456,7 @@ class Host:
         self._spawn(self._tick_loop())
         if self.debug_port is not None:
             from net.debug import DebugServer   # 디버그 창을 쓸 때만 불러온다
-            self.debug_server = DebugServer(host=self, store=self.store, key=self.dev_key)
+            self.debug_server = DebugServer(host=self, store=self.store, key=self.debug_key)
             await self.debug_server.start(self.debug_bind, self.debug_port)
             self.debug_port = self.debug_server.port
         level = f"레벨 {self.level_id} 고정" if self.level_id is not None else "레벨 매칭"
@@ -1096,11 +1096,11 @@ class Host:
         q.append(now)
         return True
 
-    async def _reply_account(self, msg: Signup | Login | ProfileUpdate | DevSetXp, conn: Conn) -> None:
+    async def _reply_account(self, msg: Signup | Login | ProfileUpdate | DevSetLevel, conn: Conn) -> None:
         """판 중 연결에서 온 계정 요청: 처리가 끝나면 답을 보낸다."""
         conn.send(await self._account_async(msg, conn))
 
-    async def _account_async(self, msg: Signup | Login | ProfileUpdate | DevSetXp, conn: Conn) -> Account:
+    async def _account_async(self, msg: Signup | Login | ProfileUpdate | DevSetLevel, conn: Conn) -> Account:
         """계정 요청을 게임 루프를 막지 않고 처리한다 (S-057).
 
         회원가입, 로그인, 비밀번호 변경은 scrypt(일부러 무거운 계산)를 돌리므로
@@ -1110,9 +1110,9 @@ class Host:
         action = type(msg).type
         if not self.limits.allow_account(conn.ip):
             return Account(action, False, code="rate", message="요청이 너무 잦습니다. 잠시 뒤 다시 해 주세요")
-        if isinstance(msg, ProfileUpdate) and any(s.name == msg.nickname for s in self.slots):
+        if isinstance(msg, (ProfileUpdate, DevSetLevel)) and any(s.name == msg.nickname for s in self.slots):
             # 자리 목록은 게임 루프에서만 읽는다 (스레드로 넘기기 전에 검사)
-            res = Account(action, False, code="in_match", message="매칭이나 판 중에는 프로필을 바꿀 수 없습니다")
+            res = Account(action, False, code="in_match", message="매칭이나 판 중에는 프로필이나 레벨을 바꿀 수 없습니다")
             self._log(action, conn=conn, level="warn", nickname=msg.nickname.strip() or None, ok=False,
                       code=res.code)
             return res
@@ -1121,23 +1121,23 @@ class Host:
         async with self._account_sem:
             return await asyncio.to_thread(self._account, msg, conn)
 
-    def _account(self, msg: Signup | Login | ProfileUpdate | DevSetXp, conn: "Conn | None" = None) -> Account:
+    def _account(self, msg: Signup | Login | ProfileUpdate | DevSetLevel, conn: "Conn | None" = None) -> Account:
         """계정 요청 처리 (S-030). 거절 이유는 Account.code로 돌려준다 (연결은 끊지 않는다).
 
-        결과는 성공, 실패 모두 이벤트 로그에 남긴다 (signup, login, profile_update, dev_set_xp).
+        결과는 성공, 실패 모두 이벤트 로그에 남긴다 (signup, login, profile_update, dev_set_level).
         """
         res = self._account_inner(msg)
-        nick = getattr(msg, "nickname", None) or getattr(msg, "target", None)
+        nick = getattr(msg, "nickname", None)
         extra: dict[str, Any] = {}
         if isinstance(msg, ProfileUpdate):
             extra = dict(new_nickname=msg.new_nickname.strip(), password_changed=bool(msg.new_password))
-        elif isinstance(msg, DevSetXp):
-            extra = dict(xp=msg.xp)
+        elif isinstance(msg, DevSetLevel):
+            extra = dict(to_level=msg.level, xp=res.xp)
         self._log(res.action, conn=conn, level="info" if res.ok else "warn",
                   nickname=(nick or "").strip() or None, ok=res.ok, code=res.code or None, **extra)
         return res
 
-    def _account_inner(self, msg: Signup | Login | ProfileUpdate | DevSetXp) -> Account:
+    def _account_inner(self, msg: Signup | Login | ProfileUpdate | DevSetLevel) -> Account:
         """_account의 실제 처리 (로그 없이)."""
         from net.db import AccountError   # host는 DB 없이도 돌아야 하므로 여기서 불러온다
         action = type(msg).type
@@ -1155,14 +1155,11 @@ class Host:
                 new = self.store.update_profile(msg.nickname, msg.session, msg.new_nickname.strip(), msg.intro,
                                                 msg.color, msg.new_password)
                 return Account(action, True, nickname=new)
-            # DevSetXp
-            if self.dev_key is None:
-                return Account(action, False, code="dev_disabled", message="호스트를 --dev-key로 띄워야 합니다")
-            if not hmac.compare_digest(msg.dev_key.encode("utf-8"), self.dev_key.encode("utf-8")):
-                return Account(action, False, code="bad_dev_key", message="개발자 열쇠가 맞지 않습니다")
-            xp = self.store.set_xp(msg.target.strip(), msg.xp)
-            log.info("개발자 모드: '%s' 경험치 %d", msg.target, xp)
-            return Account(action, True, nickname=msg.target.strip(), xp=xp)
+            # DevSetLevel (S-061): 세션과 역할(dev)은 DB가 확인한다. 클라이언트가 보낸 '개발자'라는 말은 믿지 않는다
+            nick = msg.nickname.strip()
+            xp = self.store.dev_set_level(nick, msg.session, msg.level)
+            log.info("개발자 모드: '%s' 레벨 %d (경험치 %d)", nick, msg.level, xp)
+            return Account(action, True, nickname=nick, xp=xp)
         except AccountError as exc:
             return Account(action, False, code=exc.code, message=exc.message)
         except Exception:
@@ -1414,7 +1411,7 @@ def _make_shot_record(values: dict[str, Any]) -> Any:
 
 
 def run_host(port: int, db_path: str | None, level_id: int | None = None, seed: int | None = None,
-             players: int = 2, bind: str = "0.0.0.0", keep: bool = False, dev_key: str | None = None,
+             players: int = 2, bind: str = "0.0.0.0", keep: bool = False, debug_key: str | None = None,
              debug_port: int | None = None, debug_bind: str = "127.0.0.1") -> None:
     """호스트를 띄우고 판이 끝날 때까지 돈다. db_path가 None이면 DB를 쓰지 않는다."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
@@ -1434,7 +1431,7 @@ def run_host(port: int, db_path: str | None, level_id: int | None = None, seed: 
     async def _main() -> None:
         applog.install_asyncio_handler(asyncio.get_running_loop())
         host = Host(port=port, bind=bind, level_id=level_id, seed=seed, players=players,
-                    store=store, keep=keep, dev_key=dev_key, debug_port=debug_port, debug_bind=debug_bind)
+                    store=store, keep=keep, debug_key=debug_key, debug_port=debug_port, debug_bind=debug_bind)
         await host.start()
         if host.debug_server is not None:
             log.info("디버그 창: %s", host.debug_server.url)

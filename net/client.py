@@ -281,7 +281,7 @@ async def fetch_history(host: str, port: int, nickname: str, limit: int = 20,
 
 
 async def account_request(host: str, port: int, msg: "Message", timeout: float = CONNECT_TIMEOUT) -> "Account":
-    """hello 없이 계정 요청(signup, login, profile_update, dev_set_xp) 하나를 보내고 account 응답을 받는다 (S-030).
+    """hello 없이 계정 요청(signup, login, profile_update, dev_set_level) 하나를 보내고 account 응답을 받는다 (S-030).
 
     메인 화면이 별도 스레드에서 asyncio.run으로 부른다. 접속 실패나 시간 초과는 예외로 올린다.
     """

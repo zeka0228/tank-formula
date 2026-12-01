@@ -10,7 +10,7 @@
 - 호스트 없이 DB 파일만 볼 때(`main.py debug --db data/tank.db`)는 같은 페이지를 읽기 전용 연결로 띄운다.
 
 보안
-- 루프백(127.0.0.1, ::1, localhost)이 아닌 주소로 열려면 열쇠(--dev-key)가 꼭 있어야 하고,
+- 루프백(127.0.0.1, ::1, localhost)이 아닌 주소로 열려면 열쇠(--debug-key)가 꼭 있어야 하고,
   요청마다 `?key=열쇠`가 맞아야 한다. 비밀번호, 세션, 토큰은 처음부터 로그와 화면에 없다.
 """
 
@@ -224,7 +224,7 @@ class DebugServer:
         self.bind = bind
         self.require_key = bind not in LOOPBACK
         if self.require_key and not self.key:
-            raise ValueError("디버그 창을 루프백 밖에 열려면 --dev-key가 필요합니다")
+            raise ValueError("디버그 창을 루프백 밖에 열려면 --debug-key가 필요합니다")
         self._server = await asyncio.start_server(self._on_client, bind, port)
         self.port = self._server.sockets[0].getsockname()[1]
         log.info("디버그 창 서버: %s:%d", bind, self.port)

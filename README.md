@@ -49,13 +49,12 @@ python -X utf8 tools/build_exe.py      # dist/TankFormula.exe 파일 하나 (약
 - EC2 주소는 저장소 루트 `server.json`의 `ec2_host`에 적는다. 비어 있으면 바로 로컬 서버로 간다.
   EC2는 켤 때마다 공인 IP가 바뀌지만, 서버가 부팅할 때 DuckDNS에 새 IP를 등록하므로
   `ec2_host`에는 고정 이름(`<이름>.duckdns.org`)을 적어 두면 된다 (`scripts/ec2/setup-duckdns.ps1`).
-  게임 화면에는 서버 종류만 보이고 주소는 고칠 수 없다 (개발 모드 `TANK_DEV=1`에서만 주소 표시).
+  게임 화면에는 서버 종류만 보이고 주소는 고칠 수 없다 (개발자 계정으로 로그인했을 때만 주소 표시).
 - 게임을 켜면 EC2에 ping을 보내 1.5초 안에 답이 오면 EC2, 아니면 로컬 서버(127.0.0.1:7777, `data/local.db`)를 쓴다.
   오른쪽 위 칩 아래에 지금 대상("● 온라인 서버 (EC2)" 또는 "● 로컬 서버 (이 PC)")이 보인다.
 - 로컬 서버에서도 회원가입, 경험치, MMR, 대전 기록, DB가 모두 동작한다. 온라인 매칭을 확인하려면 같은 PC에서 게임을 하나 더 켜면
   두 번째 창은 첫 창의 로컬 서버를 같이 쓴다 (계정은 다른 닉네임으로).
 - EC2 계정과 로컬 계정은 DB가 달라 서로 다르다. 이 PC는 둘의 로그인 상태를 따로 기억한다 (`data/client.json`의 `profiles`).
-- 로컬 서버의 개발자 모드 열쇠는 `local`이다: `$env:TANK_DEV=1; $env:TANK_DEV_KEY="local"; python -X utf8 -I main.py`.
 
 ```powershell
 python -X utf8 -I main.py                          # EC2가 응답하면 EC2, 아니면 로컬 서버
@@ -71,12 +70,18 @@ $env:TANK_OFFLINE=1                                # 환경 변수로도 같은 
   연결은 암호화되지 않으므로 다른 곳에서 쓰는 비밀번호는 쓰지 않는다.
 - 전에 비밀번호 없이 쓰던 닉네임으로 가입하면 그 기록을 이어받는다.
 - 프로필 편집: 닉네임, 한 줄 소개(영문), 프로필 색, 새 비밀번호. 저장하면 호스트 DB에 바로 쓴다.
-- 개발자 모드: 호스트를 `--dev-key <열쇠>`로 띄우고, 클라이언트를 `$env:TANK_DEV=1`(열쇠는 `$env:TANK_DEV_KEY`)로 켜면
-  메인 화면 아래에 "개발자 모드" 버튼이 생긴다. 아무 플레이어의 경험치(레벨)를 바로 정할 수 있다.
+- 개발자 모드 (S-061): **DB에서 개발자 표시(`players.role = 'dev'`)가 켜진 계정**으로 로그인했을 때만
+  메인 화면 아래에 "개발자 모드" 버튼이 생긴다. 그 화면에서 내 레벨을 Lv1~Lv5로 바로 정한다
+  (그 레벨이 시작되는 경험치로 맞춘다). 게임 화면의 자동 업데이트 버튼과 접속 주소 표시도 개발자 계정에서만 보인다.
+  호스트는 클라이언트를 믿지 않고 요청마다 DB에서 세션과 역할을 확인한다. 매칭이나 판 중에는 바꿀 수 없다.
+- 개발자 계정 `UNICUS`는 DB를 처음 열 때 심긴다 (EC2의 `data/tank.db`, 로컬 서버의 `data/local.db` 모두).
+  비밀번호는 저장소에 해시로만 있다 (`net/db.py`의 `DEV_ACCOUNTS`). 이미 있는 계정은 다시 열어도 건드리지 않는다.
+- 개발자 계정이 낀 판은 MMR을 바꾸지 않는다 (경험치와 승패는 그대로).
+- 예전 방식(호스트 `--dev-key`, 클라이언트 `TANK_DEV=1`, `TANK_DEV_KEY`)은 없앴다.
 
 ```powershell
-python -X utf8 -I main.py host --port 7777 --db data/tank.db --keep --dev-key 열쇠
-$env:TANK_DEV=1; $env:TANK_DEV_KEY="열쇠"; python -X utf8 -I main.py
+python -X utf8 -I main.py dev 닉네임                      # 개발자 표시 보기
+python -X utf8 -I main.py dev 닉네임 on --db data/tank.db  # 켜기 (off로 끄기). 호스트를 끈 상태에서
 ```
 
 ## 경험치와 매칭
@@ -103,7 +108,7 @@ python -X utf8 -I tools/event_log.py data/tank.db --format csv --out out/log.csv
   **DB** (테이블별 줄 수, 최근 판, MMR 순 플레이어, 로그 종류별 수), **로그** (종류, 닉네임, 판, 수준으로 거르기, 실시간).
 - 디버그 창은 기본으로 127.0.0.1에만 열린다. EC2 호스트는 SSH 터널로 본다:
   `ssh -L 7780:127.0.0.1:7780 ec2-user@<IP>` 뒤 `main.py debug`. 보안 그룹에 7780을 열지 않는다.
-- 다른 주소로 열려면(`--debug-bind 0.0.0.0`) `--dev-key`가 꼭 있어야 하고, 주소 끝에 `?key=열쇠`를 붙여 연다.
+- 다른 주소로 열려면(`--debug-bind 0.0.0.0`) `--debug-key`(또는 환경 변수 `TANK_DEBUG_KEY`)가 꼭 있어야 하고, 주소 끝에 `?key=열쇠`를 붙여 연다.
 - 왕복 지연(TCP)은 Linux 호스트에서만 나온다. Windows 호스트에서는 `-`로 보인다.
 
 ## 로그 파일 (오류 분석용)

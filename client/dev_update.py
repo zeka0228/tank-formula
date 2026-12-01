@@ -1,9 +1,7 @@
 """개발용 자동 업데이트: 최신 main을 받아 적용하고 게임을 다시 켠다. 담당: 에이전트 D.
 
-개발 모드(환경 변수 TANK_DEV=1)에서만 화면에 버튼이 보인다. 제출용 실행에는 나타나지 않는다.
-
-    PowerShell:  $env:TANK_DEV = "1"; python -X utf8 -I main.py local
-    cmd:         set TANK_DEV=1 && python -X utf8 -I main.py local
+개발자 계정(호스트 DB에서 개발자 표시가 켜진 계정, S-061)으로 로그인했을 때만 게임 화면에 버튼이 보인다.
+예전의 환경 변수 TANK_DEV는 S-061에서 없앴다.
 
 순서
 1. 확인: git이 있는지, 저장소인지, main 브랜치인지, 커밋 안 한 수정이 없는지
@@ -27,16 +25,9 @@ from pathlib import Path
 from typing import Callable, Sequence
 
 ROOT = Path(__file__).resolve().parent.parent
-DEV_ENV = "TANK_DEV"
 BRANCH = "main"
 NET_TIMEOUT = 60     # fetch, pull 제한 시간 (초)
 PIP_TIMEOUT = 600    # pip 설치 제한 시간 (초)
-
-
-def is_dev_mode(environ: dict | None = None) -> bool:
-    """개발 모드면 True. TANK_DEV가 1, true, yes, on 중 하나일 때."""
-    env = os.environ if environ is None else environ
-    return str(env.get(DEV_ENV, "")).strip().lower() in ("1", "true", "yes", "on")
 
 
 @dataclass
