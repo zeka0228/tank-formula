@@ -14,7 +14,7 @@ from ursina import Button, Entity, Text, camera, destroy, window
 from ursina.models.procedural.quad import Quad
 
 from client import formula_book as fb
-from client import theme
+from client import textfit, theme
 
 PX = theme.PX
 WIDTH = 780               # 목록 판 너비 (px)
@@ -113,7 +113,8 @@ class FormulaListPopup(Entity):
         if empty:
             self._text("비어 있음 · 메인 화면의 '퀵슬롯 등록'에서 채웁니다", x + 48, y + ROW_H / 2, 0.64, theme.TEXT_SUB)
             return
-        self._text(fb.formula_line(shot, 70), x + 48, y + 17, 0.66, theme.CANON)
+        line = self._text(fb.formula_line(shot, 70), x + 48, y + 17, 0.66, theme.CANON)
+        textfit.fit_text(line, (w - 60) * PX, min_ratio=0.85)   # 줄 판 오른쪽 끝을 넘지 않게 (B-021)
         sub = fb.history_meta(shot) if self.kind == "history" else f"퀵슬롯 {n}"
         self._text(sub, x + 48, y + 38, 0.54, theme.TEXT_SUB)
 

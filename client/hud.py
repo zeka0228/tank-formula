@@ -133,7 +133,7 @@ def card_name(name: str, mine: bool, alive: bool, team_tag: str = "") -> str:
 from ursina import Entity, Text, camera, color, window  # noqa: E402
 from ursina.models.procedural.quad import Quad  # noqa: E402
 
-from client import theme  # noqa: E402
+from client import textfit, theme  # noqa: E402
 
 BADGE_COLORS = {"orange": theme.WARN, "red": theme.DANGER}
 
@@ -225,7 +225,8 @@ class TopHud(Entity):
             hp = Text("", parent=root, position=(lx + bar_w, -14 * PX, -0.01), origin=(0.5, 0.5),
                       scale=0.8 if wide else 0.7, color=col)
             bar = Bar(bar_w, 12 * PX, col, parent=root, position=(lx, -46 * PX, -0.01))
-            self.cards[tid] = {"root": root, "name": name, "hp": hp, "bar": bar}
+            # 이름이 HP 숫자(오른쪽 끝, 세 자리 약 40 px)와 겹치지 않을 너비 (B-021)
+            self.cards[tid] = {"root": root, "name": name, "hp": hp, "bar": bar, "name_w": bar_w - 52 * PX}
         self._roster = (tuple(ids), tuple(teams))
 
     def set_values(self, tanks, max_hp: int, center_text: str, remaining: float | None,
@@ -244,15 +245,19 @@ class TopHud(Entity):
             card = self.cards[tid]
             tag = "AB"[teams[tid]] if teams and teams[tid] < 2 else ""
             mine = my_id is not None and tid == my_id
-            card["name"].text = card_name(name, mine, hp > 0, tag)
+            text = card_name(name, mine, hp > 0, tag)
+            if getattr(card["name"], "fit_full_text", None) != text:   # 글이 바뀔 때만 다시 맞춘다 (매 프레임 부름)
+                textfit.fit_text(card["name"], card["name_w"], min_ratio=0.8, text=text)
             card["name"].color = theme.TEXT if hp > 0 else theme.TEXT_SUB
             card["hp"].text = str(hp)
             card["bar"].set_ratio(hp_ratio(hp, max_hp))
             card["root"].body.color = theme.TURN_CARD if tid == turn_id else theme.PANEL
-        self.turn_text.text = center_text
+        if getattr(self.turn_text, "fit_full_text", None) != center_text:
+            # 가운데 패널(520 px) 안에 남은 초 배지(64 px)와 함께 들어가게 (긴 닉네임의 '…의 차례', B-021)
+            textfit.fit_text(self.turn_text, 380 * PX, min_ratio=0.8, text=center_text)
         # 배지는 가운데 글 오른쪽 끝에 붙인다
         self.turn_text.x = -36 * PX
-        self.badge.x = self.turn_text.x + self.turn_text.width / 2 + 44 * PX
+        self.badge.x = self.turn_text.x + textfit.ui_width(self.turn_text) / 2 + 44 * PX   # 줄인 크기까지 반영
         self.badge_text.x = self.badge.x
         sec = seconds_text(remaining)
         self.badge.enabled = bool(sec)
