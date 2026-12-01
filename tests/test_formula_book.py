@@ -116,3 +116,43 @@ def test_pages():
     assert fb.page_slice(30, 3, 8) == (3, 24, 30)
     assert fb.page_slice(30, 9, 8) == (3, 24, 30)      # 범위 밖 쪽은 끝 쪽으로
     assert fb.page_slice(0, -1, 8) == (0, 0, 0)
+
+
+def test_presets_pass_their_level():
+    """추천 식은 모두 자기 레벨의 함수와 비용 한도 안에서 통과한다."""
+    from core.formula import check_component
+    from core.levels import get_level
+    assert len(fb.PRESETS) >= 7
+    for p in fb.PRESETS:
+        lv = get_level(p.level)
+        total = 0
+        for comp in fb.COMPONENTS:
+            cost, _, errors = check_component(getattr(p, comp), comp, lv)
+            assert not errors, (p.name, comp, errors)
+            total += cost
+        assert total <= lv.cost_cap, (p.name, total, lv.cost_cap)
+
+
+def test_usable_presets_and_fill(tmp_path):
+    assert all(p.level <= 2 for p in fb.usable_presets(2))
+    assert fb.usable_presets(2)[0].level == 2          # 높은 레벨 것부터
+    q = fb.QuickSlots(tmp_path / "q.json")
+    q.set(1, fb.PRESETS[2].texts())                    # 포물선 기본은 이미 칸에 있다
+    n = fb.fill_empty(q, fb.usable_presets(2))
+    assert n == 4 and q.filled() == 5                  # 레벨 2까지 추천 5개 중 겹치는 1개 빼고 4개
+    keys = [s.key() for s in q.slots if s is not None]
+    assert len(keys) == len(set(keys))
+    assert fb.fill_empty(q, fb.usable_presets(2)) == 0
+
+
+def test_next_target():
+    q = fb.QuickSlots(None)
+    assert fb.next_target(q) == 0
+    q.set(0, T("t", "t"))
+    q.set(2, T("t", "2*t"))
+    assert fb.next_target(q) == 1
+    assert fb.next_target(q, 1) == 3                   # 넣은 칸 다음의 빈 칸
+    for i in range(7):
+        q.set(i, T(f"{i}*t", "t"))
+    assert fb.next_target(q, 3) == 4                   # 다 찼으면 다음 칸 (덮어쓰기)
+    assert fb.next_target(q, 6) == 0

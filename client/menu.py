@@ -11,7 +11,7 @@
         ├─ 로컬 대전                  ─ 레벨 고르기 → 게임 화면
         ├─ 프로필                     ─ 전적, 승률, 명중률, 자주 쓴 함수, 해금 → 프로필 편집 / 대전 기록
         ├─ 대전 기록                  ─ 최근 판 (상대, 결과, 경험치, 명중)
-        ├─ 함수 도감 · 연습
+        ├─ 함수 도감 · 연습           ─ 슬라이더 연습장 (계수를 끌어 궤적 보기, S-047)
         ├─ 프로필 편집                ─ 닉네임, 한 줄 소개, 프로필 색, 비밀번호 (호스트 DB에 저장)
         ├─ 설정                       ─ 소리, 배경 음악 고르기, 음량, FPS
         ├─ 계정                       ─ 로그인 / 회원가입 (호스트 주소 포함), 로그아웃 (S-030)
@@ -210,7 +210,8 @@ class MainMenu(Entity):
     """메인 화면. 화면(page) 하나를 그리고, 홈 ↔ 각 화면을 오간다. 버튼은 shell(Shell)의 메서드를 부른다."""
 
     TITLES = {"home": "", "match": "매칭 시작", "local": "로컬 대전", "profile": "프로필", "history": "대전 기록",
-              "dex": "함수 도감 · 연습", "edit": "프로필 편집", "settings": "설정", "slots": "퀵슬롯 등록",
+              "dex": "함수 도감 · 연습", "lab": "슬라이더 연습장", "edit": "프로필 편집", "settings": "설정",
+              "slots": "퀵슬롯 등록",
               "account": "계정", "dev": "개발자 모드"}
 
     def __init__(self, shell: "Shell", start_page: str = "home", notice: str | None = None):
@@ -230,6 +231,8 @@ class MainMenu(Entity):
         self._orbit = 0.0
         self._seen_version = shell.history_version
         self.notice_text = notice
+        self.lab_level = 1                  # 슬라이더 연습장에서 보는 레벨
+        self.lab = None                     # 지금 열린 슬라이더 연습장 (client.lab_view.LabPage)
 
         self._build_world()
         self.ui = Entity(parent=camera.ui)
@@ -271,6 +274,8 @@ class MainMenu(Entity):
         camera.world_rotation = scene_point((rx, ry, 0))
         if self.online_session is not None:
             self._poll_online()
+        if self.lab is not None and self.page == "lab":
+            self.lab.tick(time.dt)
         # 입력칸: 글을 쓰는 중인 칸은 옅은 하늘색 (Ursina 기본은 검게 바뀐다)
         for f in self._fields():
             f.color = theme.FIELD_ACTIVE if f.active else theme.FIELD
@@ -327,6 +332,7 @@ class MainMenu(Entity):
         if self.page_root is not None:
             destroy(self.page_root)
         self.fields = []
+        self.lab = None
         if key == "dev" and not self.shell.dev:
             key = "home"
         self.page = key if key in self.TITLES else "home"
@@ -338,7 +344,10 @@ class MainMenu(Entity):
         builder(root)
 
     def back(self) -> None:
-        """한 단계 위로: 프로필 편집 → 프로필, 나머지 → 홈."""
+        """한 단계 위로: 프로필 편집 → 프로필, 슬라이더 연습장 → 도감, 나머지 → 홈."""
+        if self.page == "lab":
+            self.open("dex")
+            return
         self.open("profile" if self.page == "edit" and self.logged_in else "home")
 
     def input(self, key: str) -> None:
@@ -792,11 +801,24 @@ class MainMenu(Entity):
             label(root, mm.example_line(entry), x + 20, y + 90, scale=0.64, col=theme.CANON if open_ else theme.TEXT_SUB)
             bx = W - 48 - 40 - 100
             if open_:
+                make_button(root, "슬라이더", bx - 170, y + 54, 150, 54,
+                            on_click=(lambda v=entry.level: self.open_lab(v)), primary=False, text_scale=0.85)
                 make_button(root, "연습", bx, y + 54, 150, 54, on_click=(lambda v=entry.level: self._practice(v)),
                             primary=False, text_scale=0.85)
             else:
                 need = progression.min_xp_for_level(entry.level) - self.cfg.xp
                 label(root, f"잠김 · {need} XP 더", bx, y + 54, scale=0.66, col=theme.TEXT_SUB, origin=(0, 0))
+
+    def open_lab(self, level: int) -> None:
+        """슬라이더 연습장을 그 레벨로 연다 (S-047)."""
+        self.lab_level = level
+        self.open("lab")
+
+    def _page_lab(self, root) -> None:
+        """슬라이더 연습장: 계수를 끌면 대전과 같은 시뮬로 궤적이 바로 바뀐다. 그리기는 client/lab_view.py."""
+        from client.lab_view import LabPage
+        level = self.lab_level if (self.lab_level <= self.cfg.level or self.shell.dev) else 1
+        self.lab = LabPage(self, root, level)
 
     def _practice(self, level: int) -> None:
         self.cfg.local_level = level
@@ -1102,9 +1124,11 @@ class MainMenu(Entity):
 
     # 퀵슬롯 등록 (S-049) -------------------------------------------------------------
     def _page_slots(self, root) -> None:
-        """퀵슬롯 7칸: 칸마다 x, y, z 입력칸. 저장하면 지금 레벨로 비용을 검사해 칸 옆에 보여 준다.
+        """퀵슬롯 7칸(왼쪽)과 추천 식(오른쪽). 저장하면 지금 레벨로 비용을 검사해 칸 옆에 보여 준다.
 
-        대전 중 수식 패널의 '퀵슬롯 (Q)'로 목록을 열고 하나를 누르면 그 식이 입력칸에 들어간다.
+        - 칸 번호를 누르면 그 칸이 '넣을 칸'으로 골라진다 (기본은 첫 빈 칸).
+        - 오른쪽 추천 식을 누르면 넣을 칸에 바로 들어가고 저장된다. 다음 빈 칸으로 넘어간다.
+        - 대전 중 수식 패널의 '퀵슬롯 (Q)'로 목록을 열고 하나를 누르면 그 식이 입력칸에 들어간다.
         """
         from client import formula_book as fb
         from client.input_panel import ALLOWED_CHARS
@@ -1117,34 +1141,112 @@ class MainMenu(Entity):
                     + ("" if z_open else " · z는 레벨 4부터"), x, TOP + 100, scale=0.66, col=theme.TEXT_SUB)
         self.slot_fields = []
         self.slot_checks = []
-        avail = W - 96 - 80
-        check_w = 260
-        lab_w = 70
-        fw = (avail - lab_w - check_w - 3 * 52) / 3      # 입력칸 하나 너비 (앞에 "x(t)" 글 52 px)
+        self.slot_nums = []
+        preset_w = 400                                   # 오른쪽 추천 식 칸 너비
+        avail = W - 96 - 80 - preset_w - 24              # 왼쪽 퀵슬롯 줄 너비
+        check_w = 200
+        lab_w = 64
+        fw = (avail - lab_w - check_w - 3 * 46) / 3      # 입력칸 하나 너비 (앞에 "x(t)" 글 46 px)
         for i in range(fb.SLOT_COUNT):
             y = TOP + 150 + i * 62
             box(root, x, y - 27, avail, 54, col=theme.PANEL_SOFT)
-            label(root, str(i + 1), x + 30, y, scale=1.0, col=theme.ACCENT_DARK, origin=(0, 0))
+            num = make_button(root, str(i + 1), x + 28, y, 44, 44, on_click=(lambda k=i: self._pick_slot(k)),
+                              primary=False, text_scale=1.0)
+            self.slot_nums.append(num)
             shot = self.quick.get(i)
             row = {}
             for k, comp in enumerate(fb.COMPONENTS):
-                cx = x + lab_w + k * (fw + 52)
-                label(root, f"{comp}(t)", cx, y, scale=0.7, col=theme.AXIS[comp])
+                cx = x + lab_w + k * (fw + 46)
+                label(root, f"{comp}(t)", cx, y, scale=0.66, col=theme.AXIS[comp])
                 value = ""
                 if shot is not None:
                     value = getattr(shot, comp)
                     value = "" if comp == "z" and value.strip() == "0" else value
-                f = self._field(root, cx + 48, y, ALLOWED_CHARS, value, w=fw, on_submit=self.save_slots)
+                f = self._field(root, cx + 42, y, ALLOWED_CHARS, value, w=fw, on_submit=self.save_slots)
                 f.character_limit = fb.FORMULA_MAX     # 대전 입력칸과 같은 80자
+                # 칸이 좁아서 글자를 줄인다 (그대로면 긴 식이 옆 칸 이름 위로 넘친다)
+                f.text_field.scale_x *= 0.62
+                f.text_field.scale_y *= 0.62
+                f.text_field.y *= 0.62                 # 줄인 만큼 글자 줄을 가운데로 내린다
                 row[comp] = f
             self.slot_fields.append(row)
-            self.slot_checks.append(label(root, "", x + avail - check_w + 6, y, scale=0.6, col=theme.TEXT_SUB))
+            self.slot_checks.append(label(root, "", x + avail - check_w + 6, y, scale=0.56, col=theme.TEXT_SUB))
         by = TOP + 150 + fb.SLOT_COUNT * 62 + 10
-        self.edit_status = label(root, "", x, by, scale=0.72, col=theme.TEXT_SUB)
+        self.edit_status = label(root, "", x, by, scale=0.7, col=theme.TEXT_SUB)
         make_button(root, "저장", x + avail - 380, by, 180, 52, on_click=self.save_slots, text_scale=1.0)
         make_button(root, "모두 비우기", x + avail - 170, by, 180, 52, on_click=self._clear_slots, primary=False,
                     text_scale=0.85)
+
+        # 오른쪽: 추천 식. 지금 레벨에서 못 쓰는 것은 회색으로 잠가 둔다 (다음에 무엇이 열리는지 보이게)
+        px_ = x + avail + 24
+        box(root, px_, TOP + 80, preset_w, 900 - 40 - 20 - TOP - 80, col=theme.LAVENDER_SOFT)
+        label(root, "추천 식", px_ + 20, TOP + 108, scale=0.9)
+        self.slot_target_text = label(root, "", px_ + preset_w - 20, TOP + 108, scale=0.6, col=theme.ACCENT_DARK,
+                                      origin=(0.5, 0))
+        make_button(root, "빈 칸 모두 추천으로", px_ + preset_w / 2, TOP + 150, preset_w - 40, 40,
+                    on_click=self._fill_presets, primary=False, text_scale=0.75)
+        self.preset_buttons = []
+        for i, pr in enumerate(fb.PRESETS):
+            y = TOP + 176 + i * 44
+            open_ = pr.level <= level
+            b = Button(parent=root, model=Quad(radius=0.25, aspect=(preset_w - 40) / 40),
+                       position=(ux(px_ + preset_w / 2), uy(y + 20), -0.02), scale=((preset_w - 40) * PX, 40 * PX),
+                       color=theme.PANEL if open_ else theme.FIELD_LOCKED,
+                       highlight_color=theme.FIELD_ACTIVE if open_ else theme.FIELD_LOCKED)
+            b.on_click = (lambda q=pr: self._use_preset(q))
+            self.preset_buttons.append(b)
+            head = theme.ACCENT_DARK if open_ else theme.TEXT_SUB
+            label(root, f"Lv{pr.level} {pr.name}", px_ + 32, y + 11, scale=0.58, col=head).z = -0.03
+            line = fb.formula_line(fb.SavedShot(pr.x, pr.y, pr.z), 44)
+            label(root, line, px_ + 32, y + 29, scale=0.5, col=theme.CANON if open_ else theme.TEXT_SUB).z = -0.03
+        self.slot_target = fb.next_target(self.quick)
         self._check_slots()
+        self._show_target()
+
+    def _pick_slot(self, i: int) -> None:
+        """칸 번호를 눌렀다: 추천 식을 넣을 칸으로 고른다."""
+        self.slot_target = i
+        self._show_target()
+        self.shell.audio.play("click")
+
+    def _show_target(self) -> None:
+        """넣을 칸 번호를 진하게, 나머지는 옅게. 오른쪽 위에 '→ n번 칸에 넣기'."""
+        for i, b in enumerate(self.slot_nums):
+            on = i == self.slot_target
+            b.color = theme.ACCENT if on else theme.BUTTON_SOFT
+            b.text_color = theme.TEXT_ON_ACCENT if on else theme.ACCENT_DARK
+        self.slot_target_text.text = f"누르면 {self.slot_target + 1}번 칸에"
+
+    def _use_preset(self, preset) -> None:
+        """추천 식 하나를 넣을 칸에 넣고 바로 저장한다. 레벨이 모자라면 안내만."""
+        from client import formula_book as fb
+        if preset.level > self.cfg.level:
+            self._say(f"'{preset.name}'은(는) 레벨 {preset.level}부터 쓸 수 있습니다")
+            return
+        i = self.slot_target
+        for comp, f in self.slot_fields[i].items():
+            v = getattr(preset, comp)
+            f.text = "" if comp == "z" and v.strip() == "0" else v
+        self.slot_target = i
+        self.save_slots()                       # 저장하면서 넣을 칸이 다음 빈 칸으로 넘어간다
+        self._say(f"{i + 1}번 칸에 '{preset.name}'을(를) 넣고 저장했습니다", ok=True)
+
+    def _fill_presets(self) -> None:
+        """빈 칸을 지금 레벨의 추천 식으로 모두 채우고 저장한다 (이미 칸에 있는 식은 건너뜀)."""
+        from client import formula_book as fb
+        for i in range(len(self.slot_fields)):
+            self.quick.set(i, self._slot_texts(i))
+        n = fb.fill_empty(self.quick, fb.usable_presets(self.cfg.level))
+        for i, row in enumerate(self.slot_fields):
+            shot = self.quick.get(i)
+            if shot is None:
+                continue
+            for comp, f in row.items():
+                v = getattr(shot, comp)
+                f.text = "" if comp == "z" and v.strip() == "0" else v
+        self.save_slots()
+        self._say(f"추천 식 {n}개를 빈 칸에 넣고 저장했습니다" if n else "빈 칸이 없거나 넣을 추천 식이 없습니다",
+                  ok=bool(n), wait=not n)
 
     def _slot_texts(self, i: int) -> dict[str, str]:
         return {c: f.text.strip() for c, f in self.slot_fields[i].items()}
@@ -1184,6 +1286,11 @@ class MainMenu(Entity):
             self.quick.set(i, self._slot_texts(i))
         ok = self.quick.save()
         bad = self._check_slots()
+        # 넣을 칸이 방금 채워졌으면 다음 빈 칸으로 옮긴다
+        from client import formula_book as fb
+        if getattr(self, "slot_nums", None) and self.quick.get(self.slot_target) is not None:
+            self.slot_target = fb.next_target(self.quick, self.slot_target)
+            self._show_target()
         if not ok:
             self._say("저장하지 못했습니다 (data 폴더에 쓸 수 없음)")
         elif bad:

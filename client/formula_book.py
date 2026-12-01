@@ -178,6 +178,68 @@ class QuickSlots:
 
 
 # ---------------------------------------------------------------------------
+# 추천 식 (퀵슬롯 등록 화면에서 눌러 바로 칸에 넣는다)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Preset:
+    """추천 식 하나. level은 이 식을 쓸 수 있는 가장 낮은 레벨."""
+
+    level: int
+    name: str
+    x: str
+    y: str
+    z: str = "0"
+
+    def texts(self) -> dict[str, str]:
+        return {"x": self.x, "y": self.y, "z": self.z}
+
+
+# 모두 그 레벨의 함수와 비용 한도 안에서 통과한다 (tests/test_formula_book.py에서 check_component로 확인).
+# 레벨 1·2는 한도에 꽉 차는 식, 3부터는 모양이 다른 식을 고른다
+PRESETS: tuple[Preset, ...] = (
+    Preset(1, "직선 낮게", "20*t", "2*t"),
+    Preset(1, "직선 높게", "15*t", "6*t"),
+    Preset(2, "포물선 기본", "20*t", "15*t - 5*t**2"),
+    Preset(2, "높은 포물선", "10*t", "25*t - 5*t**2"),
+    Preset(2, "낮고 빠른 포물선", "30*t", "8*t - 4*t**2"),
+    Preset(3, "물결 비행", "20*t", "10*sin(t) + 3"),
+    Preset(3, "솟았다 떨어지기", "18*t", "20*sin(t) - 3*t"),
+    Preset(4, "오른쪽으로 휘기", "20*t", "15*t - 5*t**2", "5*sin(2*t)"),
+    Preset(4, "왼쪽으로 돌아 들어가기", "20*t", "12*t - 4*t**2", "-8*sin(t)"),
+    Preset(4, "나선", "20*t", "6*cos(2*t) + 2*t", "6*sin(2*t)"),
+    Preset(5, "솟았다 내리꽂기", "20*t", "15*t if t < 2 else 30 - 10*(t - 2)"),
+    Preset(5, "옆으로 꺾기", "20*t", "10*t - 3*t**2", "0 if t < 1.5 else 6*(t - 1.5)"),
+)
+
+
+def usable_presets(level: int) -> list[Preset]:
+    """지금 레벨에서 쓸 수 있는 추천 식. 높은 레벨 것부터 (더 쓸모 있는 식이 앞에)."""
+    return sorted((p for p in PRESETS if p.level <= level), key=lambda p: -p.level)
+
+
+def fill_empty(slots: "QuickSlots", presets: list[Preset]) -> int:
+    """빈 칸에 아직 칸에 없는 추천 식을 차례로 넣는다. 넣은 수를 돌려준다 (저장은 부르는 쪽이)."""
+    have = {s.key() for s in slots.slots if s is not None}
+    queue = [p for p in presets if SavedShot(p.x, p.y, p.z).key() not in have]
+    n = 0
+    for i in range(SLOT_COUNT):
+        if slots.slots[i] is None and queue:
+            slots.set(i, queue.pop(0).texts())
+            n += 1
+    return n
+
+
+def next_target(slots: "QuickSlots", after: int = -1) -> int:
+    """추천 식을 넣을 다음 칸: after 뒤의 첫 빈 칸, 없으면 앞에서부터 첫 빈 칸, 다 찼으면 after 다음 칸."""
+    order = list(range(after + 1, SLOT_COUNT)) + list(range(0, after + 1))
+    for i in order:
+        if slots.slots[i] is None:
+            return i
+    return (after + 1) % SLOT_COUNT
+
+
+# ---------------------------------------------------------------------------
 # 화면에 보일 글
 # ---------------------------------------------------------------------------
 

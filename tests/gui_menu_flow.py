@@ -252,6 +252,19 @@ def main() -> int:
     assert saved_slots.get(0).y == "15*t - 5*t**2" and saved_slots.filled() == 2, saved_slots.slots
     assert m.slot_checks[0].text.startswith("비용"), m.slot_checks[0].text
     assert "비용" not in m.slot_checks[1].text and "비어" not in m.slot_checks[1].text, m.slot_checks[1].text
+    # 추천 식: 넣을 칸은 첫 빈 칸(3번). 레벨 2의 '높은 포물선'을 누르면 바로 3번에 들어가고 저장된다
+    assert m.slot_target == 2, m.slot_target
+    high = next(p for p in fb.PRESETS if p.name == "높은 포물선")
+    m._use_preset(high)
+    step(2)
+    assert fb.QuickSlots.load(fb.SLOTS_PATH).get(2).y == high.y and m.slot_target == 3
+    locked = next(p for p in fb.PRESETS if p.level == 5)
+    m._use_preset(locked)                          # 레벨 5 식은 안내만, 칸은 그대로
+    assert fb.QuickSlots.load(fb.SLOTS_PATH).filled() == 3
+    m._fill_presets()                              # 빈 칸을 레벨 2까지의 추천 식으로
+    step(2)
+    # 레벨 2까지 추천 5개 중 2개(포물선 기본, 높은 포물선)는 이미 칸에 있어 3개만 → 6칸
+    assert fb.QuickSlots.load(fb.SLOTS_PATH).filled() == 6
     shot("08b_quick_slots")
     m.input("escape")
     step(2)
