@@ -258,6 +258,31 @@ def main() -> int:
     assert "Lv 4" in m.edit_status.text and cfg.xp == 750, (m.edit_status.text, cfg.xp)
     shot("06_dev")
     assert store.history("alpha").xp == 750
+    # 플레이어 조회·조정 (S-067): 다른 플레이어를 찾아 레벨과 MMR을 바꾼다
+    m.dev_players_open()
+    wait_until(lambda: m.page == "dev_players" and m.dp_loaded and not m.busy)
+    names = {r.nickname for r in m.dp_rows}
+    assert {"alpha", "bravo", "charlie", "delta"} <= names, names
+    m.dev_players_pick("bravo")
+    step(2)
+    m.dev_players_set(level=3)
+    wait_until(lambda: not m.busy)
+    assert store.history("bravo").level == 3, m.edit_status.text
+    m.dp_mmr_field.text = "1900"
+    m.dev_players_apply_mmr()
+    wait_until(lambda: not m.busy)
+    assert store.history("bravo").mmr == 1900 and "MMR 1900" in m.edit_status.text, m.edit_status.text
+    shot("06b_dev_players")
+    m.dp_query_field.text = "char"
+    m.dev_players_search()
+    wait_until(lambda: m.dp_loaded and not m.busy)
+    assert [r.nickname for r in m.dp_rows] == ["charlie"] and m.dp_total == 1, m.dp_rows
+    shot("06c_dev_players_search")
+    m.back()
+    step(2)
+    assert m.page == "dev"
+    # 되돌린다: 아래 온라인 판은 bravo 레벨 2, MMR 1500을 가정한다
+    store.dev_player_set("alpha", cfg.session, "bravo", level=2, mmr=1500)
     # 되돌린다: 아래 확인은 alpha 레벨 2(200 XP)를 가정한다
     store.set_xp("alpha", 200)
     store.set_dev("alpha", False)

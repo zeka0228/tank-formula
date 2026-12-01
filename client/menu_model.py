@@ -462,6 +462,38 @@ def mmr_text(mmr: int, sigma: int | None = None) -> str:
     return f"MMR {mmr}{tail}"
 
 
+# 개발자 모드 플레이어 조회·조정 (S-067) ----------------------------------------------
+DEV_PAGE_ROWS = 10        # 플레이어 관리 화면 한 쪽의 줄 수
+DEV_MMR_MAX = 5000        # net/db.MMR_MAX와 같은 값 (호스트가 다시 검사한다)
+DEV_HEADERS = ("닉네임", "레벨", "경험치", "MMR", "판", "구분")
+
+
+def dev_row_cols(row) -> tuple[str, ...]:
+    """플레이어 관리 표의 한 줄 글 (DEV_HEADERS 순서). row는 protocol.DevPlayerRow."""
+    from core import rating
+    mmr = f"{row.mmr}" + ("*" if row.mmr_sigma > rating.PROVISIONAL_SIGMA else "")   # *: 배치 중
+    kind = "개발자" if row.dev else ("계정" if row.has_account else "손님")
+    return (row.nickname, f"Lv{row.level}", str(row.xp), mmr, str(row.matches), kind)
+
+
+def dev_mmr_value(text: str) -> int | str:
+    """MMR 입력칸 글을 검사한다. 맞으면 정수, 틀리면 안내 문구(str)."""
+    t = text.strip()
+    if not t.isdigit():
+        return f"MMR은 0~{DEV_MMR_MAX} 사이 정수로 적어 주세요"
+    v = int(t)
+    if v > DEV_MMR_MAX:
+        return f"MMR은 0~{DEV_MMR_MAX} 사이 정수로 적어 주세요"
+    return v
+
+
+def dev_page_text(offset: int, shown: int, total: int) -> str:
+    """플레이어 관리 화면의 쪽 안내 (예: '1~10 / 전체 41명')."""
+    if total <= 0 or shown <= 0:
+        return "찾은 플레이어 없음"
+    return f"{offset + 1}~{offset + shown} / 전체 {total}명"
+
+
 def queue_line(q) -> str:
     """매칭 대기 안내 한 줄. q는 protocol.QueueStatus."""
     # 허용 폭은 10초마다 80씩 넓어지는 어림값이라 "약"을 붙인다 (S-059)

@@ -289,18 +289,21 @@ async def fetch_history(host: str, port: int, nickname: str, limit: int = 20,
 async def account_request(host: str, port: int, msg: "Message", timeout: float = CONNECT_TIMEOUT) -> "Account":
     """hello 없이 계정 요청(signup, login, profile_update, dev_set_level) 하나를 보내고 account 응답을 받는다 (S-030).
 
+    개발자 모드 플레이어 조회·조정(dev_players, dev_player_set, S-067)도 같은 길로 보내고 dev_player_list를 받는다.
     메인 화면이 별도 스레드에서 asyncio.run으로 부른다. 접속 실패나 시간 초과는 예외로 올린다.
     """
-    from core.protocol import Account
+    from core.protocol import Account, DevPlayerList, DevPlayerSet, DevPlayersRequest
 
+    dev_players = isinstance(msg, (DevPlayersRequest, DevPlayerSet))
+    want = DevPlayerList if dev_players else Account
     reader, writer = await open_stream(host, port, timeout)
     try:
         await write_message(writer, msg, 1)
         while True:
             _, reply = await asyncio.wait_for(read_message(reader), timeout)
-            if isinstance(reply, Account):
+            if isinstance(reply, want):
                 return reply
             if isinstance(reply, ErrorMsg):
-                return Account(type(msg).type, False, code=reply.code, message=reply.message)
+                return want(type(msg).type, False, code=reply.code, message=reply.message)
     finally:
         writer.close()

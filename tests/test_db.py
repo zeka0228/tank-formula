@@ -832,6 +832,70 @@ def test_dev_set_level_checks_session_and_role(store):
         store.set_dev("nobody", True)
 
 
+def test_dev_players_list_and_search(store):
+    """개발자 모드 플레이어 목록 (S-067): 요청마다 세션과 역할을 보고, 닉네임 일부로 찾고, 쪽을 나눈다."""
+    from net.db import AccountError
+    session = store.signup("dev_a", "pw1234")
+    for nick in ("alpha", "alps", "bravo"):
+        store.signup(nick, "pw1234")
+    store.upsert_player("a%b", "tok")             # 손님 닉네임 (계정 닉네임 규칙 밖의 글자도 들어올 수 있다)
+    with pytest.raises(AccountError) as e:
+        store.dev_players("dev_a", session)
+    assert e.value.code == "not_dev"
+    store.set_dev("dev_a", True)
+    with pytest.raises(AccountError) as e:
+        store.dev_players("dev_a", "wrong")
+    assert e.value.code == "bad_session"
+    rows, total = store.dev_players("dev_a", session)
+    names = [r.nickname for r in rows]
+    assert total >= 5 and names[0] == "a%b"                      # 최근에 만든 플레이어부터
+    assert {"alpha", "alps", "bravo", "dev_a"} <= set(names)
+    rows, total = store.dev_players("dev_a", session, "AL")       # 대소문자 무시
+    assert total == 2 and {r.nickname for r in rows} == {"alpha", "alps"}
+    rows, total = store.dev_players("dev_a", session, "%")        # %는 글자 그대로
+    assert [r.nickname for r in rows] == ["a%b"] and total == 1
+    rows, total = store.dev_players("dev_a", session, "_")        # _도 글자 그대로
+    assert [r.nickname for r in rows] == ["dev_a"]
+    assert rows[0].dev and rows[0].has_account and rows[0].level == 1
+    guest = store.dev_players("dev_a", session, "a%b")[0][0]
+    assert not guest.has_account and not guest.dev and guest.mmr == 1500
+    page, total = store.dev_players("dev_a", session, "", offset=1, limit=2)
+    assert len(page) == 2 and page[0].nickname == names[1]
+    assert len(store.dev_players("dev_a", session, limit=999)[0]) <= dbmod.DEV_LIST_MAX
+
+
+def test_dev_player_set_level_and_mmr(store):
+    """개발자 모드 (S-067): 다른 플레이어의 레벨과 MMR을 정한다. 값과 권한을 DB에서 검사한다."""
+    from net.db import AccountError
+    session = store.signup("dev_a", "pw1234")
+    store.signup("alpha", "pw1234")
+    other = store.signup("bravo", "pw1234")
+    with pytest.raises(AccountError) as e:
+        store.dev_player_set("dev_a", session, "alpha", level=3)
+    assert e.value.code == "not_dev"
+    store.set_dev("dev_a", True)
+    for kw, code in ((dict(level=6), "bad_level"), (dict(level=True), "bad_level"), (dict(mmr=-5), "bad_mmr"),
+                     (dict(mmr=dbmod.MMR_MAX + 1), "bad_mmr"), (dict(mmr=1.5), "bad_mmr"), ({}, "nothing")):
+        with pytest.raises(AccountError) as e:
+            store.dev_player_set("dev_a", session, "alpha", **kw)
+        assert e.value.code == code, kw
+    with pytest.raises(AccountError) as e:
+        store.dev_player_set("dev_a", session, "nobody", level=2)
+    assert e.value.code == "no_account"
+    # 개발자 아닌 계정은 자기 세션이 맞아도 남의 값을 못 바꾼다
+    with pytest.raises(AccountError) as e:
+        store.dev_player_set("bravo", other, "alpha", level=5)
+    assert e.value.code == "not_dev"
+    row = store.dev_player_set("dev_a", session, "alpha", level=4)
+    assert (row.nickname, row.level, row.xp, row.mmr) == ("alpha", 4, 750, 1500)
+    assert store.history("alpha").level == 4
+    row = store.dev_player_set("dev_a", session, "alpha", mmr=2100)
+    assert (row.level, row.mmr) == (4, 2100)                     # 레벨은 그대로
+    assert store.history("alpha").mmr == 2100
+    row = store.dev_player_set("dev_a", session, " alpha ", level=1, mmr=0)   # 내리기, 앞뒤 공백
+    assert (row.level, row.xp, row.mmr) == (1, 0, 0)
+
+
 def test_match_with_dev_account_keeps_mmr(store):
     """개발자 계정이 낀 ranked 판은 MMR을 바꾸지 않는다 (경험치와 승패는 그대로)."""
     a, b = _players(store, ["alice", "bob"])
