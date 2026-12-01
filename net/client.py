@@ -54,7 +54,7 @@ class NetClient:
 
     def __init__(self, host: str, port: int, name: str = "플레이어", version: str = "dev",
                  token: str | None = None, session: str | None = None, mode: str = "",
-                 room: str = "", friendly_fire: bool = True):
+                 room: str = "", friendly_fire: bool = True, same_level: bool = False):
         self.host = host
         self.port = port
         self.name = name
@@ -64,6 +64,7 @@ class NetClient:
         self.mode = mode                   # 'duel', 'ffa', 'team', 빈 값이면 호스트 기본 (S-034)
         self.room = room                   # 커스텀 방: "" 공개 매칭, "new" 새 방, 그 밖에는 방 코드
         self.friendly_fire = friendly_fire # 새 커스텀 방의 아군 피해
+        self.same_level = same_level       # 공개 매칭에서 같은 레벨하고만 (S-059)
         self.player_id: int | None = None
         self.inbox: queue.Queue[tuple[float, Message | NetStatus]] = queue.Queue()
         self.rtts: deque[float] = deque(maxlen=RTT_KEEP)   # 왕복 지연 (초)
@@ -175,7 +176,7 @@ class NetClient:
         ping_task: asyncio.Task | None = None
         try:
             self._out.put_nowait(Hello(self.name, self.version, self.token, self.session,
-                                          self.mode, self.room, self.friendly_fire))
+                                          self.mode, self.room, self.friendly_fire, self.same_level))
             while True:
                 try:
                     _, msg = await read_message(reader)

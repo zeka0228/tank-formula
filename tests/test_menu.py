@@ -223,6 +223,8 @@ def test_queue_and_room_lines():
     q = QueueStatus(waiting=3, level=2, gap=1, mode="team", mmr=1600, mmr_gap=-1)
     line = mm.queue_line(q)
     assert "2대2 팀전" in line and "MMR 1600" in line and "제한 없음" in line
+    assert "약 ±380" in mm.queue_line(QueueStatus(waiting=1, level=2, gap=1, mode="duel", mmr=1500, mmr_gap=380))
+    assert "같은 레벨만" in mm.queue_line(QueueStatus(waiting=1, level=2, gap=0, mode="duel", mmr=1500, mmr_gap=380))
     info = RoomInfo(code="AB3K", mode="team", members=("cat", "dog"), capacity=4, owner="cat",
                     friendly_fire=False)
     text = mm.room_line(info)

@@ -71,6 +71,7 @@ def build_parser() -> argparse.ArgumentParser:
     join.add_argument("--room", default="",
                       help="커스텀 방: new면 새 방을 만들고 코드를 받는다, 코드를 적으면 그 방에 들어간다")
     join.add_argument("--no-friendly-fire", action="store_true", help="새 커스텀 방에서 아군 피해를 끈다")
+    join.add_argument("--same-level", action="store_true", help="공개 매칭에서 레벨이 같은 사람하고만 묶는다")
 
     ping = sub.add_parser("ping", help="호스트까지 왕복 지연 측정 (자리를 차지하지 않음)")
     ping.add_argument("ip", help="호스트 주소")
@@ -153,7 +154,8 @@ def run_join_mode(args: argparse.Namespace) -> int:
     from session import RemoteSession
 
     session = RemoteSession(args.ip, args.port, args.name, token=args.token, version=code_version(),
-                            mode=args.match_mode, room=args.room, friendly_fire=not args.no_friendly_fire)
+                            mode=args.match_mode, room=args.room, friendly_fire=not args.no_friendly_fire,
+                            same_level=args.same_level)
     print(f"{args.ip}:{args.port}에 접속하는 중…")
     if not session.connect():
         print(f"접속 실패: {session.last_error or '응답이 없습니다'}")

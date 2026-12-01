@@ -185,3 +185,34 @@ def test_quality_uses_rating_module():
 def test_too_few_players():
     plan = M.plan([_t("a")], "ffa")
     assert plan.matches == () and plan.waiting == ("a",)
+
+
+def test_mmr_tolerance_steps_every_10s():
+    """허용 MMR 폭은 10초마다 80씩 계단으로 넓어지고, 계단 안에서는 그대로다 (S-059)."""
+    def tol(waited, sigma=0.0):
+        return M.mmr_tolerance(M.Ticket("a", 1500.0, sigma, 1, waited))
+    assert tol(0) == tol(9.9) == 150
+    assert tol(10) == tol(19.9) == 230
+    assert tol(60) == tol(89.9) == 150 + 480        # 60초에 계단 상한
+    assert tol(90) == float("inf")
+    # 기본 폭은 10 단위 (배치 중이면 더 넓다)
+    assert tol(0, sigma=rating.SIGMA0) == 300 and tol(0, sigma=123.0) % 10 == 0
+    # 모든 값이 10의 배수라 화면 숫자가 1씩 바뀌지 않는다
+    assert all(tol(w / 2, s) % 10 == 0 for w in range(0, 179) for s in (0.0, 77.0, 300.0))
+
+
+def test_same_level_toggle_blocks_level_gap():
+    """"레벨 다른 사람과 매칭하지 않기"를 켠 사람이 있으면 그 판은 같은 레벨만 (S-059)."""
+    a = M.Ticket("a", 1500.0, 100.0, 2, 30.0)                      # 끔: 30초면 레벨 차 2까지
+    b = M.Ticket("b", 1500.0, 100.0, 3, 30.0)
+    b_strict = M.Ticket("b", 1500.0, 100.0, 3, 30.0, same_level=True)
+    c_strict = M.Ticket("c", 1500.0, 100.0, 2, 30.0, same_level=True)
+    assert M.feasible([a, b])
+    assert not M.feasible([a, b_strict])          # 켠 사람은 레벨이 다르면 안 묶인다
+    assert M.feasible([a, c_strict])              # 끈 사람과 켠 사람도 같은 레벨이면 묶인다
+    # 오래 기다려도(레벨 폭 최대) 켠 사람은 같은 레벨만
+    old = M.Ticket("d", 1500.0, 100.0, 1, 500.0, same_level=True)
+    assert not M.feasible([old, M.Ticket("e", 1500.0, 100.0, 2, 500.0)])
+    # plan도 같은 규칙: 켠 사람(레벨 3)은 레벨 2인 a 대신 남고, 레벨 2끼리 묶인다
+    p = M.plan([c_strict, b_strict, a], "duel")
+    assert [sorted(k for t in m.teams for k in t) for m in p.matches] == [["a", "c"]] and list(p.waiting) == ["b"]
