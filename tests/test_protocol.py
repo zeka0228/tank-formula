@@ -82,6 +82,12 @@ SAMPLES = [
     p.DebugRequest(nickname="UNICUS", session="s", what="events", query="kind=fire&limit=200"),
     p.DebugData(what="db", ok=True, part=0, parts=2, chunk="eJxLTEpOSU1JTQEAD8ID9Q=="),
     p.DebugData(what="net", ok=False, code="not_dev", message="개발자 계정만 쓸 수 있습니다"),
+    p.DevPlayersRequest(nickname="UNICUS", session="s", query="al", offset=20, limit=20),
+    p.DevPlayerSet(nickname="UNICUS", session="s", target="alpha", level=3, mmr=1800),
+    p.DevPlayerList(action="dev_players", ok=True, total=41, offset=20, rows=(
+        p.DevPlayerRow(nickname="alpha", level=3, xp=400, mmr=1800, mmr_sigma=420, dev=False, has_account=True,
+                       matches=7, created_at="2026-12-01T00:00:00Z"),)),
+    p.DevPlayerList(action="dev_player_set", ok=False, code="not_dev", message="개발자 계정만 쓸 수 있습니다"),
     p.Turret(player_id=0, turret=-30.0, elev=12.5),
     p.Repair(player_id=1),
     p.ModuleState(id=1, broken=("tracks", "turret"), changed=("turret",), reason="hit", kits=2),

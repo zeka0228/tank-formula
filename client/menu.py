@@ -243,7 +243,7 @@ class MainMenu(Entity):
     TITLES = {"home": "", "match": "매칭 시작", "local": "오프라인 대전", "ai": "AI 대전", "profile": "프로필", "history": "대전 기록",
               "dex": "함수 도감 · 연습", "lab": "슬라이더 연습장", "edit": "프로필 편집", "settings": "설정",
               "slots": "퀵슬롯 등록",
-              "account": "계정", "dev": "개발자 모드"}
+              "account": "계정", "dev": "개발자 모드", "dev_players": "플레이어 조회·조정"}
 
     def __init__(self, shell: "Shell", start_page: str = "home", notice: str | None = None):
         super().__init__()
@@ -272,6 +272,13 @@ class MainMenu(Entity):
         self.hangul_on = True               # 소개 칸은 한글 모드로 시작한다 (S-064: 한글로 쓰고 싶다는 요청)
         self._hangul_toggled_at = 0.0
         self._hangul_key_was_down = False
+        # 플레이어 조회·조정 화면 (S-067): 찾는 글, 쪽 시작 위치, 받은 줄, 전체 수, 고른 닉네임
+        self.dp_query = ""
+        self.dp_offset = 0
+        self.dp_rows: tuple = ()
+        self.dp_total = 0
+        self.dp_selected = ""
+        self.dp_loaded = False
 
         self._build_world()
         self.ui = Entity(parent=camera.ui)
@@ -386,7 +393,7 @@ class MainMenu(Entity):
         self.fields = []
         self.hangul = None          # 한 줄 소개 칸의 한글 조합기 (프로필 편집 화면에서만)
         self.lab = None
-        if key == "dev" and not self.shell.dev:
+        if key in ("dev", "dev_players") and not self.shell.dev:
             key = "home"
         self.page = key if key in self.TITLES else "home"
         root = Entity(parent=self.ui)
@@ -397,9 +404,12 @@ class MainMenu(Entity):
         builder(root)
 
     def back(self) -> None:
-        """한 단계 위로: 프로필 편집 → 프로필, 슬라이더 연습장 → 도감, 나머지 → 홈."""
+        """한 단계 위로: 프로필 편집 → 프로필, 슬라이더 연습장 → 도감, 플레이어 조회·조정 → 개발자 모드, 나머지 → 홈."""
         if self.page == "lab":
             self.open("dex")
+            return
+        if self.page == "dev_players":
+            self.open("dev")
             return
         self.open("profile" if self.page == "edit" and self.logged_in else "home")
 
@@ -1476,6 +1486,10 @@ class MainMenu(Entity):
         self.edit_status = label(root, "", x, TOP + 420, scale=0.75, col=theme.TEXT_SUB)
         label(root, "개발자 표시는 호스트 DB에서만 켜고 끕니다: python -X utf8 -I main.py dev 닉네임 on|off --db <DB 파일>",
               x, TOP + 480, scale=0.58, col=theme.TEXT_SUB)
+        # 다른 플레이어 조회·조정 (S-067)
+        make_button(root, "플레이어 조회·조정", x + 160, TOP + 570, 320, 60, on_click=self.dev_players_open)
+        label(root, "모든 플레이어를 찾아보고 레벨과 MMR을 바꿉니다 (디버깅용)", x + 340, TOP + 570, scale=0.66,
+              col=theme.TEXT_SUB)
 
     def _dev_show_level(self) -> None:
         self.dev_now.text = f"지금: {mm.level_title(self.cfg.level)} · 경험치 {self.cfg.xp}"
@@ -1505,6 +1519,161 @@ class MainMenu(Entity):
             self._say(f"{mm.level_title(self.cfg.level)}로 바꿨습니다 (경험치 {res.xp})", ok=True)
         self._refresh_header()
         self.shell.refresh_history(force=True)
+
+    # 플레이어 조회·조정 (개발자 계정, S-067) --------------------------------------------
+    def _page_dev_players(self, root) -> None:
+        """모든 플레이어를 찾아보고, 고른 플레이어의 레벨과 MMR을 바꾼다 (디버깅용).
+
+        왼쪽: 닉네임 찾기 칸, 표(한 쪽 10줄), 이전/다음 쪽. 줄을 누르면 고른다.
+        오른쪽: 고른 플레이어의 지금 값, 레벨 버튼 Lv1~Lv5, MMR 입력칸과 적용 버튼.
+        화면 입구는 개발자에게만 보이지만, 목록과 조정은 호스트가 요청마다 DB에서 세션과 역할을 다시 확인한다.
+        """
+        W = screen_w_px()
+        x = 48 + 40
+        table_w = min(980.0, W - 96 - 80 - 520)   # 오른쪽 조정 판에 약 500 px을 남긴다
+        self.dp_query_field = self._field(root, x, TOP + 110, mm.NICK_CHARS, self.dp_query, w=360,
+                                          on_submit=self.dev_players_search)
+        make_button(root, "찾기", x + 360 + 80, TOP + 110, 120, 48, on_click=self.dev_players_search, text_scale=0.85)
+        label(root, "닉네임 일부 (비우면 전체, 최근 가입 순)", x + 360 + 160, TOP + 110, scale=0.6, col=theme.TEXT_SUB)
+        # 표 머리
+        cols = (0, 0.34, 0.46, 0.62, 0.78, 0.86)            # 표 너비에 대한 열 시작 비율
+        y0 = TOP + 170
+        for c, h in zip(cols, mm.DEV_HEADERS):
+            label(root, h, x + 16 + c * table_w, y0, scale=0.62, col=theme.TEXT_SUB)
+        row_h = 44
+        for i, row in enumerate(self.dp_rows):
+            y = y0 + 40 + i * row_h
+            sel = row.nickname == self.dp_selected
+            make_button(root, "", x + table_w / 2, y, table_w, row_h - 6, primary=False,
+                        col=theme.MINT_SOFT if sel else theme.PANEL_SOFT,
+                        on_click=(lambda n=row.nickname: self.dev_players_pick(n)))
+            for c, text in zip(cols, mm.dev_row_cols(row)):
+                t = label(root, text, x + 16 + c * table_w, y, scale=0.66,
+                          col=theme.ACCENT_DARK if sel else theme.TEXT,
+                          fit=(0.32 * table_w if c == 0 else 0))
+                t.z = -0.03                                   # 줄 버튼 위에 보이게
+        if not self.dp_rows:
+            label(root, "불러오는 중…" if not self.dp_loaded else "찾은 플레이어가 없습니다", x + 16, y0 + 40,
+                  scale=0.7, col=theme.TEXT_SUB)
+        y_nav = y0 + 40 + mm.DEV_PAGE_ROWS * row_h + 10
+        make_button(root, "이전 쪽", x + 70, y_nav, 140, 44, primary=False, text_scale=0.8,
+                    on_click=lambda: self.dev_players_page(-1))
+        make_button(root, "다음 쪽", x + 230, y_nav, 140, 44, primary=False, text_scale=0.8,
+                    on_click=lambda: self.dev_players_page(1))
+        label(root, mm.dev_page_text(self.dp_offset, len(self.dp_rows), self.dp_total), x + 330, y_nav, scale=0.66,
+              col=theme.TEXT_SUB)
+        label(root, "MMR 옆 *는 배치 중 (불확실도가 큼)", x + table_w - 300, y_nav, scale=0.56, col=theme.TEXT_SUB)
+        # 오른쪽: 고른 플레이어 조정
+        rx = x + table_w + 40
+        box(root, rx, TOP + 150, W - 96 - (rx - 48) - 24, 520, col=theme.PANEL_SOFT)
+        rx += 24
+        picked = next((r for r in self.dp_rows if r.nickname == self.dp_selected), None)
+        if picked is None:
+            label(root, "왼쪽 표에서 플레이어를 고르세요", rx, TOP + 200, scale=0.75, col=theme.TEXT_SUB)
+        else:
+            label(root, picked.nickname, rx, TOP + 200, scale=1.0, fit=W - 96 - (rx - 48) - 60)
+            label(root, f"{mm.level_title(picked.level)} · 경험치 {picked.xp} · {mm.mmr_text(picked.mmr, picked.mmr_sigma)}",
+                  rx, TOP + 245, scale=0.62, col=theme.TEXT_SUB, fit=W - 96 - (rx - 48) - 60)
+            label(root, "레벨 (그 레벨이 시작되는 경험치로)", rx, TOP + 300, scale=0.62, col=theme.TEXT_SUB)
+            for i in range(len(progression.LEVEL_XP)):
+                lv = progression.MIN_LEVEL + i
+                make_button(root, f"Lv{lv}", rx + 40 + i * 86, TOP + 350, 76, 56, primary=(lv == picked.level),
+                            on_click=(lambda v=lv: self.dev_players_set(level=v)), text_scale=0.95)
+            label(root, f"MMR (0~{mm.DEV_MMR_MAX}, 처음 값 1500)", rx, TOP + 420, scale=0.62, col=theme.TEXT_SUB)
+            self.dp_mmr_field = self._field(root, rx, TOP + 470, "0123456789", str(picked.mmr), w=200,
+                                            on_submit=self.dev_players_apply_mmr)
+            make_button(root, "MMR 적용", rx + 200 + 90, TOP + 470, 150, 48, on_click=self.dev_players_apply_mmr,
+                        text_scale=0.85)
+            label(root, "불확실도는 그대로 둡니다. 바꾼 값은 호스트 DB에 바로 저장됩니다.", rx, TOP + 530, scale=0.56,
+                  col=theme.TEXT_SUB)
+        self.edit_status = label(root, "", rx, TOP + 620, scale=0.68, col=theme.TEXT_SUB,
+                                 fit=W - 96 - (rx - 48) - 60)
+        if not self.dp_loaded:
+            self.dev_players_load()
+
+    def dev_players_open(self) -> None:
+        """개발자 모드 화면의 버튼: 목록을 새로 받으며 플레이어 조회·조정 화면을 연다 (찾던 글은 기억)."""
+        self.dp_loaded = False
+        self.dp_rows = ()
+        self.open("dev_players")
+
+    def dev_players_load(self) -> None:
+        """지금 찾는 글과 쪽으로 호스트에 dev_players를 보낸다."""
+        from core.protocol import DevPlayersRequest
+        if self.busy or not self.logged_in:
+            return
+        self.busy = True
+        self.shell.account(DevPlayersRequest(self.cfg.nickname, self.cfg.session, self.dp_query, self.dp_offset,
+                                             mm.DEV_PAGE_ROWS), self._dev_players_loaded)
+
+    def _dev_players_loaded(self, res) -> None:
+        self.busy = False
+        self.dp_loaded = True
+        if self.page != "dev_players":
+            return
+        if isinstance(res, str) or not res.ok:
+            self.dp_rows, self.dp_total = (), 0
+            self.open("dev_players", sound=False)
+            self._say(res if isinstance(res, str) else (res.message or res.code))
+            return
+        self.dp_rows, self.dp_total = res.rows, res.total
+        self.open("dev_players", sound=False)
+
+    def dev_players_search(self) -> None:
+        """찾기: 입력칸의 글로 첫 쪽부터 다시 받는다."""
+        self.dp_query = self.dp_query_field.text.strip()
+        self.dp_offset = 0
+        self.dp_selected = ""
+        self.dp_loaded = False
+        self.open("dev_players", sound=False)
+
+    def dev_players_page(self, step: int) -> None:
+        """이전(-1) / 다음(+1) 쪽. 범위 밖이면 무시한다."""
+        new = self.dp_offset + step * mm.DEV_PAGE_ROWS
+        if new < 0 or new >= max(self.dp_total, 1) or self.busy:
+            return
+        self.dp_offset = new
+        self.dp_loaded = False
+        self.open("dev_players")
+
+    def dev_players_pick(self, nickname: str) -> None:
+        """표의 줄을 눌러 플레이어를 고른다."""
+        self.dp_selected = nickname
+        self.open("dev_players")
+
+    def dev_players_apply_mmr(self) -> None:
+        v = mm.dev_mmr_value(self.dp_mmr_field.text)
+        if isinstance(v, str):
+            self._say(v)
+            return
+        self.dev_players_set(mmr=v)
+
+    def dev_players_set(self, level: int = 0, mmr: int = -1) -> None:
+        """고른 플레이어의 레벨(0=그대로)이나 MMR(-1=그대로)을 호스트에 dev_player_set으로 보낸다."""
+        from core.protocol import DevPlayerSet
+        if self.busy or not self.dp_selected:
+            return
+        self._say("호스트에 보내는 중…", wait=True)
+        self.busy = True
+        self.shell.account(DevPlayerSet(self.cfg.nickname, self.cfg.session, self.dp_selected, level, mmr),
+                           self._dev_players_set_done)
+
+    def _dev_players_set_done(self, res) -> None:
+        self.busy = False
+        if isinstance(res, str) or not res.ok:
+            self._say(res if isinstance(res, str) else (res.message or res.code))
+            return
+        row = res.rows[0]
+        self.dp_rows = tuple(row if r.nickname == row.nickname else r for r in self.dp_rows)
+        if self.page == "dev_players":
+            self.open("dev_players", sound=False)
+            self._say(f"{row.nickname}: {mm.level_title(row.level)} · 경험치 {row.xp} · MMR {row.mmr}로 바꿨습니다",
+                      ok=True)
+        if row.nickname == self.cfg.nickname:      # 자기 계정을 바꿨으면 위쪽 칩도 새로
+            self.cfg.xp = row.xp
+            self.cfg.save()
+            self._refresh_header()
+            self.shell.refresh_history(force=True)
 
     # 퀵슬롯 등록 (S-049) -------------------------------------------------------------
     def _page_slots(self, root) -> None:
