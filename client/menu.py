@@ -540,6 +540,9 @@ class MainMenu(Entity):
         # 모드 고르기
         label(root, "모드", x, TOP + 165, scale=0.75, col=theme.TEXT_SUB)
         self.mode_buttons = {}
+        # 이전에 연 매칭 화면의 버튼은 페이지와 함께 지워졌다. 남은 참조로 _pick_mode가 글자를 바꾸면
+        # Panda3D가 지워진 노드라며 멈추므로 (B-019), 새 버튼을 만들기 전까지 비워 둔다
+        self.ff_btn = None
         for i, (key, name) in enumerate(mm.MODE_NAMES.items()):
             self.mode_buttons[key] = make_button(root, name, x + 170 + i * 220, TOP + 165, 200, 52,
                                                  on_click=(lambda k=key: self._pick_mode(k)), text_scale=0.85)
@@ -599,7 +602,7 @@ class MainMenu(Entity):
         for k, b in self.mode_buttons.items():
             b.color = theme.ACCENT if k == key else theme.BUTTON_SOFT
             b.text_color = theme.TEXT_ON_ACCENT if k == key else theme.ACCENT_DARK
-        if hasattr(self, "ff_btn"):
+        if getattr(self, "ff_btn", None) is not None:
             self._toggle_ff(flip=False)
         if sound:
             self.shell.audio.play("click")
