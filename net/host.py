@@ -76,7 +76,9 @@ from core.protocol import (
     Welcome,
 )
 from core.rules import GameState
+from net import limits
 from net.framing import STREAM_LIMIT, read_message, set_nodelay, write_message
+from net.limits import PeerLimits, TokenBucket, peer_ip
 
 log = logging.getLogger("tank.host")
 
@@ -163,11 +165,18 @@ class NullStore:
 class Conn:
     """TCP 연결 하나. 보내기는 전용 큐 + 쓰기 태스크 하나로 순서를 보장한다."""
 
-    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
+                 clock: Callable[[], float] = time.monotonic):
         self.reader = reader
         self.writer = writer
         peer = writer.get_extra_info("peername")
         self.peer = f"{peer[0]}:{peer[1]}" if isinstance(peer, tuple) else str(peer)
+        self.ip = peer_ip(peer)                    # IP별 상한용 (net/limits.py, S-057)
+        # 과부하 방지 (S-057): 연결당 메시지 속도 상한과, 상한에 걸려 버린 메시지 수
+        self.msg_bucket = TokenBucket(limits.MSG_RATE, limits.MSG_BURST, clock)
+        self.rate_drops = 0
+        self.last_rate_error = -1e9                # 마지막으로 rate 오류를 보낸 시각
+        self.clock = clock
         self.slot: Slot | None = None
         self.out: asyncio.Queue[Message | None] = asyncio.Queue()
         self.seq = 0                      # 보내는 메시지 번호 (봉투 seq)
@@ -187,8 +196,37 @@ class Conn:
         """보낼 메시지를 큐에 넣는다. 닫힌 연결이면 버린다."""
         if isinstance(msg, ErrorMsg):
             self.last_error = msg.code
-        if not self.closed:
-            self.out.put_nowait(msg)
+        if self.closed:
+            return
+        if self.out.qsize() >= limits.MAX_OUT_QUEUE:
+            # 상대가 받지 않아 보낼 것이 끝없이 쌓인다: 메모리를 지키려고 연결을 끊는다 (S-057)
+            log.info("보낼 메시지가 %d개 쌓여 연결을 끊습니다: %s", limits.MAX_OUT_QUEUE, self.peer)
+            self.abort()
+            return
+        self.out.put_nowait(msg)
+
+    def abort(self) -> None:
+        """쌓인 메시지를 보내지 않고 바로 끊는다 (받지 않는 연결, S-057)."""
+        self.closed = True
+        try:
+            self.writer.close()
+        except Exception:  # 이미 닫힌 소켓
+            pass
+        self.writer_task.cancel()
+
+    def over_rate(self) -> bool:
+        """메시지 하나를 받을 때 부른다. 연결당 속도 상한을 넘었으면 True (그 메시지는 버린다, S-057).
+
+        넘을 때마다 rate 오류를 보내면 오류가 답장 폭탄이 되므로 RATE_ERROR_INTERVAL에 한 번만 보낸다.
+        """
+        if self.msg_bucket.take():
+            return False
+        self.rate_drops += 1
+        now = self.clock()
+        if now - self.last_rate_error >= limits.RATE_ERROR_INTERVAL:
+            self.last_rate_error = now
+            self.send(ErrorMsg("rate", "메시지를 너무 빨리 보냅니다"))
+        return True
 
     async def _write_loop(self) -> None:
         """큐에서 꺼내 한 줄씩 쓴다. None을 받으면 남은 것을 보낸 뒤 연결을 닫는다."""
@@ -377,6 +415,9 @@ class Host:
         # 디버그 창 (net/debug.py). debug_port가 None이면 열지 않는다
         self.net = NetCounters()
         self.conns: set[Conn] = set()         # 열려 있는 모든 연결 (hello 전 조회용 연결 포함)
+        # 과부하 방지 (S-057, net/limits.py): 연결 수, IP별 무거운 요청 상한
+        self.limits = PeerLimits(clock)
+        self._account_sem: asyncio.Semaphore | None = None   # 계정 요청 동시 처리 수 (start에서 만든다)
         self.debug_port = debug_port
         self.debug_bind = debug_bind
         self.debug_server: Any = None
@@ -406,6 +447,7 @@ class Host:
     # 시작과 종료 ---------------------------------------------------------------
     async def start(self) -> None:
         """서버 소켓을 열고 시간 처리 태스크를 시작한다."""
+        self._account_sem = asyncio.Semaphore(limits.ACCOUNT_CONCURRENCY)
         self._server = await asyncio.start_server(
             self._on_connect, self.bind, self.port, limit=STREAM_LIMIT,
         )
@@ -582,7 +624,14 @@ class Host:
     async def _on_connect(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         """새 연결: hello를 받아 자리를 주고, 끊길 때까지 메시지를 읽는다."""
         set_nodelay(writer)
-        conn = Conn(reader, writer)
+        conn = Conn(reader, writer, self.clock)
+        refused = self.limits.open(conn.ip)
+        if refused is not None:
+            # 연결 수 상한 (S-057): 이유만 알리고 바로 닫는다. 자리, 로그 DB는 건드리지 않는다
+            log.info("연결 거절 %s: %s", conn.peer, refused)
+            conn.send(ErrorMsg("rate", refused))
+            conn.close()
+            return
         conn.counters = self.net
         self.net.connections_total += 1
         self.conns.add(conn)
@@ -615,6 +664,7 @@ class Host:
             self._on_disconnect(conn)
             conn.close()
             self.conns.discard(conn)
+            self.limits.close(conn.ip)
 
     async def _wait_hello(self, conn: Conn) -> Message | None:
         """첫 메시지를 기다린다. hello 전에 온 ping에는 pong, history_request에는 history로 답한다 (조회 전용 연결).
@@ -632,13 +682,18 @@ class Host:
             except ProtocolError as exc:
                 conn.send(ErrorMsg(exc.code, f"잘못된 메시지: {exc.message}"))
                 return None
+            if conn.over_rate():
+                self.limits.rate_drops += 1
+                if conn.rate_drops > limits.MAX_RATE_DROPS:
+                    return None
+                continue
             if isinstance(msg, HistoryRequest):
                 # 메인 화면의 프로필, 대전 기록 조회: 자리를 차지하지 않고 답만 한다
-                conn.send(self._history(msg))
+                conn.send(self._history(msg, conn))
                 continue
             if isinstance(msg, ACCOUNT_TYPES):
                 # 회원가입, 로그인, 프로필 편집, 개발자 경험치 (S-030): 자리 없이 답만 한다
-                conn.send(self._account(msg, conn))
+                conn.send(await self._account_async(msg, conn))
                 continue
             if not isinstance(msg, Ping):
                 return msg
@@ -987,6 +1042,12 @@ class Host:
                 continue
             if conn.slot is None:
                 return   # 같은 토큰으로 다른 연결이 자리를 가져갔다
+            if conn.over_rate():
+                self.limits.rate_drops += 1
+                if conn.rate_drops > limits.MAX_RATE_DROPS:
+                    conn.send(ErrorMsg("rate", "메시지를 너무 많이 보내 연결을 끊습니다"))
+                    return
+                continue
             self._handle(conn, msg)
 
     def _handle(self, conn: Conn, msg: Message) -> None:
@@ -1003,10 +1064,11 @@ class Host:
             conn.send(self._stats(slot))
             return
         if isinstance(msg, HistoryRequest):
-            conn.send(self._history(msg))
+            conn.send(self._history(msg, conn))
             return
         if isinstance(msg, ACCOUNT_TYPES):
-            conn.send(self._account(msg, conn))
+            # 비밀번호 해시가 게임 루프를 막지 않게 따로 돌린다 (S-057). 답은 끝나는 대로 보낸다
+            self._spawn(self._reply_account(msg, conn))
             return
         # 여기부터 Command. player_id는 접속별 id로 덮어쓴다 (클라이언트 값을 믿지 않음, S-001)
         cmd: Command = replace(msg, player_id=slot.id)
@@ -1032,6 +1094,31 @@ class Host:
             return False
         q.append(now)
         return True
+
+    async def _reply_account(self, msg: Signup | Login | ProfileUpdate | DevSetXp, conn: Conn) -> None:
+        """판 중 연결에서 온 계정 요청: 처리가 끝나면 답을 보낸다."""
+        conn.send(await self._account_async(msg, conn))
+
+    async def _account_async(self, msg: Signup | Login | ProfileUpdate | DevSetXp, conn: Conn) -> Account:
+        """계정 요청을 게임 루프를 막지 않고 처리한다 (S-057).
+
+        회원가입, 로그인, 비밀번호 변경은 scrypt(일부러 무거운 계산)를 돌리므로
+        1) IP별, 호스트 전체 토큰 통으로 연타를 거르고 (거절은 code="rate"인 account 응답, 연결은 유지)
+        2) 동시에 ACCOUNT_CONCURRENCY개까지만, 별도 스레드에서 돌린다.
+        """
+        action = type(msg).type
+        if not self.limits.allow_account(conn.ip):
+            return Account(action, False, code="rate", message="요청이 너무 잦습니다. 잠시 뒤 다시 해 주세요")
+        if isinstance(msg, ProfileUpdate) and any(s.name == msg.nickname for s in self.slots):
+            # 자리 목록은 게임 루프에서만 읽는다 (스레드로 넘기기 전에 검사)
+            res = Account(action, False, code="in_match", message="매칭이나 판 중에는 프로필을 바꿀 수 없습니다")
+            self._log(action, conn=conn, level="warn", nickname=msg.nickname.strip() or None, ok=False,
+                      code=res.code)
+            return res
+        if self._account_sem is None:          # start 없이 부른 경우 (테스트)
+            self._account_sem = asyncio.Semaphore(limits.ACCOUNT_CONCURRENCY)
+        async with self._account_sem:
+            return await asyncio.to_thread(self._account, msg, conn)
 
     def _account(self, msg: Signup | Login | ProfileUpdate | DevSetXp, conn: "Conn | None" = None) -> Account:
         """계정 요청 처리 (S-030). 거절 이유는 Account.code로 돌려준다 (연결은 끊지 않는다).
@@ -1063,8 +1150,7 @@ class Host:
                 nick = msg.nickname.strip()
                 return Account(action, True, nickname=nick, session=self.store.login(nick, msg.password))
             if isinstance(msg, ProfileUpdate):
-                if any(s.name == msg.nickname for s in self.slots):
-                    return Account(action, False, code="in_match", message="매칭이나 판 중에는 프로필을 바꿀 수 없습니다")
+                # 판 중인지는 _account_async가 게임 루프에서 먼저 검사한다
                 new = self.store.update_profile(msg.nickname, msg.session, msg.new_nickname.strip(), msg.intro,
                                                 msg.color, msg.new_password)
                 return Account(action, True, nickname=new)
@@ -1082,8 +1168,13 @@ class Host:
             log.exception("계정 처리 실패: %s", action)
             return Account(action, False, code="db_error", message="호스트 DB 오류")
 
-    def _history(self, req: HistoryRequest) -> History:
-        """history_request 응답. DB가 없거나 실패하면 found=False인 빈 기록."""
+    def _history(self, req: HistoryRequest, conn: "Conn | None" = None) -> History | ErrorMsg:
+        """history_request 응답. DB가 없거나 실패하면 found=False인 빈 기록.
+
+        같은 IP에서 너무 잦으면 DB를 읽지 않고 rate 오류로 답한다 (S-057).
+        """
+        if conn is not None and not self.limits.allow_history(conn.ip):
+            return ErrorMsg("rate", "기록 조회가 너무 잦습니다. 잠시 뒤 다시 해 주세요")
         res = self._db("history", req.nickname.strip(), req.limit)
         if isinstance(res, History):
             return res
