@@ -199,7 +199,7 @@ class Conn:
         self.msgs_in = 0
         self.msgs_out = 0
         self.counters: "NetCounters | None" = None # 호스트 전체 합계 (Host가 붙인다)
-        self.social_name: str | None = None        # 친구 연결이면 그 닉네임 (S-065, net/social.py)
+        self.social_name: str | None = None        # 친구 연결이면 그 닉네임 (S-071, net/social.py)
         self.writer_task = asyncio.get_running_loop().create_task(self._write_loop())
 
     def send(self, msg: Message) -> None:
@@ -324,7 +324,7 @@ class Slot:
     mu: float = rating.MU0                # MMR (TrueSkill mu, DB 없으면 기본값)
     sigma: float = rating.SIGMA0          # MMR 불확실도
     lobby: "Lobby | None" = None          # 들어간 커스텀 방 (판이 시작되기 전)
-    party: str = ""                       # 파티 매칭표 (S-065). 같은 값의 사람은 같은 팀으로 묶는다
+    party: str = ""                       # 파티 매칭표 (S-071). 같은 값의 사람은 같은 팀으로 묶는다
     long_drops: int = 0                   # 이 판에서 LONG_DROP초 넘게 끊겼다가 돌아온 횟수 (S-069)
     left: bool = False                    # 스스로 나갔거나 같은 닉네임이 새로 들어와 버린 자리 (B-024).
                                           # 판 결과에는 남지만 재접속할 수 없고 닉네임을 차지하지 않는다
@@ -473,7 +473,7 @@ class Host:
         self.debug_server: Any = None
         self._debug_view: Any = None          # 디버깅 보기(debug_request)용, 소켓 없는 DebugServer (S-062)
         self.ssl = ssl                        # TLS 컨텍스트 (net/tls.server_context, S-056). None이면 평문
-        self.social = SocialHub(self)         # 친구, 초대, 파티 (S-065, net/social.py)
+        self.social = SocialHub(self)         # 친구, 초대, 파티 (S-071, net/social.py)
 
     # 예전 단일 판 구조와 같은 이름으로 읽기 (테스트와 로그용) -------------------------
     @property
@@ -698,7 +698,7 @@ class Host:
             if first is None:
                 return
             if isinstance(first, SocialLogin):
-                # 친구 연결 (S-065): 자리 없이 친구, 초대, 파티 메시지만 오간다
+                # 친구 연결 (S-071): 자리 없이 친구, 초대, 파티 메시지만 오간다
                 await self.social.session(conn, first)
                 return
             if not isinstance(first, Hello):
@@ -759,7 +759,7 @@ class Host:
                     conn.send(part)
                 continue
             if not isinstance(msg, Ping):
-                return msg   # hello, 또는 친구 연결을 여는 social_login (S-065)
+                return msg   # hello, 또는 친구 연결을 여는 social_login (S-071)
             conn.send(Pong(msg.client_time, self.clock()))
         conn.send(ErrorMsg("bad_hello", "hello 없이 ping이 너무 많습니다"))
         return None
@@ -784,7 +784,7 @@ class Host:
             return False
         room_code = hello.room.strip().upper()
         if hello.party:
-            # 파티 매칭 (S-065): 파티장이 시작한 매칭표가 맞아야 하고, 모드는 2대2 팀전으로 정해진다
+            # 파티 매칭 (S-071): 파티장이 시작한 매칭표가 맞아야 하고, 모드는 2대2 팀전으로 정해진다
             bad = self.social.party_for_hello(name, hello)
             if bad is not None:
                 conn.send(ErrorMsg(*bad))
@@ -1005,7 +1005,7 @@ class Host:
                 self.queue.remove(slot)
                 self._log("queue_leave", slot=slot, reason="disconnect", mode=slot.mode,
                           waited_s=round(self.clock() - slot.queued_at, 1))
-                self.social.queue_left(slot)   # 파티로 기다렸으면 나머지 파티원도 돌려보낸다 (S-065)
+                self.social.queue_left(slot)   # 파티로 기다렸으면 나머지 파티원도 돌려보낸다 (S-071)
             self._renumber_queue()
             self._match_dirty = True
             self._send_queue_info()
@@ -1076,14 +1076,14 @@ class Host:
     def _ticket(self, s: Slot, now: float, key: int = 0) -> matchmaking.Ticket:
         """대기열 자리를 매칭 알고리즘 입력으로. key는 waiting 목록의 위치 (Slot은 해시가 안 됨).
 
-        파티(S-065)는 매칭표를 party로 넘겨 같은 판, 같은 팀에 들어가게 한다.
+        파티(S-071)는 매칭표를 party로 넘겨 같은 판, 같은 팀에 들어가게 한다.
         """
         size = self.social.party_size(s.party) if s.party else 1
         return matchmaking.Ticket(key, s.mu, s.sigma, s.level, now - s.queued_at, s.same_level,
                                   party=s.party or None, party_size=max(1, size))
 
     def _matchable(self, mode: str) -> list[Slot]:
-        """그 모드로 기다리는 사람 중 매칭에 넣을 사람. 파티원이 아직 다 오지 않은 파티는 기다린다 (S-065)."""
+        """그 모드로 기다리는 사람 중 매칭에 넣을 사람. 파티원이 아직 다 오지 않은 파티는 기다린다 (S-071)."""
         waiting = [s for s in self.queue if s.mode == mode]
         count: dict[str, int] = {}
         for s in waiting:
@@ -1167,7 +1167,7 @@ class Host:
         for s in group:
             if s in self.queue:
                 self.queue.remove(s)
-        self.social.matched(group)   # 파티 매칭표는 판이 만들어지면 다 쓴 것 (S-065)
+        self.social.matched(group)   # 파티 매칭표는 판이 만들어지면 다 쓴 것 (S-071)
         if level_id is not None:
             level = level_id
         else:
@@ -1231,7 +1231,7 @@ class Host:
         slot = conn.slot
         assert slot is not None
         if type(msg).type not in CLIENT_TYPES or isinstance(msg, Hello) or type(msg).type in SOCIAL_TYPES:
-            # 친구 메시지(S-065)는 친구 연결에서만 받는다. 게임 연결에서 오면 Command로 넘기지 않고 거절한다
+            # 친구 메시지(S-071)는 친구 연결에서만 받는다. 게임 연결에서 오면 Command로 넘기지 않고 거절한다
             conn.send(ErrorMsg("bad_type", f"보낼 수 없는 메시지입니다: {type(msg).type}"))
             return
         if isinstance(msg, Ping):
@@ -1579,7 +1579,7 @@ class Host:
             if room.over_at is not None and now - room.over_at >= self.linger:
                 room.over_at = None
                 self._finish(room)
-        self.social.tick(now)   # 친구 접속 상태, 초대와 파티 매칭표 시간 (S-065)
+        self.social.tick(now)   # 친구 접속 상태, 초대와 파티 매칭표 시간 (S-071)
         # 기다리는 동안 허용 폭이 넓어지므로 MATCH_INTERVAL마다 다시 묶어 본다
         if self.queue:
             self._try_match()
@@ -1620,7 +1620,7 @@ class Host:
 
 
 def _first_group(waiting: list[Slot], players: int) -> list[Slot] | None:
-    """고정 레벨 호스트의 먼저 온 순서 묶기. 파티(S-065)는 통째로 넣고, 자리가 모자라면 건너뛴다."""
+    """고정 레벨 호스트의 먼저 온 순서 묶기. 파티(S-071)는 통째로 넣고, 자리가 모자라면 건너뛴다."""
     group: list[Slot] = []
     done: set[str] = set()
     for s in waiting:

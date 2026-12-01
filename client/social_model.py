@@ -1,4 +1,4 @@
-"""친구 창의 상태와 글 (19 친구와 초대, S-065). 화면(Ursina) 없이 테스트할 수 있게 계산만 둔다.
+"""친구 창의 상태와 글 (19 친구와 초대, S-071). 화면(Ursina) 없이 테스트할 수 있게 계산만 둔다.
 
 Shell(client/menu.py)이 친구 연결(net/social_client.SocialClient)에서 받은 메시지를 SocialState.apply에 넘기고,
 친구 창(client/friends_view.py)은 이 상태를 읽어 그린다. version이 바뀌면 화면을 다시 그린다.

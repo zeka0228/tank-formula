@@ -82,7 +82,7 @@ SAMPLES = [
     p.DebugRequest(nickname="UNICUS", session="s", what="events", query="kind=fire&limit=200"),
     p.DebugData(what="db", ok=True, part=0, parts=2, chunk="eJxLTEpOSU1JTQEAD8ID9Q=="),
     p.DebugData(what="net", ok=False, code="not_dev", message="개발자 계정만 쓸 수 있습니다"),
-    # 친구와 초대 (S-065)
+    # 친구와 초대 (S-071)
     p.Hello(name="A", version="abc1234", mode="team", party="t0ken"),
     p.SocialLogin(nickname="A", session="s"),
     p.PlayerSearch(query="ab"),

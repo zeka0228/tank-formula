@@ -1,4 +1,4 @@
-"""친구 창과 초대 흐름 스크립트 (19 친구와 초대, S-065). test_social.py의 test_gui_friends가 별도 프로세스로 실행한다.
+"""친구 창과 초대 흐름 스크립트 (19 친구와 초대, S-071). test_social.py의 test_gui_friends가 별도 프로세스로 실행한다.
 
 ann(이 창)이 로그인한 상태로 시작한다. bob은 친구 연결(SocialClient)과 게임 연결(RemoteSession)로 직접 붙는다.
 1) F키로 친구 창 → 플레이어 검색 'bo' → bob 친구 추가 → bob이 수락 → 친구 목록에 접속 중으로 보임

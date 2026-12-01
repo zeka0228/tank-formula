@@ -84,7 +84,7 @@ class Ticket:
     level: int
     waited: float        # 기다린 시간 (초)
     same_level: bool = False   # 레벨이 같은 사람하고만 묶기 (S-059)
-    party: Hashable = None     # 파티 (S-065). 같은 값의 사람은 모두 한 판, 같은 팀에 들어간다. None이면 혼자
+    party: Hashable = None     # 파티 (S-071). 같은 값의 사람은 모두 한 판, 같은 팀에 들어간다. None이면 혼자
     party_size: int = 1        # 그 파티의 인원 (대기열에 다 모인 파티만 넘긴다)
 
 
@@ -134,7 +134,7 @@ def mmr_tolerance(t: Ticket) -> float:
 def _units(group: Sequence[Ticket]) -> list[tuple[float, int]]:
     """폭을 잴 단위 (MMR, 레벨). 혼자 온 사람은 그대로, 파티는 한 단위로 (MMR 평균, 가장 낮은 레벨).
 
-    파티는 친구끼리 스스로 모인 것이라, 파티 안의 실력 차이로 매칭이 막히지 않게 한다 (S-065).
+    파티는 친구끼리 스스로 모인 것이라, 파티 안의 실력 차이로 매칭이 막히지 않게 한다 (S-071).
     """
     units: list[tuple[float, int]] = []
     parties: dict[Hashable, list[Ticket]] = {}
@@ -162,7 +162,7 @@ def feasible(group: Sequence[Ticket]) -> bool:
 
     레벨 폭은 기존 레벨 매칭 규칙(progression.allowed_gap)을 그대로 쓴다. 판 레벨이 가장 낮은 사람
     기준이라 레벨 차가 크면 높은 사람이 해금한 함수를 못 쓰기 때문이다.
-    파티(S-065)는 모두 함께 들어와야 하고, 폭은 파티를 한 단위로 보고 잰다 (_units).
+    파티(S-071)는 모두 함께 들어와야 하고, 폭은 파티를 한 단위로 보고 잰다 (_units).
     """
     if not parties_whole(group):
         return False
@@ -203,7 +203,7 @@ def split_teams(group: Sequence[Ticket], mode: Mode) -> tuple[tuple[tuple[Ticket
         a = (first, *mates)
         b = tuple(t for t in rest if t not in mates)
         if not _party_together(a, b):
-            continue   # 파티를 두 팀으로 가르는 나누기는 고르지 않는다 (S-065)
+            continue   # 파티를 두 팀으로 가르는 나누기는 고르지 않는다 (S-071)
         q = rating.quality([[rating.Rating(t.mu, t.sigma) for t in a], [rating.Rating(t.mu, t.sigma) for t in b]],
                            beta=beta)
         if best is None or q > best[1]:

@@ -269,7 +269,7 @@ class MainMenu(Entity):
         self.lab_level = 1                  # 슬라이더 연습장에서 보는 레벨
         self.lab = None                     # 지금 열린 슬라이더 연습장 (client.lab_view.LabPage)
         self.hangul = None                  # 한 줄 소개 칸의 한글 조합기 (client.hangul_field.HangulField)
-        self.friends_win = None             # 친구 창 (client.friends_view.FriendsWindow, S-065). 닫혀 있으면 None
+        self.friends_win = None             # 친구 창 (client.friends_view.FriendsWindow, S-071). 닫혀 있으면 None
         self.pending_room_invites: list[str] = []   # 커스텀 방이 만들어지면 친선전 초대를 보낼 친구 닉네임
         self.hangul_on = True               # 소개 칸은 한글 모드로 시작한다 (S-064: 한글로 쓰고 싶다는 요청)
         self._hangul_toggled_at = 0.0
@@ -279,7 +279,7 @@ class MainMenu(Entity):
         self.ui = Entity(parent=camera.ui)
         self._build_header()
         from client.friends_view import InviteBanner
-        self.invite_banner = InviteBanner(self)   # 받은 초대 알림 (S-065), 어느 화면에서든 위쪽 가운데
+        self.invite_banner = InviteBanner(self)   # 받은 초대 알림 (S-071), 어느 화면에서든 위쪽 가운데
         self.open(start_page, sound=False)
         if self.cfg.nickname:
             shell.refresh_history()
@@ -353,7 +353,7 @@ class MainMenu(Entity):
         self.chip_name = label(ui, "", W - 48 - cw + 70, 50, scale=0.8)
         self.chip_level = label(ui, "", W - 68, 50, scale=0.62, col=theme.ACCENT_DARK, origin=(0.5, 0))
         self.chip_xp = label(ui, "", W - 68, 84, scale=0.56, col=theme.TEXT_SUB, origin=(0.5, 0))
-        # 친구 창 버튼 (S-065): 칩 왼쪽. 받은 친구 요청과 초대 수를 괄호에 보여 준다
+        # 친구 창 버튼 (S-071): 칩 왼쪽. 받은 친구 요청과 초대 수를 괄호에 보여 준다
         self.friends_btn = make_button(ui, "친구", W - 48 - cw - 20 - 75, 70, 150, 56, on_click=self.toggle_friends,
                                        primary=False, text_scale=0.85)
         self._friends_seen = -1
@@ -421,7 +421,7 @@ class MainMenu(Entity):
             return   # 친구 창이 열려 있으면 키는 친구 창이 받는다 (Esc는 창 닫기)
         typing = any(f.active for f in self._fields())
         if key == "f" and not typing and self.logged_in:
-            self.toggle_friends()   # F키로 친구 창 (S-065)
+            self.toggle_friends()   # F키로 친구 창 (S-071)
             return
         if key == "escape" and not typing and self.page != "home":
             self.back()
@@ -566,7 +566,7 @@ class MainMenu(Entity):
         self._pick_mode(cfg.match_mode, sound=False)
         st = self.shell.social_state
         if st.in_party:
-            # 파티 (S-065): 공개 매칭은 파티장이 시작하고, 파티원은 같은 팀으로 2대2에 함께 들어간다
+            # 파티 (S-071): 공개 매칭은 파티장이 시작하고, 파티원은 같은 팀으로 2대2에 함께 들어간다
             who = "파티장" if st.is_leader(cfg.nickname) else "파티원"
             label(root, f"파티 ({who}): {', '.join(st.party)} · 공개 매칭은 2대2로 함께", x + 740, TOP + 165, scale=0.62,
                   col=theme.ACCENT_DARK, fit=screen_w_px() - 96 - 40 - 740 - 40)
@@ -675,7 +675,7 @@ class MainMenu(Entity):
     def start_online(self, room: str = "", party: str = "") -> None:
         """호스트에 접속한다. room이 ""이면 공개 매칭, "new"면 새 커스텀 방, 그 밖에는 방 코드.
 
-        party는 파티 매칭표 (S-065, 친구 연결의 party_go). 있으면 파티원과 같은 팀으로 2대2 공개 매칭.
+        party는 파티 매칭표 (S-071, 친구 연결의 party_go). 있으면 파티원과 같은 팀으로 2대2 공개 매칭.
         파티에 들어 있는데 공개 매칭을 누르면: 파티장은 파티 전원의 매칭을 시작하고(party_queue),
         파티원은 파티장이 시작하기를 기다린다. 접속과 대기는 update에서 살핀다 (화면이 멈추지 않게).
         """
@@ -756,7 +756,7 @@ class MainMenu(Entity):
         if s.room_info is not None:
             info = s.room_info
             while self.pending_room_invites:
-                # 친구 창에서 '친선전 초대'를 누른 뒤 만든 방: 코드가 정해졌으니 초대를 보낸다 (S-065)
+                # 친구 창에서 '친선전 초대'를 누른 뒤 만든 방: 코드가 정해졌으니 초대를 보낸다 (S-071)
                 from core.protocol import InviteSend
                 self.shell.social_send(InviteSend(self.pending_room_invites.pop(0), "room", info.code))
             self.online_status.text = (f"커스텀 방 {info.code} · 친구에게 이 코드를 알려 주세요 "
@@ -774,7 +774,7 @@ class MainMenu(Entity):
             s._handlers.remove(self.online_events.append)
             self.shell.start_online(s, list(self.online_events))
 
-    # 친구와 초대 (S-065) -------------------------------------------------------------
+    # 친구와 초대 (S-071) -------------------------------------------------------------
     def toggle_friends(self) -> None:
         """머리 줄의 친구 버튼, F키: 친구 창을 열거나 닫는다. 로그인하지 않았으면 계정 화면으로."""
         if self.friends_win is not None:
@@ -1953,7 +1953,7 @@ class Shell(Entity):
         self._again = False                   # 받는 중에 다시 받기를 요청받음
         self._done_jobs: list = []            # 계정 요청 스레드가 넣는 (done, 결과)
         self._pending: Callable[[], None] | None = None
-        # 친구 연결 (S-065, net/social_client.py): 로그인해 있는 동안 계속 열어 둔다
+        # 친구 연결 (S-071, net/social_client.py): 로그인해 있는 동안 계속 열어 둔다
         from client.social_model import SocialState
         self.social = None
         self.social_key: tuple | None = None   # 지금 친구 연결의 (주소, 포트, 닉네임, 세션)
@@ -1990,7 +1990,7 @@ class Shell(Entity):
             job, self._pending = self._pending, None
             job()
 
-    # 친구 연결 (S-065) ---------------------------------------------------------------
+    # 친구 연결 (S-071) ---------------------------------------------------------------
     def _social_tick(self) -> None:
         """로그인 상태에 맞춰 친구 연결을 열고 닫으며, 받은 메시지를 SocialState에 반영한다."""
         cfg = self.cfg

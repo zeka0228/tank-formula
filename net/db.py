@@ -422,7 +422,7 @@ class Store:
         """개발자 모드: 경험치를 xp로 정한다 (0~XP_MAX). 그 레벨까지 해금한다. 없는 닉네임이면 AccountError."""
         return self._call(_set_xp, nickname, xp)
 
-    # 친구 (19 친구와 초대, S-065). 거절되면 AccountError(code, message)
+    # 친구 (19 친구와 초대, S-071). 거절되면 AccountError(code, message)
 
     def search_players(self, me: str, query: str, limit: int = 20) -> tuple[SocialPlayer, ...]:
         """닉네임 일부로 가입한 계정을 찾는다 (대소문자 무시). relation은 me 입장의 관계."""
@@ -1323,7 +1323,7 @@ def _backup(conn: sqlite3.Connection, dest: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# 친구 (19 친구와 초대, S-065)
+# 친구 (19 친구와 초대, S-071)
 # ---------------------------------------------------------------------------
 
 SEARCH_MAX = 20          # 검색 결과 최대 인원 (메시지 한 줄 16 KB 안에 넉넉히 들어감)

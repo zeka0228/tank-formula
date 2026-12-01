@@ -79,7 +79,7 @@ class NetClient:
         self.room = room                   # 커스텀 방: "" 공개 매칭, "new" 새 방, 그 밖에는 방 코드
         self.friendly_fire = friendly_fire # 새 커스텀 방의 아군 피해
         self.same_level = same_level       # 공개 매칭에서 같은 레벨하고만 (S-059)
-        self.party = party                 # 파티 매칭표 (S-065, 친구 연결의 party_go에서 받음)
+        self.party = party                 # 파티 매칭표 (S-071, 친구 연결의 party_go에서 받음)
         self.player_id: int | None = None
         self.inbox: queue.Queue[tuple[float, Message | NetStatus]] = queue.Queue()
         self.rtts: deque[float] = deque(maxlen=RTT_KEEP)   # 왕복 지연 (초)

@@ -139,7 +139,7 @@ class Hello:
     room: str = ""               # 커스텀 방: ""이면 공개 매칭, "new"면 새 방 만들기, 그 밖에는 방 코드로 들어가기
     friendly_fire: bool = True   # 새 커스텀 방의 아군 피해 (팀전에서만 의미 있음)
     same_level: bool = False     # 공개 매칭에서 레벨이 같은 사람하고만 묶기 (S-059). 끄면 예전처럼 레벨 차를 넓혀 간다
-    party: str = ""              # 파티 매칭표 (S-065, party_go에서 받은 값). 있으면 파티원과 같은 팀으로 2대2 공개 매칭
+    party: str = ""              # 파티 매칭표 (S-071, party_go에서 받은 값). 있으면 파티원과 같은 팀으로 2대2 공개 매칭
 
 
 @dataclass(frozen=True)
@@ -334,7 +334,7 @@ class DebugRequest:
     query: str = ""
 
 
-# 친구와 초대 (19 친구와 초대, S-065) ------------------------------------------------------
+# 친구와 초대 (19 친구와 초대, S-071) ------------------------------------------------------
 # 메뉴에 있는 동안 클라이언트는 게임 연결과 따로 "친구 연결"을 하나 열어 둔다. 첫 메시지가 social_login이고,
 # 그 뒤로는 아래 요청만 오간다. 친구 연결은 자리(Slot)를 차지하지 않으므로 매칭이나 판과 섞이지 않는다.
 
@@ -717,7 +717,7 @@ class PlayerLeft:
 
 @dataclass(frozen=True)
 class SocialPlayer:
-    """검색 결과나 친구 목록의 한 사람 (S-065).
+    """검색 결과나 친구 목록의 한 사람 (S-071).
 
     relation: "" 아무 관계 없음, "friend" 친구, "sent" 내가 요청을 보냄, "received" 상대가 나에게 요청함, "me" 나.
     status: 친구일 때만 채운다. "offline", "online"(메뉴), "queue"(매칭 대기), "playing"(판 중). 남에게는 "".
@@ -734,7 +734,7 @@ class SocialPlayer:
 
 @dataclass(frozen=True)
 class SocialNotice:
-    """친구 연결 요청의 결과나 알림 한 줄 (S-065). action은 요청 type 또는 알림 종류."""
+    """친구 연결 요청의 결과나 알림 한 줄 (S-071). action은 요청 type 또는 알림 종류."""
 
     type: ClassVar[str] = "social"
     action: str
@@ -774,7 +774,7 @@ class InviteReceived:
 
 @dataclass(frozen=True)
 class PartyInfo:
-    """지금 내 파티 (S-065). members가 비면 파티 없음. 첫 사람이 파티장."""
+    """지금 내 파티 (S-071). members가 비면 파티 없음. 첫 사람이 파티장."""
 
     type: ClassVar[str] = "party"
     members: tuple[str, ...]
