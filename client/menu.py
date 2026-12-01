@@ -652,9 +652,11 @@ class MainMenu(Entity):
             lv = entry.level
             open_ = lv in allowed
             text = f"Lv{lv} {entry.name}" if open_ else f"Lv{lv} 잠김"
+            # 잠긴 레벨은 on_click을 아예 달지 않는다. Ursina Button.disabled는 겉모습만 바꾸고
+            # 클릭은 그대로 on_click으로 넘기기 때문 (B-018)
             b = make_button(root, text, x + 95 + i * 210, TOP + 240, 190, 60,
-                            on_click=(lambda v=lv: self._pick_local(v)), primary=lv == self.local_choice,
-                            text_scale=0.85)
+                            on_click=(lambda v=lv: self._pick_local(v)) if open_ else None,
+                            primary=lv == self.local_choice, text_scale=0.85)
             if not open_:
                 b.disabled = True
                 b.color = theme.FIELD_LOCKED
@@ -666,6 +668,8 @@ class MainMenu(Entity):
         make_button(root, "대전 시작", x + 160, TOP + 470, 320, 84, on_click=self._start_local, text_scale=1.3)
 
     def _pick_local(self, level: int, sound: bool = True) -> None:
+        if level not in mm.local_levels(self.cfg.xp, dev=self.shell.dev):
+            return                              # 잠긴 레벨은 고를 수 없다
         self.local_choice = level
         for lv, b in self.level_buttons.items():
             if b.disabled:
@@ -1564,6 +1568,8 @@ class Shell(Entity):
 
     def _run_local(self, level: int) -> None:
         from session import LocalSession
+        # 마지막 관문: 어느 경로로 들어왔든 경험치로 연 레벨까지만 (개발 모드는 전부) (B-018)
+        level = mm.allowed_local_level(level, self.cfg.xp, dev=self.dev)
         from client.app import GameClient
         self._clear()
         seed = self.local_seed if self.local_seed is not None else random.randrange(1_000_000)
