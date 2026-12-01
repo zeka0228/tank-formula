@@ -252,3 +252,15 @@ def test_step_track_wraps_and_follows_list():
     assert mm.step_track(names, "a", -1) == "c"
     assert mm.step_track(names, "zzz", 1) == "a"
     assert mm.step_track([], "a", 1) == "a"
+
+
+def test_server_text_hides_address():
+    """S-055: 플레이어 화면에는 서버 종류만, IP와 포트는 개발 모드에서만."""
+    cfg = mm.ClientConfig(host="43.201.115.25", port=7777, target="ec2")
+    assert mm.server_text(cfg) == "온라인 서버 (EC2)"
+    assert "43.201.115.25" not in mm.server_text(cfg)
+    assert mm.server_text(cfg, dev=True).endswith("43.201.115.25:7777")
+    local = mm.ClientConfig(host="127.0.0.1", port=7777, target="local")
+    assert mm.server_text(local) == "로컬 서버 (이 PC)"
+    old = mm.ClientConfig(host="127.0.0.1", port=7777)      # target 없는 예전 설정 파일
+    assert mm.server_text(old) == "로컬 서버 (이 PC)"

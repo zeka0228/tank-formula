@@ -103,7 +103,8 @@ def main() -> int:
     ready.wait(5)
     port = holder["host"].port
 
-    cfg = mm.ClientConfig(nickname="", xp=0)
+    # 접속 서버는 화면에서 고칠 수 없으므로 (S-055) 테스트 호스트 주소를 설정에 미리 넣는다
+    cfg = mm.ClientConfig(nickname="", xp=0, host="127.0.0.1", port=port)
     app = Ursina(title="메뉴 테스트", size=(1600, 900), development_mode=False)
     setup_korean_font()
     shell = menu.Shell(cfg)
@@ -152,7 +153,7 @@ def main() -> int:
     step(2)
     m._set_mode("signup")
     step(2)
-    m.host_field.text = f"127.0.0.1:{port}"
+    assert not hasattr(m, "host_field"), "접속 서버 입력칸이 남아 있다"
     m.nick_field.text = "alpha"
     m.pw_field.text = "pw1234"
     m.pw2_field.text = "pw12"

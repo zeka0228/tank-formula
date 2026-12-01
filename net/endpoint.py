@@ -7,6 +7,7 @@ EC2가 응답하지 않으면 게임 프로세스 안에 호스트를 하나 띄
 - EC2 주소는 저장소 루트의 `server.json` (`{"ec2_host": "이름.duckdns.org", "port": 7777}`)에 적는다.
   EC2는 켤 때마다 공인 IP가 바뀌지만 서버가 부팅 때 DuckDNS에 새 IP를 등록하므로 이름은 그대로다 (S-053).
   IP를 직접 적어도 된다.
+  게임 화면에서는 주소를 보여 주지도 고치지도 않는다 (S-055).
 - 이번 실행만 다른 주소: 환경 변수 `TANK_SERVER=주소[:포트]` 또는 `main.py menu --server 주소`.
 - EC2를 아예 찾지 않기: `TANK_OFFLINE=1` 또는 `main.py menu --offline`.
 - 로컬 서버는 127.0.0.1에만 열리므로 다른 PC에서는 보이지 않고, 방화벽 창도 뜨지 않는다.
@@ -95,7 +96,7 @@ def ec2_candidates(override: str | None = None, saved: tuple[str, int] | None = 
 
     1. 이번 실행에서 직접 준 주소 (--server, TANK_SERVER)
     2. server.json
-    3. 이 PC가 마지막으로 EC2에 로그인한 주소 (계정 화면에서 고친 IP)
+    3. 이 PC가 마지막으로 EC2에 로그인한 주소
     """
     out: list[tuple[str, int]] = []
     for addr in (parse_address(override) if override else None, load_server_file(server_file), saved):
@@ -139,9 +140,9 @@ def choose_target(override: str | None = None, saved: tuple[str, int] | None = N
     for addr, ok in zip(cands, probe(cands, timeout)):
         if ok:
             return Target("ec2", addr[0], addr[1], f"EC2 서버 {addr[0]}:{addr[1]}에 연결됨")
-    first = cands[0]
-    return Target("local", LOCAL_HOST, local_port,
-                  f"EC2 서버({first[0]})가 응답하지 않아 이 PC 안의 로컬 서버로 실행합니다")
+    # 화면 문구에는 주소를 넣지 않는다 (S-055). 어느 주소를 확인했는지는 로그에만 남긴다
+    log.info("EC2 후보가 응답하지 않음: %s", ", ".join(f"{h}:{p}" for h, p in cands))
+    return Target("local", LOCAL_HOST, local_port, "EC2 서버가 응답하지 않아 이 PC 안의 로컬 서버로 실행합니다")
 
 
 def target_from_env(saved: tuple[str, int] | None = None, override: str | None = None,

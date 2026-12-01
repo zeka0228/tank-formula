@@ -467,7 +467,6 @@ class MainMenu(Entity):
         """매칭 화면 (S-034): 모드 고르기(1대1, 4인 개인전, 2대2 팀전), 공개 매칭, 커스텀 방 만들기와 코드로 들어가기."""
         cfg = self.cfg
         x = 48 + 40
-        W = screen_w_px()
         label(root, "MMR(실력 점수)과 레벨이 비슷한 사람끼리 묶습니다. 오래 기다릴수록 허용 폭이 넓어지고, "
                     "판 레벨은 참가자 중 낮은 쪽입니다. 친구와 하려면 오른쪽에서 커스텀 방을 만들어 코드를 알려 주세요.",
               x, TOP + 100, scale=0.68, col=theme.TEXT_SUB, wordwrap=100)
@@ -487,11 +486,9 @@ class MainMenu(Entity):
         label(root, mm.level_title(bar.level), x + 330, TOP + 266, scale=1.1)
         label(root, "MMR", x + 630, TOP + 230, scale=0.7, col=theme.TEXT_SUB)
         self.mmr_label = label(root, str(cfg.mmr), x + 630, TOP + 266, scale=1.1)
-        label(root, "호스트", x + 830, TOP + 230, scale=0.7, col=theme.TEXT_SUB)
-        host_text = "이 PC (로컬)" if cfg.target == "local" else f"{cfg.host}:{cfg.port}"
-        label(root, host_text, x + 830, TOP + 266, scale=1.1)
-        make_button(root, "바꾸기", W - 48 - 40 - 70, TOP + 266, 140, 46, on_click=lambda: self.open("account"),
-                    primary=False, text_scale=0.8)
+        # 접속 서버는 보여 주기만 한다 (S-055). 주소는 게임이 정하고 플레이어가 바꾸지 않는다
+        label(root, "서버", x + 830, TOP + 230, scale=0.7, col=theme.TEXT_SUB)
+        label(root, mm.server_text(cfg, self.shell.dev), x + 830, TOP + 266, scale=1.1)
         self.online_status = label(root, "", x, TOP + 335, scale=0.95, col=theme.ACCENT_DARK, wordwrap=80)
         self.online_queue = label(root, "", x, TOP + 380, scale=0.72, col=theme.TEXT_SUB, wordwrap=110)
         # 공개 매칭 (왼쪽)
@@ -576,7 +573,7 @@ class MainMenu(Entity):
         self.online_room = room
         self.online_started = _time.monotonic()
         self.online_status.color = theme.ACCENT_DARK
-        self.online_status.text = f"{cfg.host}:{cfg.port}에 접속하는 중…"
+        self.online_status.text = f"{mm.server_text(cfg, self.shell.dev)}에 접속하는 중…"
         self.online_queue.text = ""
         for b in (self.match_btn, self.room_create_btn, self.room_join_btn):
             b.enabled = False
@@ -711,7 +708,7 @@ class MainMenu(Entity):
         label(root, mm.next_unlock_text(cfg.xp), x + 24, TOP + 268, scale=0.6, col=theme.TEXT_SUB)
         since = mm.local_time(h.created_at) if h is not None and h.found and h.created_at else "-"
         label(root, f"처음 접속  {since}", x + 24, TOP + 298, scale=0.62, col=theme.TEXT_SUB)
-        label(root, f"호스트  {cfg.host}:{cfg.port}", x + 24, TOP + 326, scale=0.62, col=theme.TEXT_SUB)
+        label(root, f"서버  {mm.server_text(cfg, self.shell.dev)}", x + 24, TOP + 326, scale=0.62, col=theme.TEXT_SUB)
         make_button(root, "프로필 편집" if self.logged_in else "로그인", x + 24 + 95, TOP + 380, 190, 50,
                     on_click=lambda: self.open("edit" if self.logged_in else "account"),
                     primary=False, text_scale=0.8)
@@ -975,8 +972,9 @@ class MainMenu(Entity):
         if self.logged_in:
             avatar(root, x + 40, TOP + 150, 72, cfg.nickname, cfg.color)
             label(root, f"{cfg.nickname} 로 로그인했습니다", x + 100, TOP + 136, scale=1.1)
-            label(root, f"호스트 {cfg.host}:{cfg.port}", x + 100, TOP + 176, scale=0.72, col=theme.TEXT_SUB)
-            label(root, "다른 호스트나 다른 계정으로 들어가려면 로그아웃하세요.", x, TOP + 250, scale=0.75,
+            label(root, f"서버 {mm.server_text(cfg, self.shell.dev)}", x + 100, TOP + 176, scale=0.72,
+                  col=theme.TEXT_SUB)
+            label(root, "다른 계정으로 들어가려면 로그아웃하세요.", x, TOP + 250, scale=0.75,
                   col=theme.TEXT_SUB)
             make_button(root, "프로필 편집", x + 110, TOP + 330, 220, 60, on_click=lambda: self.open("edit"))
             make_button(root, "로그아웃", x + 350, TOP + 330, 180, 60, on_click=self.logout, primary=False)
@@ -989,10 +987,11 @@ class MainMenu(Entity):
                             primary=on, text_scale=0.9)
             if not on:
                 b.color = theme.BUTTON_SOFT
-        addr = cfg.host if cfg.port == 7777 else f"{cfg.host}:{cfg.port}"
-        label(root, "호스트 주소 (예: 3.35.10.20 또는 3.35.10.20:7777)", x, TOP + 180, scale=0.72)
-        self.host_field = self._field(root, x, TOP + 220, mm.HOST_CHARS + "ABCDEFGHIJKLMNOPQRSTUVWXYZ", addr,
-                                      on_submit=self.submit_account)
+        # 접속 서버: 입력칸이 아니라 읽기 전용 한 줄 (S-055).
+        # 주소는 시작할 때 server.json과 EC2 응답으로 정해진다 (S-051). 다른 주소는 개발용 --server / TANK_SERVER로만.
+        label(root, "접속 서버", x, TOP + 180, scale=0.72)
+        box(root, x - 2, TOP + 206, 504, 48, col=theme.LAVENDER_SOFT)   # 입력칸과 같은 폭
+        label(root, mm.server_text(cfg, self.shell.dev), x + 16, TOP + 230, scale=0.85)
         label(root, "닉네임 (영문, 숫자, _, - 2~16자)", x, TOP + 274, scale=0.72)
         self.nick_field = self._field(root, x, TOP + 314, mm.NICK_CHARS, cfg.nickname, on_submit=self.submit_account)
         label(root, "비밀번호 (4자 이상)", x, TOP + 368, scale=0.72)
@@ -1012,8 +1011,11 @@ class MainMenu(Entity):
         # 오른쪽 안내
         W = screen_w_px()
         gx = x + 600
-        box(root, gx, TOP + 200, W - 48 - 40 - gx, 260, col=theme.LAVENDER_SOFT)
-        tips = ["계정은 호스트 DB에 저장됩니다. 경험치, 레벨, 대전 기록이 계정에 쌓입니다.",
+        box(root, gx, TOP + 200, W - 48 - 40 - gx, 316, col=theme.LAVENDER_SOFT)
+        server_tip = ("지금은 EC2가 응답하지 않아 이 PC 안의 로컬 서버를 씁니다. 로컬 계정은 EC2 계정과 따로입니다."
+                      if cfg.target == "local" else "접속 서버는 게임이 자동으로 정합니다. EC2가 꺼져 있으면 로컬 서버로 바뀝니다.")
+        tips = [server_tip,
+                "계정은 서버 DB에 저장됩니다. 경험치, 레벨, 대전 기록이 계정에 쌓입니다.",
                 "비밀번호는 소금을 친 해시로만 저장되고 원문은 남지 않습니다.",
                 "연결은 암호화되지 않으니 다른 곳에서 쓰는 비밀번호는 쓰지 마세요.",
                 "전에 비밀번호 없이 쓰던 닉네임으로 가입하면 그 기록을 이어받습니다."]
@@ -1029,11 +1031,11 @@ class MainMenu(Entity):
         from core.protocol import Login, Signup
         if self.busy:
             return
-        addr = mm.parse_address(self.host_field.text)
+        addr = (self.cfg.host, self.cfg.port)       # 게임이 고른 서버 그대로 (S-055)
         nick = self.nick_field.text.strip()
         pw = self.pw_field.text
         confirm = self.pw2_field.text if self.pw2_field is not None else None
-        err = (None if addr else "호스트 주소를 확인해 주세요") or mm.nickname_error(nick) or mm.password_error(pw, confirm)
+        err = mm.nickname_error(nick) or mm.password_error(pw, confirm)
         if err:
             self._say(err)
             return
@@ -1451,9 +1453,7 @@ class Shell(Entity):
         cfg = self.cfg
         if cfg.target == "local":
             return "● 로컬 서버 (이 PC) · EC2 없이 실행 중"
-        if cfg.target == "ec2":
-            return f"● EC2 서버 {cfg.host}:{cfg.port}"
-        return f"호스트 {cfg.host}:{cfg.port}"
+        return f"● {mm.server_text(cfg, self.dev)}"     # 주소는 개발 모드에서만 (S-055)
 
     def update(self) -> None:
         while self._done_jobs:
@@ -1543,7 +1543,8 @@ class Shell(Entity):
             try:
                 res = asyncio.run(account_request(host, port, msg, timeout=5.0))
             except Exception as exc:    # 접속 실패, 시간 초과
-                res = f"호스트 {host}:{port}에 연결하지 못했습니다 ({type(exc).__name__})"
+                where = f"서버 {host}:{port}" if self.dev else "서버"   # 주소는 개발 모드에서만 (S-055)
+                res = f"{where}에 연결하지 못했습니다 ({type(exc).__name__})"
             self._done_jobs.append((done, res))
 
         threading.Thread(target=work, daemon=True).start()

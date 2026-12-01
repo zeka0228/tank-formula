@@ -80,7 +80,7 @@ def main() -> int:
     assert m.page == "account", m.page
     assert "응답하지 않아" in m.edit_status.text, m.edit_status.text
     assert "로컬" in m.conn_label.text, m.conn_label.text
-    assert m.host_field.text == f"127.0.0.1:{local_port}", m.host_field.text
+    assert not hasattr(m, "host_field"), "접속 서버 입력칸이 남아 있다 (S-055)"
     shot("01_account_local_notice")
 
     # 회원가입: 로컬 DB에 계정이 생긴다

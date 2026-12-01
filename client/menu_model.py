@@ -154,8 +154,21 @@ class ClientConfig:
 
 
 TARGETS = ("ec2", "local")
-TARGET_NAMES = {"ec2": "EC2 서버", "local": "로컬 서버 (이 PC)"}
+TARGET_NAMES = {"ec2": "온라인 서버 (EC2)", "local": "로컬 서버 (이 PC)"}
 LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def server_text(cfg: "ClientConfig", dev: bool = False) -> str:
+    """플레이어에게 보여 줄 접속 서버 이름 (S-055).
+
+    주소는 게임이 server.json과 EC2 응답 확인으로 정하므로(S-051) 플레이어가 고칠 일이 없다.
+    그래서 화면에는 서버 종류만 보이고, IP와 포트는 개발 모드(TANK_DEV=1)에서만 붙인다.
+    """
+    kind = cfg.target or ("local" if cfg.host.strip().lower() in LOOPBACK else "ec2")
+    name = TARGET_NAMES[kind]
+    return f"{name}  {cfg.host}:{cfg.port}" if dev else name
+
+
 # 접속 대상마다 따로 두는 값 (호스트 주소와 그 호스트 DB에 있는 내 계정)
 PROFILE_KEYS = ("host", "port", "nickname", "session", "xp", "color", "mmr")
 
