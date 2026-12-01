@@ -2,6 +2,7 @@
 
 client/는 GameState를 읽기만 하고, 모든 변경은 session.send(Command)로 한다.
 - LocalSession: 같은 PC에서 rules.apply를 직접 부른다 (핫시트). 담당: 에이전트 C.
+- AiSession: LocalSession에 봇(core.ai)을 붙인 사람 대 AI 대전 (18 AI 대전).
 - RemoteSession: net/client로 호스트와 주고받는다. 담당: 에이전트 E.
 
 LocalSession은 구현됨 (에이전트 C). RemoteSession은 아직 골격이다.
@@ -9,12 +10,14 @@ LocalSession은 구현됨 (에이전트 C). RemoteSession은 아직 골격이다
 
 from __future__ import annotations
 
+import random
+import threading
 import time
 from abc import ABC, abstractmethod
 from typing import Callable
 
 from core import rules
-from core.protocol import Command, Event, FlightDone, Ready
+from core.protocol import Command, Drive, Event, Fire, FlightDone, Ready, Turret
 from core.rules import GameState
 
 # Event를 받을 콜백
@@ -55,7 +58,7 @@ class Session(ABC):
 
 
 class LocalSession(Session):
-    """핫시트 로컬 대전. 담당: 에이전트 C.
+    """핫시트 오프라인 대전 (예전 이름 로컬 대전). 담당: 에이전트 C.
 
     한 PC에서 두 사람이 번갈아 조작한다. send(cmd)는 rules.apply를 바로 부르고,
     나온 Event를 등록된 콜백에 직렬화 없이 그대로 넘긴다.
@@ -115,6 +118,145 @@ class LocalSession(Session):
             now = self._clock()
         self._state, events = rules.advance_time(self._state, now)
         self._emit(events)
+
+
+# ---------------------------------------------------------------------------
+# AiSession (18 AI 대전)
+# ---------------------------------------------------------------------------
+
+
+class AiSession(LocalSession):
+    """사람(탱크 0) 대 봇(탱크 1) 대전. 네트워크 없이 이 PC에서만 돈다 (18 AI 대전).
+
+    LocalSession과 같은 규칙으로 돌고, 봇의 차례가 오면 core.ai.plan_turn으로 계획을 세운 뒤
+    사람처럼 Command를 시간에 맞춰 하나씩 보낸다 (생각 → 수리 → 차체 돌리기 → 이동 → 포신 돌리기 → 발사).
+    한 번에 다 보내지 않는 것은 사람이 화면에서 봇이 움직이는 모습을 볼 수 있게 하려는 것이다.
+
+    - 계획은 별도 스레드에서 세운다 (어려움은 1초 남짓 걸려 화면이 멈추지 않게). GameState는 바꿀 수 없는
+      값이라 스레드에 그대로 넘겨도 안전하다. threaded=False면 tick 안에서 바로 세운다 (테스트용).
+    - 난수는 (seed, 턴 번호, 난이도)로 만든 random.Random만 쓰므로 같은 판이면 같은 수를 둔다.
+    - 계획이 어긋나 발사가 거부되면(있어서는 안 되지만) 마지막 수단 식으로 다시 쏜다. 봇이 턴을 날리지 않게.
+    """
+
+    HUMAN_ID = 0
+    BOT_ID = 1
+    DRIVE_GAP = 0.1          # Drive 하나를 보내는 간격 (초). Drive.dt와 같게 해 실제 속도로 보이게
+    TURRET_TIME = 0.9        # 포신을 목표 각도까지 돌리는 데 쓰는 시간 (초)
+    TURRET_STEPS = 9         # 그동안 보내는 Turret 수
+    AIM_PAUSE = 0.6          # 포신을 다 돌리고 쏘기 전 잠깐 멈춤 (초)
+
+    def __init__(self, seed: int, level_id: int, difficulty: str, player_name: str = "플레이어",
+                 clock: Callable[[], float] | None = None, threaded: bool = True):
+        from core import ai
+
+        self.difficulty = difficulty
+        self.skill = ai.skill_of(difficulty)
+        names = [player_name or "플레이어", f"AI {self.skill.name}"]   # 화면이 내 카드에 "(나)"를 붙인다
+        super().__init__(seed, level_id, names, clock)
+        self.threaded = threaded
+        self._planned_turn = 0              # 계획을 세우기 시작한 턴 번호
+        self._result: tuple | None = None   # (턴 번호, 계획 core.ai.BotPlan 또는 None, 오류). 스레드가 한 번에 채운다
+        self._queue: list[tuple[float, Command]] = []   # (보낼 시각, Command)
+        self._turn_started = 0.0
+        self._fired_turn = 0
+        self.last_note = ""                 # 봇이 이번 턴에 한 일 (로그용)
+        ai.warm_up(level_id)                # 식 틀을 미리 컴파일 (스레드에서 sympy를 처음 돌리지 않게)
+        # 봇은 바로 준비 완료. 사람이 Space(ready)를 누르면 판이 시작된다
+        self._apply(Ready(self.BOT_ID), self._clock())
+
+    @property
+    def is_ai(self) -> bool:
+        """화면이 AI 대전인지 알 때 쓴다 (결과 창 문구 등)."""
+        return True
+
+    def tick(self, now: float | None = None) -> None:
+        """제한 시간 처리(LocalSession) 뒤에 봇 차례면 봇을 움직인다."""
+        if now is None:
+            now = self._clock()
+        super().tick(now)
+        self._bot_step(now)
+
+    def send(self, cmd: Command, now: float | None = None) -> None:
+        """사람의 Command. 봇 몫의 Command를 사람이 대신 보내지 못하게 막는다 (flight_done은 모두의 몫)."""
+        if getattr(cmd, "player_id", self.HUMAN_ID) == self.BOT_ID and not isinstance(cmd, FlightDone):
+            return
+        super().send(cmd, now)
+
+    # 봇 --------------------------------------------------------------------------
+    def _bot_step(self, now: float) -> None:
+        st = self._state
+        if st.phase != "aim" or st.turn_player != self.BOT_ID or st.tank(self.BOT_ID).hp <= 0:
+            return
+        if self._planned_turn != st.turn_no:
+            self._start_plan(st, now)
+        result = self._result
+        if result is None or result[0] != st.turn_no:
+            return          # 아직 생각 중
+        if not self._queue and self._fired_turn != st.turn_no:
+            self._build_queue(st, now, result[1])
+        while self._queue and self._queue[0][0] <= now:
+            _, cmd = self._queue.pop(0)
+            self._send_bot(cmd, now)
+
+    def _start_plan(self, st: GameState, now: float) -> None:
+        """이번 턴 계획을 세우기 시작한다."""
+        from core import ai
+
+        self._planned_turn = st.turn_no
+        self._result = None
+        self._queue = []
+        self._turn_started = now
+        rng = random.Random(f"{st.seed}:{st.turn_no}:{self.difficulty}")
+
+        turn_no = st.turn_no
+
+        def work() -> None:
+            # 지난 턴의 늦은 결과가 이번 턴 계획을 덮지 않게 턴 번호를 함께 넣는다 (튜플 하나를 한 번에 바꿔 끼움)
+            try:
+                self._result = (turn_no, ai.plan_turn(st, self.BOT_ID, self.difficulty, rng, now), None)
+            except Exception as exc:       # 계획이 실패해도 판은 계속 (마지막 수단 식으로 쏜다)
+                self._result = (turn_no, None, exc)
+
+        if self.threaded:
+            threading.Thread(target=work, daemon=True).start()
+        else:
+            work()
+
+    def _build_queue(self, st: GameState, now: float, plan) -> None:
+        """계획을 시각이 붙은 Command 줄로 바꾼다. 생각하는 시간(skill.think)이 지난 뒤부터 보낸다."""
+        from core import ai
+
+        if plan is None:        # 계획 실패: 포신을 조금 들고 마지막 수단 식
+            plan = ai.BotPlan((), ai.FALLBACK.spec, 0.0, 12.0, self.HUMAN_ID, 999.0, "계획 실패")
+        self.last_note = plan.note
+        t = max(now, self._turn_started + self.skill.think)
+        queue: list[tuple[float, Command]] = []
+        for cmd in plan.commands:
+            queue.append((t, cmd))
+            t += self.DRIVE_GAP if isinstance(cmd, Drive) else 0.4
+        # 포신은 지금 각도에서 목표 각도까지 나눠서 돌린다 (한 번에 휙 돌지 않게)
+        me = st.tank(self.BOT_ID)
+        t0, e0 = me.turret, me.elev
+        dturret = (plan.turret - t0 + 180.0) % 360.0 - 180.0
+        for i in range(1, self.TURRET_STEPS + 1):
+            k = i / self.TURRET_STEPS
+            queue.append((t + self.TURRET_TIME * k, Turret(self.BOT_ID, t0 + dturret * k, e0 + (plan.elev - e0) * k)))
+        t += self.TURRET_TIME + self.AIM_PAUSE
+        queue.append((t, Fire(self.BOT_ID, plan.shot, st.turn_no)))
+        self._queue = queue
+
+    def _send_bot(self, cmd: Command, now: float) -> None:
+        """봇의 Command를 규칙에 넣는다. 발사가 거부되면 마지막 수단 식으로 한 번 더 쏜다."""
+        from core import ai
+
+        before = self._state.turn_no
+        self._state, events = rules.apply(self._state, cmd, now)
+        self._emit(events)
+        if isinstance(cmd, Fire):
+            self._fired_turn = before
+            if self._state.phase == "aim" and self._state.turn_no == before:
+                self._state, events = rules.apply(self._state, Fire(self.BOT_ID, ai.FALLBACK.spec, before), now)
+                self._emit(events)
 
 
 # ---------------------------------------------------------------------------
