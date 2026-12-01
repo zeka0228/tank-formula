@@ -230,6 +230,8 @@ def test_invite_only_friends_and_decline(social_host):
     assert wait(bob, lambda: last(bob, InviteReceived) is not None)
     inv = last(bob, InviteReceived)
     assert inv.sender == "ann" and inv.kind == "party"
+    assert wait(ann, lambda: any(n.action == "invite" and n.ok for n in notices(ann)))
+    assert not any(n.code == "error" for n in notices(ann))
     bob.send(InviteReply(inv.id, False))
     assert wait(ann, lambda: any(n.code == "declined" for n in notices(ann)))
     # 이미 답한 초대에 다시 답하면 사라진 초대
@@ -345,3 +347,29 @@ def test_social_messages_rejected_on_game_connection(social_host, sessions):
     assert s.connect()
     s.net.send(FriendRemove("bob"))
     assert pump([s], lambda: s.last_error is not None and "보낼 수 없는" in s.last_error)
+
+
+def test_gui_friends():
+    """실제 Ursina 창에서 친구 창, 검색, 친선전 초대, 초대 알림, 파티 2대2 매칭 (tests/gui_friends.py).
+
+    Linux는 xvfb-run이 있을 때, 다른 OS는 TANK_GUI_TEST=1일 때만 돈다.
+    """
+    import os
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    pytest.importorskip("ursina")
+    root = Path(__file__).resolve().parent.parent
+    script = [sys.executable, "-X", "utf8", "-I", str(root / "tests" / "gui_friends.py")]
+    if os.environ.get("TANK_GUI_TEST") == "1":
+        cmd = script
+    elif sys.platform.startswith("linux") and shutil.which("xvfb-run"):
+        cmd = ["xvfb-run", "-a", "-s", "-screen 0 1600x900x24", *script]
+    else:
+        pytest.skip("화면 테스트 환경 없음 (Linux는 xvfb-run, 그 밖은 TANK_GUI_TEST=1)")
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          timeout=200, cwd=root)
+    lines = [ln.strip() for ln in proc.stdout.splitlines()]
+    assert proc.returncode == 0 and "OK" in lines, (lines[-8:], proc.stderr[-2000:])

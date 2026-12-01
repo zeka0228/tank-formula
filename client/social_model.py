@@ -43,8 +43,16 @@ class SocialState:
         self.version = 0                         # 바뀔 때마다 1씩 (화면이 다시 그릴 때를 안다)
 
     def reset(self) -> None:
-        """로그아웃이나 다른 계정으로 로그인: 모두 비운다."""
+        """로그아웃이나 다른 계정으로 로그인: 모두 비운다 (version은 이어서 올려 화면이 다시 그리게)."""
+        version = self.version
         self.__init__()
+        self.version = version + 1
+
+    def apply_notice(self, text: str, ok: bool, now: float | None = None) -> None:
+        """화면 쪽에서 만든 알림 한 줄 (예: 공개 매칭 중이라 초대할 수 없음)."""
+        import time
+        self.notice = Notice(text, ok, time.monotonic() if now is None else now)
+        self.version += 1
 
     def apply(self, msg, now: float) -> None:
         """친구 연결에서 받은 메시지 하나를 반영한다."""

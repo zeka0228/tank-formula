@@ -268,6 +268,8 @@ class MainMenu(Entity):
         self.lab_level = 1                  # 슬라이더 연습장에서 보는 레벨
         self.lab = None                     # 지금 열린 슬라이더 연습장 (client.lab_view.LabPage)
         self.hangul = None                  # 한 줄 소개 칸의 한글 조합기 (client.hangul_field.HangulField)
+        self.friends_win = None             # 친구 창 (client.friends_view.FriendsWindow, S-065). 닫혀 있으면 None
+        self.pending_room_invites: list[str] = []   # 커스텀 방이 만들어지면 친선전 초대를 보낼 친구 닉네임
         self.hangul_on = True               # 소개 칸은 한글 모드로 시작한다 (S-064: 한글로 쓰고 싶다는 요청)
         self._hangul_toggled_at = 0.0
         self._hangul_key_was_down = False
@@ -275,6 +277,8 @@ class MainMenu(Entity):
         self._build_world()
         self.ui = Entity(parent=camera.ui)
         self._build_header()
+        from client.friends_view import InviteBanner
+        self.invite_banner = InviteBanner(self)   # 받은 초대 알림 (S-065), 어느 화면에서든 위쪽 가운데
         self.open(start_page, sound=False)
         if self.cfg.nickname:
             shell.refresh_history()
@@ -312,6 +316,7 @@ class MainMenu(Entity):
         camera.world_rotation = scene_point((rx, ry, 0))
         if self.online_session is not None:
             self._poll_online()
+        self._poll_social()
         if self.lab is not None and self.page == "lab":
             self.lab.tick(time.dt)
         # 입력칸: 글을 쓰는 중인 칸은 옅은 하늘색 (Ursina 기본은 검게 바뀐다)
@@ -347,6 +352,10 @@ class MainMenu(Entity):
         self.chip_name = label(ui, "", W - 48 - cw + 70, 50, scale=0.8)
         self.chip_level = label(ui, "", W - 68, 50, scale=0.62, col=theme.ACCENT_DARK, origin=(0.5, 0))
         self.chip_xp = label(ui, "", W - 68, 84, scale=0.56, col=theme.TEXT_SUB, origin=(0.5, 0))
+        # 친구 창 버튼 (S-065): 칩 왼쪽. 받은 친구 요청과 초대 수를 괄호에 보여 준다
+        self.friends_btn = make_button(ui, "친구", W - 48 - cw - 20 - 75, 70, 150, 56, on_click=self.toggle_friends,
+                                       primary=False, text_scale=0.85)
+        self._friends_seen = -1
         # 접속 대상 한 줄 (S-051): EC2에 붙었는지, EC2가 응답하지 않아 로컬 서버로 왔는지
         self.conn_label = label(ui, "", W - 48, 124, scale=0.6, col=theme.TEXT_SUB, origin=(0.5, 0))
         self._refresh_header()
@@ -378,6 +387,8 @@ class MainMenu(Entity):
             return
         if self.online_session is not None and key != "match":
             self.cancel_online()
+        if self.friends_win is not None:
+            self.close_friends()
         if sound:
             self.shell.audio.play("click")
         if self.page_root is not None:
@@ -405,7 +416,12 @@ class MainMenu(Entity):
     def input(self, key: str) -> None:
         if key == "right alt" and self.hangul is not None and self.hangul.field.active:
             self.toggle_hangul()     # 오른쪽 Alt를 한/영 키로 쓰는 자판
+        if self.friends_win is not None:
+            return   # 친구 창이 열려 있으면 키는 친구 창이 받는다 (Esc는 창 닫기)
         typing = any(f.active for f in self._fields())
+        if key == "f" and not typing and self.logged_in:
+            self.toggle_friends()   # F키로 친구 창 (S-065)
+            return
         if key == "escape" and not typing and self.page != "home":
             self.back()
 
@@ -547,6 +563,12 @@ class MainMenu(Entity):
             self.mode_buttons[key] = make_button(root, name, x + 170 + i * 220, TOP + 165, 200, 52,
                                                  on_click=(lambda k=key: self._pick_mode(k)), text_scale=0.85)
         self._pick_mode(cfg.match_mode, sound=False)
+        st = self.shell.social_state
+        if st.in_party:
+            # 파티 (S-065): 공개 매칭은 파티장이 시작하고, 파티원은 같은 팀으로 2대2에 함께 들어간다
+            who = "파티장" if st.is_leader(cfg.nickname) else "파티원"
+            label(root, f"파티 ({who}): {', '.join(st.party)} · 공개 매칭은 2대2로 함께", x + 740, TOP + 165, scale=0.62,
+                  col=theme.ACCENT_DARK, fit=screen_w_px() - 96 - 40 - 740 - 40)
         # 내 정보
         bar = progression.xp_bar(cfg.xp)
         label(root, "닉네임", x, TOP + 230, scale=0.7, col=theme.TEXT_SUB)
@@ -641,20 +663,30 @@ class MainMenu(Entity):
         self.cfg.save()
         self.start_online(room=code)
 
-    def start_online(self, room: str = "") -> None:
+    def start_online(self, room: str = "", party: str = "") -> None:
         """호스트에 접속한다. room이 ""이면 공개 매칭, "new"면 새 커스텀 방, 그 밖에는 방 코드.
 
-        접속과 대기는 update에서 살핀다 (화면이 멈추지 않게).
+        party는 파티 매칭표 (S-065, 친구 연결의 party_go). 있으면 파티원과 같은 팀으로 2대2 공개 매칭.
+        파티에 들어 있는데 공개 매칭을 누르면: 파티장은 파티 전원의 매칭을 시작하고(party_queue),
+        파티원은 파티장이 시작하기를 기다린다. 접속과 대기는 update에서 살핀다 (화면이 멈추지 않게).
         """
         if self.online_session is not None or not self.logged_in:
+            return
+        st = self.shell.social_state
+        if not room and not party and st.in_party:
+            if st.is_leader(self.cfg.nickname):
+                self.party_match()
+            else:
+                self.online_status.color = theme.ACCENT_DARK
+                self.online_status.text = "파티원입니다. 파티장이 매칭을 시작하면 함께 들어갑니다"
             return
         from net.host import code_version
         from session import RemoteSession
         cfg = self.cfg
         self.online_events = []
         s = RemoteSession(cfg.host, cfg.port, cfg.nickname, version=code_version(), session=cfg.session,
-                          mode=cfg.match_mode, room=room, friendly_fire=cfg.friendly_fire,
-                          same_level=cfg.same_level)
+                          mode="team" if party else cfg.match_mode, room=room, friendly_fire=cfg.friendly_fire,
+                          same_level=cfg.same_level, party=party)
         s.on_event(self.online_events.append)
         s.net.start()
         self.online_session = s
@@ -713,6 +745,10 @@ class MainMenu(Entity):
         self.online_status.color = theme.ACCENT_DARK
         if s.room_info is not None:
             info = s.room_info
+            while self.pending_room_invites:
+                # 친구 창에서 '친선전 초대'를 누른 뒤 만든 방: 코드가 정해졌으니 초대를 보낸다 (S-065)
+                from core.protocol import InviteSend
+                self.shell.social_send(InviteSend(self.pending_room_invites.pop(0), "room", info.code))
             self.online_status.text = (f"커스텀 방 {info.code} · 친구에게 이 코드를 알려 주세요 "
                                        f"({len(info.members)}/{info.capacity}명, 다 모이면 시작)")
             self.online_queue.text = mm.room_line(info)
@@ -725,6 +761,91 @@ class MainMenu(Entity):
             self.online_session = None
             s._handlers.remove(self.online_events.append)
             self.shell.start_online(s, list(self.online_events))
+
+    # 친구와 초대 (S-065) -------------------------------------------------------------
+    def toggle_friends(self) -> None:
+        """머리 줄의 친구 버튼, F키: 친구 창을 열거나 닫는다. 로그인하지 않았으면 계정 화면으로."""
+        if self.friends_win is not None:
+            self.close_friends()
+            return
+        if not self.logged_in:
+            self.open("account")
+            return
+        from client.friends_view import FriendsWindow
+        for f in self._fields():
+            f.active = False          # 뒤 화면의 입력칸이 글자를 받지 않게
+        self.shell.audio.play("click")
+        self.friends_win = FriendsWindow(self)
+
+    def close_friends(self) -> None:
+        if self.friends_win is not None:
+            destroy(self.friends_win)
+            self.friends_win = None
+
+    def _poll_social(self) -> None:
+        """친구 버튼 글을 맞추고, 파티장이 시작한 매칭(party_go)이 오면 따라 들어간다."""
+        st = self.shell.social_state
+        if self._friends_seen != st.version:
+            self._friends_seen = st.version
+            from client import social_model as sm
+            self.friends_btn.text = sm.header_text(st)
+            if self.friends_btn.text_entity is not None:
+                self.friends_btn.text_color = theme.PINK if st.badge() else theme.ACCENT_DARK
+        if st.go is not None:
+            go, st.go = st.go, None
+            self._party_go(go)
+
+    def _party_go(self, go) -> None:
+        """파티 매칭표를 받았다: 매칭 화면을 열고 그 표로 2대2 공개 매칭에 들어간다."""
+        if self.online_session is not None:
+            self.cancel_online()
+        self.cfg.match_mode = "team"
+        if self.page != "match":
+            self.open("match", sound=False)
+        else:
+            self.close_friends()
+            self._pick_mode("team", sound=False)
+        self.start_online(party=go.ticket)
+
+    def party_match(self) -> None:
+        """파티장: 파티 전원을 2대2 공개 매칭에 넣는다 (호스트가 모두에게 party_go를 보낸다)."""
+        from core.protocol import PartyQueue
+        if not self.shell.social_send(PartyQueue(same_level=self.cfg.same_level)):
+            self.shell.audio.play("error")
+            return
+        self.shell.audio.play("click")
+
+    def invite_room(self, nick: str) -> None:
+        """친선전 초대: 내 커스텀 방으로 부른다. 방이 없으면 지금 고른 모드로 새 방을 만든 뒤 보낸다."""
+        from core.protocol import InviteSend
+        s = self.online_session
+        if s is not None and s.room_info is not None:
+            self.shell.social_send(InviteSend(nick, "room", s.room_info.code))
+            self.shell.audio.play("click")
+            return
+        if s is not None:
+            self.shell.social_state.apply_notice("공개 매칭 중입니다. 매칭을 취소한 뒤 친선전에 초대해 주세요", False)
+            self.shell.audio.play("error")
+            return
+        self.pending_room_invites.append(nick)
+        self.open("match")
+        self.start_online(room="new")
+
+    def answer_invite(self, invite_id: int, accept: bool) -> None:
+        """초대 알림의 수락, 거절. 친선전을 수락하면 그 방 코드로 들어간다."""
+        from core.protocol import InviteReply
+        st = self.shell.social_state
+        inv = st.pop_invite(invite_id)
+        if inv is None:
+            return
+        self.shell.social_send(InviteReply(invite_id, accept))
+        self.shell.audio.play("click")
+        if accept and inv.kind == "room":
+            if self.online_session is not None:
+                self.cancel_online()      # 공개 매칭 중이었으면 빠져나와 친구 방으로
+            if self.page != "match":
+                self.open("match", sound=False)
+            self.start_online(room=inv.room)
 
     # 오프라인 대전 ----------------------------------------------------------------
     def _page_local(self, root) -> None:
@@ -1723,6 +1844,11 @@ class Shell(Entity):
         self._again = False                   # 받는 중에 다시 받기를 요청받음
         self._done_jobs: list = []            # 계정 요청 스레드가 넣는 (done, 결과)
         self._pending: Callable[[], None] | None = None
+        # 친구 연결 (S-065, net/social_client.py): 로그인해 있는 동안 계속 열어 둔다
+        from client.social_model import SocialState
+        self.social = None
+        self.social_key: tuple | None = None   # 지금 친구 연결의 (주소, 포트, 닉네임, 세션)
+        self.social_state = SocialState()
         # 로그인하지 않았으면 계정 화면부터 (회원가입 / 로그인, "나중에"로 홈)
         self.show_menu("home" if self.cfg.nickname and self.cfg.session else "account", notice=notice)
 
@@ -1750,9 +1876,38 @@ class Shell(Entity):
         if self._fetch_result is not None:
             self._apply_fetch(*self._fetch_result)
             self._fetch_result = None
+        self._social_tick()
         if self._pending is not None:
             job, self._pending = self._pending, None
             job()
+
+    # 친구 연결 (S-065) ---------------------------------------------------------------
+    def _social_tick(self) -> None:
+        """로그인 상태에 맞춰 친구 연결을 열고 닫으며, 받은 메시지를 SocialState에 반영한다."""
+        cfg = self.cfg
+        key = (cfg.host, cfg.port, cfg.nickname, cfg.session) if cfg.nickname and cfg.session else None
+        if key != self.social_key:
+            self.stop_social()
+            self.social_key = key
+            if key is not None:
+                from net.social_client import SocialClient
+                self.social = SocialClient(*key).start()
+        now = _time.monotonic()
+        if self.social is not None:
+            for msg in self.social.poll():
+                self.social_state.apply(msg, now)
+        self.social_state.tick(now)
+
+    def social_send(self, msg) -> bool:
+        """친구 연결로 보낸다. 연결이 없으면 False."""
+        return self.social is not None and self.social.send(msg)
+
+    def stop_social(self) -> None:
+        if self.social is not None:
+            self.social.close()
+            self.social = None
+        self.social_key = None
+        self.social_state.reset()
 
     def _later(self, job: Callable[[], None]) -> None:
         self._pending = job
@@ -1917,6 +2072,7 @@ class Shell(Entity):
 
     def quit(self) -> None:
         self._clear()
+        self.stop_social()
         self.stop_debug_window()
         self.stop_local_server()
         application.quit()

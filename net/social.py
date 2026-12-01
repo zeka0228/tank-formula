@@ -350,7 +350,7 @@ class SocialHub:
         self._send(target, self._invite_msg(inv))
         what = "파티" if kind == "party" else f"친선전 (방 {room})"
         self._notice(name, act, True, f"{target}님을 {what}에 초대했습니다")
-        self.host._log("invite", nickname=name, other=target, kind=kind, room=room or None)
+        self.host._log("invite", nickname=name, other=target, invite_kind=kind, room_code=room or None)
 
     @staticmethod
     def _invite_msg(inv: Invite) -> InviteReceived:
