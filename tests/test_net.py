@@ -125,7 +125,8 @@ def host_factory():
     made: list = []
 
     def make(**kwargs) -> HostThread:
-        attrs = {k: kwargs.pop(k) for k in list(kwargs) if k in ("reconnect_window", "linger", "hello_timeout")}
+        attrs = {k: kwargs.pop(k) for k in list(kwargs)
+                 if k in ("reconnect_window", "linger", "hello_timeout", "long_drop", "max_long_drops")}
         attrs.setdefault("linger", 0.3)
         h = HostThread(**kwargs).start(**attrs)
         made.append(h)
@@ -651,6 +652,51 @@ def test_leave_in_queue_frees_name(host_factory, sessions):
     a2 = sessions(h.port, "에이")
     assert a2.connect(), a2.last_error
     assert pump([], lambda: h.call(lambda: len(h.host.queue)) == 1, timeout=3)
+
+
+def test_reconnect_window_is_ten_seconds():
+    """S-067: 끊겼을 때 기다리는 시간은 호스트와 클라이언트 모두 10초, 긴 끊김은 5초 넘게, 3번."""
+    from net import client as client_mod
+    assert host_mod.RECONNECT_WINDOW == 10.0 and client_mod.RECONNECT_WINDOW == 10.0
+    assert host_mod.LONG_DROP == 5.0 and host_mod.MAX_LONG_DROPS == 3
+
+
+def _drop_and_return(h, a, b) -> None:
+    """a의 선을 뽑았다가 자동 재접속으로 돌아올 때까지 기다린다 (재접속 시도 간격 1초)."""
+    a.events.clear()
+    _drop_connection(a)
+    assert pump([a, b], lambda: any(isinstance(e, ErrorMsg) and e.code == "disconnected" for e in a.events))
+    assert pump([a, b], lambda: a.status == "connected" and any(isinstance(e, MatchStart) for e in a.events),
+                timeout=5)
+
+
+def test_short_drop_is_not_counted(host_factory, sessions):
+    """S-067: 긴 끊김 기준(여기선 5초 그대로)보다 짧게 끊겼다 돌아오면 세지 않는다."""
+    h, a, b = joined_pair(host_factory, sessions)
+    _drop_and_return(h, a, b)
+    assert h.call(lambda: h.host.rooms[0].slots[0].long_drops) == 0
+    assert b.state.phase != "over"
+
+
+def test_after_three_long_drops_next_drop_loses_at_once(host_factory, sessions):
+    """S-067: 긴 끊김이 3번 쌓이면 그다음 끊김은 재접속 시간을 기다리지 않고 바로 상대 승리.
+
+    시험에서는 긴 끊김 기준을 0.2초로 줄인다 (자동 재접속이 1초 뒤라 끊길 때마다 긴 끊김이 된다).
+    재접속 시간은 30초로 늘려, 판이 끝난 것이 시간 초과가 아니라 즉시 처리 때문임을 보인다.
+    """
+    store = FakeStore()
+    h, a, b = joined_pair(host_factory, sessions, store=store, reconnect_window=30.0, long_drop=0.2)
+    for n in (1, 2, 3):
+        _drop_and_return(h, a, b)
+        assert h.call(lambda: h.host.rooms[0].slots[0].long_drops) == n
+        assert b.state.phase != "over"
+    t0 = time.monotonic()
+    _drop_connection(a)
+    assert pump([b], lambda: b.state.phase == "over", timeout=5)
+    assert time.monotonic() - t0 < 5
+    assert b.state.winner == 1
+    end = [c for c in store.calls if c[0] == "end_match"]
+    assert end and end[0][3] == "disconnect"
 
 
 def test_lobby_disconnect_frees_seat(host_factory, sessions):

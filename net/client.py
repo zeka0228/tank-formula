@@ -30,7 +30,7 @@ log = logging.getLogger("tank.client")
 
 PING_INTERVAL = 2.0         # ping 주기 (초)
 CONNECT_TIMEOUT = 5.0       # TCP 접속 제한 시간 (초)
-RECONNECT_WINDOW = 60.0     # 끊긴 뒤 재접속을 시도하는 시간 (초), 호스트와 같다
+RECONNECT_WINDOW = 10.0     # 끊긴 뒤 재접속을 시도하는 시간 (초), 호스트와 같다 (S-067)
 RECONNECT_DELAY = 1.0       # 재접속 시도 간격 (초)
 RTT_KEEP = 50               # 최근 왕복 지연을 몇 개 보관할지
 LEAVE_TIMEOUT = 0.5         # 닫기 전에 leave를 보내며 기다리는 최대 시간 (초)
@@ -121,7 +121,7 @@ class NetClient:
 
         leave가 True면 닫기 전에 leave를 보내 스스로 나간다고 알린다 (B-024). 호스트는 판 중이면 내 탱크를
         바로 격파 처리하고(상대는 곧바로 승리) 닉네임을 풀어 준다. False면 그냥 끊는다 (선이 빠진 것과 같아
-        호스트가 60초 동안 재접속을 기다린다. 시험에서 프로그램이 죽은 상황을 만들 때 쓴다).
+        호스트가 10초 동안 재접속을 기다린다. 시험에서 프로그램이 죽은 상황을 만들 때 쓴다).
         """
         self._closing = True
         loop = self._loop
@@ -190,7 +190,7 @@ class NetClient:
                 return
             now = time.monotonic()
             if self._welcome_count > count_before or lost_at is None:
-                # 방금 연결은 성공했다가 끊겼다: 새로 60초를 센다
+                # 방금 연결은 성공했다가 끊겼다: 재접속 시간을 새로 센다
                 lost_at = now
                 self._push(NetStatus("disconnected", "연결이 끊겼습니다. 다시 접속하는 중…"))
             if now - lost_at >= self.reconnect_window:
