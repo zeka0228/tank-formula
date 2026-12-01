@@ -15,7 +15,15 @@
 
     곡선 보너스 = BEND_MAX × min(1, 꺾임 / BEND_FULL_DEG) × min(1, 옆 폭 / WIDTH_FULL)
     엄폐 보너스 = HIDDEN_BONUS (가려 있었으면)
-    합계는 TOTAL_MAX(0.3)를 넘지 않는다.
+    아슬아슬 보너스 = NEAR_BONUS (공중 장애물 표면에 NEAR_DIST 안까지 스쳤으면, 17)
+    링 보너스 = RING_BONUS × 통과한 링 수 (RING_MAX개까지, 17)
+    합계는 TOTAL_MAX(0.4)를 넘지 않는다.
+
+한 묶음인 이유 (17 · 3절): 기둥 뒤 링을 지나려면 옆으로 휘어야 하고, 장애물을 스치려면 장애물 옆을
+돌아야 한다. 같은 묘기 하나가 곡선, 링, 아슬아슬에서 따로 상한까지 받으면 보상이 겹친다.
+그래서 모두 같은 합계에 더하고 상한을 하나만 둔다. 상한을 0.3에서 0.4로 올린 것은
+곡선+엄폐만으로 이미 0.3에 닿을 수 있어서, 장애물 보상이 의미가 있게 하려는 것이다.
+한 발 피해 상한 HIT_DAMAGE_CAP(99)은 그대로라 만피 탱크를 한 방에 격파하지는 못한다.
 
 포신 방향이나 수식 좌표가 아니라 실제 궤적만 보므로, 포탑을 돌려 "옆으로 가는 척"할 수 없다.
 타겟과의 높이나 좌우 좌표 차이는 보지 않는다 (위치 운이고, 직선도 포신 각도만으로 맞힌다).
@@ -43,7 +51,11 @@ BEND_FULL_DEG = 90.0        # 이만큼 꺾이면 곡선 보너스 최대
 BEND_MAX = 0.2              # 곡선 보너스 최대 (+20%)
 WIDTH_FULL = 4.0            # 옆으로 이만큼(m) 벗어나면 폭 조건 만점. 탱크 폭(3 m)보다 조금 넓게
 HIDDEN_BONUS = 0.1          # 발사 순간 지형에 가려 안 보이던 타겟을 맞히면 +10%
-TOTAL_MAX = 0.3             # 두 보너스 합의 상한 (+30%)
+TOTAL_MAX = 0.4             # 모든 궤적 보너스 합의 상한 (+40%). 16에서는 0.3이었다 (17 · 3절, S-050)
+NEAR_DIST = 1.0             # 공중 장애물 표면에서 이 거리(m) 안을 스치면 아슬아슬 (17)
+NEAR_BONUS = 0.1            # 아슬아슬 보너스 (+10%)
+RING_BONUS = 0.1            # 링 하나당 보너스 (+10%)
+RING_MAX = 2                # 링 보너스를 세는 최대 개수
 MIN_PATH = 3.0              # 궤적이 이보다 짧으면(m) 모양을 잴 수 없으니 곡선 보너스 0
 MIN_FLAT = 1e-3             # 수평 성분이 이보다 짧은 선(거의 수직)은 방향을 정할 수 없어 건너뛴다
 LOS_STEP = 0.5              # 시야 검사 때 직선을 따라가는 간격 (m)
@@ -63,6 +75,11 @@ class CurveBonus:
     curve: float         # 곡선 보너스 (0 ~ BEND_MAX)
     cover: float         # 엄폐 보너스 (0 또는 HIDDEN_BONUS)
     total: float         # 합계 (0 ~ TOTAL_MAX). 피해 배율은 1 + total
+    # 아래는 17 공중 장애물과 궤적 보상에서 추가 (사용자 확인 2026-12-01). 예전 메시지와 맞게 기본값을 둔다
+    gap: float = -1.0    # 궤적이 장애물 표면에 가장 가까이 간 거리 (m). 장애물이 없는 판이면 -1
+    near: float = 0.0    # 아슬아슬 보너스 (0 또는 NEAR_BONUS)
+    rings: int = 0       # 통과한 링 수
+    ring: float = 0.0    # 링 보너스 (RING_BONUS × min(rings, RING_MAX))
 
 
 NO_BONUS = CurveBonus(0.0, 0.0, False, 0.0, 0.0, 0.0)
@@ -193,18 +210,30 @@ def target_hidden(terrain: Terrain, muzzle: Vec3, center: Vec3, radius: float = 
     return all(_line_blocked(terrain, muzzle, p, step) for p in probes)
 
 
-def evaluate(points: Sequence[Vec3], hidden: bool) -> CurveBonus:
-    """궤적 점들(발사점 ~ 착탄점, 월드 좌표)과 시야로 보너스를 정한다."""
+def evaluate(points: Sequence[Vec3], hidden: bool, gap: float | None = None, rings: int = 0,
+             shape: bool = True) -> CurveBonus:
+    """궤적 점들(발사점 ~ 착탄점, 월드 좌표)과 시야, 장애물 측정값으로 보너스를 정한다.
+
+    gap: 장애물 표면까지 가장 가까웠던 거리 (obstacles.closest_gap). None이면 장애물 없는 판.
+    rings: 통과한 링 수 (obstacles.rings_passed의 개수).
+    shape: False면 곡선과 엄폐는 재지 않는다. 장갑 판정이 없는 레벨 1~2의 직격에서
+    장애물 보상(아슬아슬, 링)만 줄 때 쓴다. 곡선 보너스는 16대로 레벨 3부터다.
+    """
     pts = list(points)
-    if len(pts) < 2 or path_length(pts) < MIN_PATH:
+    if not shape or len(pts) < 2 or path_length(pts) < MIN_PATH:
         bend, width, curve = 0.0, 0.0, 0.0
     else:
         bend = bend_degrees(pts)
         width = side_width(pts)
         curve = BEND_MAX * min(1.0, bend / BEND_FULL_DEG) * min(1.0, width / WIDTH_FULL)
+    hidden = hidden and shape
     cover = HIDDEN_BONUS if hidden else 0.0
-    total = min(TOTAL_MAX, curve + cover)
-    return CurveBonus(round(bend, 1), round(width, 2), hidden, round(curve, 3), cover, round(total, 3))
+    near = NEAR_BONUS if gap is not None and gap <= NEAR_DIST else 0.0
+    ring = RING_BONUS * min(max(0, rings), RING_MAX)
+    total = min(TOTAL_MAX, curve + cover + near + ring)
+    return CurveBonus(round(bend, 1), round(width, 2), hidden, round(curve, 3), cover, round(total, 3),
+                      gap=round(gap, 2) if gap is not None else -1.0, near=near, rings=max(0, rings),
+                      ring=round(ring, 3))
 
 
 def apply(amount: int, bonus: CurveBonus | None) -> int:
@@ -222,20 +251,35 @@ def apply(amount: int, bonus: CurveBonus | None) -> int:
 def popup_text(bonus: CurveBonus | None) -> str:
     """착탄 안내 줄 뒤와 착탄점 위에 띄우는 짧은 글자. 보너스가 없으면 빈 문자열.
 
-    예: "곡선 +30%" (곡선이 있으면 합계), "엄폐 +10%" (엄폐만). 안내 줄이 좁아서 한 마디로 줄인다."""
+    예: "곡선 +30%" (곡선이 있으면 합계), "엄폐 +10%" (엄폐만). 안내 줄이 좁아서 한 마디로 줄인다.
+    머리말은 곡선 → 링 → 아슬아슬 → 엄폐 순으로 처음 붙은 것이다 (17). 예: "링×2 +20%"."""
     if bonus is None or bonus.total <= 0.0:
         return ""
-    head = "곡선" if bonus.curve > 0.0 else "엄폐"
-    return f"{head} +{round(bonus.total * 100)}%"
+    return f"{_labels(bonus)[0][0]} +{round(bonus.total * 100)}%"
+
+
+def _labels(bonus: CurveBonus) -> list[tuple[str, float]]:
+    """붙은 보너스들의 (이름, 값) 목록. 순서는 곡선, 링, 아슬아슬, 엄폐."""
+    parts = []
+    if bonus.curve > 0.0:
+        parts.append(("곡선", bonus.curve))
+    if bonus.ring > 0.0:
+        parts.append((f"링×{bonus.rings}" if bonus.rings > 1 else "링", bonus.ring))
+    if bonus.near > 0.0:
+        parts.append(("아슬아슬", bonus.near))
+    if bonus.cover > 0.0:
+        parts.append(("엄폐", bonus.cover))
+    return parts
 
 
 def bonus_message(bonus: CurveBonus | None) -> str:
-    """보너스 내역 한 줄 (디버그 창, 기록용). 보너스가 없으면 빈 문자열. 예: "곡선 +19% · 엄폐 +10%"."""
+    """보너스 내역 한 줄 (디버그 창, 기록용). 보너스가 없으면 빈 문자열. 예: "곡선 +19% · 엄폐 +10%".
+
+    합계가 상한(TOTAL_MAX)에 걸렸으면 끝에 "(상한 40%)"를 붙인다."""
     if bonus is None or bonus.total <= 0.0:
         return ""
-    parts = []
-    if bonus.curve > 0.0:
-        parts.append(f"곡선 +{round(bonus.curve * 100)}%")
-    if bonus.cover > 0.0:
-        parts.append(f"엄폐 +{round(bonus.cover * 100)}%")
+    parts = [f"{name} +{round(v * 100)}%" for name, v in _labels(bonus)]
+    raw = bonus.curve + bonus.cover + bonus.near + bonus.ring
+    if raw > bonus.total + 1e-9:
+        parts.append(f"(상한 {round(TOTAL_MAX * 100)}%)")
     return " · ".join(parts)

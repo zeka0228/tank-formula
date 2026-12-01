@@ -84,7 +84,8 @@ class TankState:
 
 
 # 포탄 비행이 끝난 이유 (04 궤적 시뮬레이션과 충돌 · 종료 종류)
-ImpactKind = Literal["tank", "terrain", "out", "timeout", "broken", "fizzle"]
+# "obstacle"은 공중 장애물(17)에 닿음. 사용자 확인 뒤 추가 (2026-12-01, S-050)
+ImpactKind = Literal["tank", "terrain", "out", "timeout", "broken", "fizzle", "obstacle"]
 
 
 @dataclass(frozen=True)

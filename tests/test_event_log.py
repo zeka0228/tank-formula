@@ -24,6 +24,9 @@ from tools import event_log as tool
 
 from test_net import host_factory, joined_pair, play_until_over, pump, sessions  # noqa: F401  (fixture)
 
+# 정해진 식으로 판을 끝까지 치는 테스트라 공중 장애물(17)을 끈다 (conftest.no_obstacles, S-050)
+pytestmark = pytest.mark.usefixtures("no_obstacles")
+
 
 @pytest.fixture
 def store(tmp_path):

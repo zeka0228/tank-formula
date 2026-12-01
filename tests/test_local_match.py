@@ -22,6 +22,9 @@ from core import formula, levels, trajectory
 from core.protocol import Aim, Fire, FlightDone, MatchOver, ShotFired, ShotRejected
 from core.types import ShotSpec
 
+# 정해진 식으로 판을 끝까지 치는 테스트라 공중 장애물(17)을 끈다 (conftest.no_obstacles, S-050)
+pytestmark = pytest.mark.usefixtures("no_obstacles")
+
 ROOT = Path(__file__).resolve().parent.parent
 
 

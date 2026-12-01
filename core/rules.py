@@ -20,7 +20,7 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Literal
 
-from core import armor, curve, formula, items, levels, trajectory
+from core import armor, curve, formula, items, levels, obstacles, trajectory
 from core.protocol import (
     Aim,
     Command,
@@ -68,7 +68,11 @@ SPAWN_RADIUS_MAX = 32.0
 TEAM_SPREAD_DEG = 28.0      # 팀전: 같은 팀 탱크 사이의 각도 (원 위에서 붙어서 시작, S-032)
 
 # 폭발(범위 피해)이 일어나는 착탄 종류 (04 · 종료 종류). out, fizzle은 폭발 없음.
-EXPLODING_KINDS = frozenset({"tank", "terrain", "timeout", "broken"})
+# 공중 장애물(17)에 닿아도 그 자리에서 터진다. 기뢰는 더 크게 터진다 (obstacles.MINE_BLAST_*)
+EXPLODING_KINDS = frozenset({"tank", "terrain", "timeout", "broken", "obstacle"})
+
+# 비용 이월 (17 · 2절): 이번 발에서 남긴 비용의 절반을 다음 자기 턴 한도에 더한다
+CARRY_MAX = 10              # 이월 상한. 레벨 한도의 절반을 넘지 않는다 (carry_limit)
 
 Phase = Literal["lobby", "aim", "flying", "over"]
 
@@ -106,6 +110,8 @@ class GameState:
     items: tuple[ItemDrop, ...] = ()           # 지금 맵 위에 있는 아이템
     boosts: tuple[int, ...] = ()               # 탱크별 남은 공격력 증가 턴 (비어 있으면 모두 0)
     next_item: int = 0                         # 다음에 떨어질 아이템의 id
+    # 아래는 17 공중 장애물과 궤적 보상에서 추가
+    carry: tuple[int, ...] = ()                # 탱크별 다음 자기 턴에 더해질 비용 이월 (비어 있으면 모두 0)
 
     def tank(self, tank_id: int) -> TankState:
         """id로 탱크를 찾는다. 탱크 id는 tanks 안의 위치와 같다."""
@@ -141,6 +147,36 @@ def _terrain(seed: int, level_id: int) -> Terrain:
     만들 때 계산이 많아서 캐시한다 (Terrain은 만든 뒤 바뀌지 않는다).
     """
     return Terrain.for_level(seed, level_id)
+
+
+def _layout(state: GameState) -> obstacles.Layout:
+    """이 판의 공중 장애물과 링 (17). seed와 레벨로 정해지고 캐시된다."""
+    return obstacles.layout(state.seed, state.level_id)
+
+
+def carry_limit(level_id: int) -> int:
+    """레벨의 비용 이월 상한 = min(CARRY_MAX, 레벨 기본 한도의 절반).
+
+    레벨 1(한도 8)에 +10을 얹으면 한도가 두 배가 넘어 레벨 차이가 무너지므로 절반으로 묶는다.
+    """
+    return min(CARRY_MAX, levels.get_level(level_id).cost_cap // 2)
+
+
+def carry_of(state: GameState, tank_id: int) -> int:
+    """탱크의 비용 이월. 예전 상태(carry가 빈 튜플)면 0."""
+    return state.carry[tank_id] if state.carry else 0
+
+
+def next_carry(level_id: int, cap: int, cost: int) -> int:
+    """이번 발의 한도 cap과 비용 cost로 다음 턴 이월량을 구한다: (남은 비용) // 2, carry_limit까지."""
+    return max(0, min(carry_limit(level_id), (cap - cost) // 2))
+
+
+def _set_carry(state: GameState, tank_id: int, value: int) -> GameState:
+    """탱크 하나의 비용 이월을 바꾼 새 상태."""
+    carry = list(state.carry) if state.carry else [0] * len(state.tanks)
+    carry[tank_id] = value
+    return replace(state, carry=tuple(carry))
 
 
 def forward_vector(yaw_deg: float) -> tuple[float, float]:
@@ -260,6 +296,7 @@ def new_match(seed: int, level_id: int, names: list[str], teams: tuple[int, ...]
         out_turn=(0,) * len(tanks), team_last=(-1,) * n_teams, modules=((),) * len(tanks),
         repair_kits=(armor.REPAIR_KITS,) * len(tanks),
         boosts=(0,) * len(tanks),
+        carry=(0,) * len(tanks),
     )
     return state, []
 
@@ -392,6 +429,9 @@ def _can_move(state: GameState, tank: TankState, x: float, z: float, dist: float
     rise = terrain.height(x, z) - tank.pos[1]
     if rise > 0 and math.degrees(math.atan2(rise, dist)) > MAX_SLOPE_DEG:
         return False
+    # 땅에 닿은 공중 장애물(기둥, 낮은 방패 범위)은 지나갈 수 없다 (17)
+    if obstacles.blocks_ground(_layout(state), x, z, terrain.height(x, z), trajectory.TANK_RADIUS):
+        return False
     # 다른 탱크와 2 × TANK_RADIUS 안으로 들어가면 취소 (x-z 평면 거리). 파괴된 탱크도 장애물이다.
     min_gap = 2 * trajectory.TANK_RADIUS
     for other in state.tanks:
@@ -453,6 +493,8 @@ def _on_fire(state: GameState, cmd: Fire, now: float) -> tuple[GameState, list[E
     if "barrel" in state.effects:
         # 포신 파손: 이번 턴 비용 한도가 줄어든다 (14 · 6절). 호스트가 검사하므로 우회할 수 없다
         level = replace(level, cost_cap=armor.damaged_cost_cap(level.cost_cap))
+    # 비용 이월 (17): 지난 발에서 남긴 비용을 더한다. 포신 파손으로 줄어든 뒤에 더한다
+    level = replace(level, cost_cap=level.cost_cap + carry_of(state, cmd.player_id))
     compiled = formula.compile_shot(cmd.shot, level)
     if isinstance(compiled, list):
         return state, [ShotRejected(tuple(compiled))]
@@ -460,11 +502,17 @@ def _on_fire(state: GameState, cmd: Fire, now: float) -> tuple[GameState, list[E
     shooter = state.tank(cmd.player_id)
     muzzle = trajectory.muzzle_position(shooter)
     aim_yaw = trajectory.aim_yaw(shooter)
+    layout = _layout(state)
     result = trajectory.simulate_shot(
         compiled, muzzle, aim_yaw, _terrain(state.seed, state.level_id), list(state.tanks), shooter.id,
-        elev_deg=shooter.elev,
+        elev_deg=shooter.elev, obstacles=layout.obstacles,
     )
     impact = result.impact
+    # 기뢰에 닿았으면 기뢰 중심에서 크게 터진다 (17). 다른 장애물은 보통 폭발
+    mine = None
+    if impact.kind == "obstacle":
+        hit_ob = obstacles.obstacle_at(layout, impact.pos, impact.t)
+        mine = hit_ob if hit_ob is not None and hit_ob.kind == "mine" else None
 
     # 장갑 판정 (14): 레벨 3부터, 탱크에 맞았을 때만. 방향은 착탄 순간 수식의 접선
     armor_hit: ArmorHit | None = None
@@ -477,17 +525,29 @@ def _on_fire(state: GameState, cmd: Fire, now: float) -> tuple[GameState, list[E
         armor_hit = armor.resolve(state.tank(impact.tank_id), impact.pos, direction or (0.0, -1.0, 0.0))
 
     spared = _spared(state, shooter.id)
-    damages = _compute_damages(state.tanks, impact.kind, impact.pos, impact.tank_id, spared, armor_hit)
+    if mine is not None:
+        damages = _compute_damages(state.tanks, impact.kind, mine.center, None, spared, None, blast=True)
+    else:
+        damages = _compute_damages(state.tanks, impact.kind, impact.pos, impact.tank_id, spared, armor_hit)
 
-    # 곡선 보너스 (16): 장갑을 관통한 직격에만. 실제 궤적(월드 좌표)의 모양과 발사 순간 시야로 정한다
+    # 궤적 보너스 (16 곡선 + 17 장애물): 도탄이 아닌 직격에만, 맞은 탱크의 피해에만 곱한다.
+    # 곡선과 엄폐는 장갑 판정이 있는 레벨 3부터 (16 그대로), 아슬아슬과 링은 장애물이 있는 모든 레벨에서.
+    # 모두 한 합계에 더하고 상한(curve.TOTAL_MAX)을 하나만 둔다 (17 · 3절: 같은 묘기의 겹치는 보상 방지)
     bonus: CurveBonus | None = None
-    if armor_hit is not None and not armor_hit.ricochet:
-        target = state.tank(impact.tank_id)
-        center = (target.pos[0], target.pos[1] + trajectory.TANK_CENTER_Y, target.pos[2])
-        hidden = curve.target_hidden(_terrain(state.seed, state.level_id), muzzle, center, trajectory.TANK_RADIUS)
-        bonus = curve.evaluate([p for _, p in result.samples], hidden)
-        damages = [_rescale(state, d, curve.apply(d.amount, bonus)) if d.id == impact.tank_id else d
-                   for d in damages]
+    if impact.kind == "tank" and impact.tank_id is not None and not (armor_hit is not None and armor_hit.ricochet):
+        shape = armor_hit is not None
+        hidden = False
+        if shape:
+            target = state.tank(impact.tank_id)
+            center = (target.pos[0], target.pos[1] + trajectory.TANK_CENTER_Y, target.pos[2])
+            hidden = curve.target_hidden(_terrain(state.seed, state.level_id), muzzle, center,
+                                         trajectory.TANK_RADIUS)
+        gap = obstacles.closest_gap(layout, result.samples)
+        passed = len(obstacles.rings_passed(layout, result.samples))
+        if shape or gap is not None or passed:
+            bonus = curve.evaluate([p for _, p in result.samples], hidden, gap, passed, shape=shape)
+            damages = [_rescale(state, d, curve.apply(d.amount, bonus)) if d.id == impact.tank_id else d
+                       for d in damages]
     # 공격력 증가 (15): 쏜 탱크에 남은 턴이 있으면 이 발의 모든 피해에 배율을 곱한다 (도탄 감소 피해 포함)
     boost = _boost_of(state, shooter.id)
     if boost > 0:
@@ -509,6 +569,8 @@ def _on_fire(state: GameState, cmd: Fire, now: float) -> tuple[GameState, list[E
             state = _set_modules(state, hit_id, _broken(state, hit_id) + (armor_hit.module,))
             extra.append(_module_event(state, hit_id, (armor_hit.module,), "hit"))
 
+    # 비용 이월 (17): 이번 한도에서 남긴 비용의 절반을 다음 자기 턴에 더한다
+    state = _set_carry(state, shooter.id, next_carry(state.level_id, level.cost_cap, compiled.cost))
     state = replace(
         state,
         tanks=tuple(tanks),
@@ -658,7 +720,7 @@ def _spared(state: GameState, shooter_id: int) -> frozenset[int]:
 
 def _compute_damages(tanks: tuple[TankState, ...], kind: str, pos: Vec3,
                      hit_id: int | None, spared: frozenset[int] = frozenset(),
-                     armor_hit: ArmorHit | None = None) -> list[Damage]:
+                     armor_hit: ArmorHit | None = None, blast: bool = False) -> list[Damage]:
     """착탄 한 번의 피해 목록 (05 · 수치).
 
     - 직격(kind == "tank")이면 맞은 탱크에 40.
@@ -670,7 +732,10 @@ def _compute_damages(tanks: tuple[TankState, ...], kind: str, pos: Vec3,
         도탄이면 폭발하지 않는다. 맞은 탱크만 round(50 × 0.2) = 10을 받는다 (S-044).
         아니면 직접 맞은 탱크는 round(50 × 배율)만 받고 범위 피해는 따로 받지 않는다.
         다른 탱크는 예전처럼 범위 피해를 받는다.
+    - blast가 True면 공중 기뢰 폭발이다 (17). pos는 기뢰 중심이고, 반경과 최대치가
+      obstacles.MINE_BLAST_RADIUS(7 m), MINE_BLAST_MAX(35)로 커진다.
     """
+    radius, peak = (obstacles.MINE_BLAST_RADIUS, obstacles.MINE_BLAST_MAX) if blast else (SPLASH_RADIUS, SPLASH_MAX)
     if kind not in EXPLODING_KINDS:
         return []
     if armor_hit is not None and armor_hit.ricochet:
@@ -694,8 +759,8 @@ def _compute_damages(tanks: tuple[TankState, ...], kind: str, pos: Vec3,
             amount += DIRECT_DAMAGE
         center = (t.pos[0], t.pos[1] + trajectory.TANK_CENTER_Y, t.pos[2])
         d = math.dist(center, pos)
-        if d < SPLASH_RADIUS:
-            amount += round(SPLASH_MAX * (1 - d / SPLASH_RADIUS))
+        if d < radius:
+            amount += round(peak * (1 - d / radius))
         if amount > 0:
             result.append(Damage(t.id, amount, max(0, t.hp - amount)))
     return result
@@ -800,6 +865,9 @@ def _end_turn(state: GameState, now: float) -> tuple[GameState, list[Event]]:
         last = list(state.team_last)
         last[state.team_of(state.turn_player)] = state.turn_player
         state = replace(state, team_last=tuple(last))
+    # 비용 이월 (17): 쏘지 않고 끝난 턴(시간 초과, 나감)이면 이월이 사라진다. 이월은 "다음 한 발"에만 쓴다
+    if state.phase == "aim" and carry_of(state, state.turn_player):
+        state = _set_carry(state, state.turn_player, 0)
     # 공격력 증가 (15): 방금 끝난 차례의 탱크는 남은 턴이 하나 준다 (쏘지 않고 넘긴 턴도 센다)
     boost_changed = _boost_of(state, state.turn_player) > 0
     if boost_changed:
@@ -828,10 +896,13 @@ def _end_turn(state: GameState, now: float) -> tuple[GameState, list[Event]]:
         flight_acks=frozenset(),
         effects=effects,
     )
-    events: list[Event] = [_tank_update(state, nxt), Turn(nxt, state.turn_no, TURN_TIME_LIMIT, effects)]
+    events: list[Event] = [_tank_update(state, nxt), Turn(nxt, state.turn_no, TURN_TIME_LIMIT, effects,
+                                                                          carry_of(state, nxt))]
     # 아이템 드롭 (15): 정해진 턴이 시작될 때 맵에 떨어진다. 공격력 증가 턴이 줄었으면 그것도 알린다
+    layout = _layout(state)
     dropped = items.roll_drops(state.seed, state.turn_no, _terrain(state.seed, state.level_id), state.tanks,
-                               state.items, state.next_item, state.teams)
+                               state.items, state.next_item, state.teams,
+                               avoid=lambda x, z, y: obstacles.blocks_ground(layout, x, z, y, items.PICKUP_RADIUS))
     if dropped:
         state = replace(state, items=state.items + tuple(dropped), next_item=state.next_item + len(dropped))
     if dropped or boost_changed:

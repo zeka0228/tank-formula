@@ -21,6 +21,10 @@ if str(ROOT) not in sys.path:
 
 import main as entry  # noqa: E402
 from core import trajectory  # noqa: E402
+from core import obstacles  # noqa: E402
+
+# 정해진 포물선으로 한 판을 끝까지 치는 스크립트라 공중 장애물(17)을 끈다 (conftest.no_obstacles와 같음, S-050)
+obstacles.layout = lambda seed, level_id: obstacles.EMPTY
 from core.protocol import Aim  # noqa: E402
 
 TIME_LIMIT = 120.0   # 이 시간 안에 판이 안 끝나면 실패

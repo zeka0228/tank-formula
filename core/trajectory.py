@@ -26,7 +26,10 @@ turret = elev = 0이면 예전처럼 x = 차체 정면, y = 위, z = 오른쪽�
 from __future__ import annotations
 
 import math
+from typing import Sequence
 
+from core import obstacles as obstacle_mod
+from core.obstacles import Obstacle
 from core.terrain import Terrain
 from core.types import CompiledShot, Impact, ShotResult, TankState, Vec3
 
@@ -173,13 +176,12 @@ def _hit_terrain(terrain: Terrain, p: Vec3, q: Vec3) -> float | None:
 
 
 def _earliest_hit(p: Vec3, q: Vec3, t0: float, h: float, terrain: Terrain,
-                  centers: list[tuple[int, Vec3]], shooter_id: int) -> Impact | None:
+                  centers: list[tuple[int, Vec3]], shooter_id: int,
+                  obstacles: Sequence[Obstacle] = ()) -> Impact | None:
     """선분 p→q(시각 t0 ~ t0+h)에서 가장 먼저 닿는 것을 Impact로 돌려준다.
 
-    후보는 탱크와 지형이다. 나중에 공중 장애물(09 게임성 제안)을 넣을 때는
-    여기에 같은 방식(선분 위 비율 s를 돌려주는 판정)으로 후보를 하나 더 추가하고
-    kind "obstacle"을 쓰면 된다.
-    같은 s면 탱크를 먼저 둔다 (직격을 우선).
+    후보는 탱크, 지형, 공중 장애물(17)이다. 모두 "선분 위 비율 s"를 돌려주고 가장 작은 s가 이긴다.
+    같은 s면 탱크 → 지형 → 장애물 순으로 둔다 (직격을 우선).
     """
     best_s: float | None = None
     best_kind = ""
@@ -206,6 +208,12 @@ def _earliest_hit(p: Vec3, q: Vec3, t0: float, h: float, terrain: Terrain,
     s_ter = _hit_terrain(terrain, p, q)
     if s_ter is not None and (best_s is None or s_ter < best_s):
         best_s, best_kind, best_id = s_ter, "terrain", None
+
+    # 3) 공중 장애물 (17): 상자는 슬랩 판정, 기뢰는 구 판정. 방패는 시각 t에 따라 움직인다
+    for ob in obstacles:
+        s_ob = obstacle_mod.segment_hit(ob, p, q, t0, t0 + h)
+        if s_ob is not None and (best_s is None or s_ob < best_s):
+            best_s, best_kind, best_id = s_ob, "obstacle", None
 
     if best_s is None:
         return None
@@ -243,7 +251,7 @@ def tangent_at(shot: CompiledShot, yaw_deg: float, t: float, elev_deg: float = 0
 
 def simulate_shot(shot: CompiledShot, muzzle: Vec3, yaw_deg: float,
                   terrain: Terrain, tanks: list[TankState], shooter_id: int,
-                  elev_deg: float = 0.0) -> ShotResult:
+                  elev_deg: float = 0.0, obstacles: Sequence[Obstacle] = ()) -> ShotResult:
     """포탄을 포신 끝에서 쏘아 착탄까지 시뮬레이션한다.
 
     종료 종류 (04 · 종료 종류):
@@ -253,6 +261,7 @@ def simulate_shot(shot: CompiledShot, muzzle: Vec3, yaw_deg: float,
         timeout  T_MAX까지 아무것도 안 닿음 (공중 폭발)
         broken   스텝을 DT_MIN까지 줄여도 선분이 MAX_SEG보다 김 (구간 함수 점프 등)
         fizzle   수식 평가 오류, nan, inf
+        obstacle 공중 장애물에 닿음 (17). obstacles를 넘겼을 때만
 
     yaw_deg는 포신의 수평 방향 (차체 yaw + 포탑 각), elev_deg는 포신 높낮이다 (S-041).
     """
@@ -303,7 +312,7 @@ def simulate_shot(shot: CompiledShot, muzzle: Vec3, yaw_deg: float,
             h /= 2.0
         dt = h
 
-        hit = _earliest_hit(p, q, t, h, terrain, centers, shooter_id)
+        hit = _earliest_hit(p, q, t, h, terrain, centers, shooter_id, obstacles)
         if hit is not None:
             return finish(hit)
 

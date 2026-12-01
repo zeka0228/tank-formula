@@ -330,6 +330,8 @@ class Turn:
     deadline: float              # 남은 초 (호스트 시각 기준)
     # 이번 턴 차례인 탱크에 붙은 부위 파손 효과 (14 도탄과 부위 파손). "tracks", "barrel", "turret"
     effects: tuple[str, ...] = ()
+    # 비용 이월 (17): 지난 발에서 남긴 비용으로 이번 턴 비용 한도에 더해지는 양. 사용자 확인 뒤 추가 (2026-12-01)
+    carry: int = 0
 
 
 @dataclass(frozen=True)
@@ -355,7 +357,7 @@ class ShotFired:
     # 장갑 판정 결과 (14). 레벨 3 미만이거나 탱크가 아닌 착탄이면 None. 예전 호스트와 맞게 기본값 None
     armor: ArmorHit | None = None
     elev: float = 0.0            # 포신 높낮이 (도, S-041)
-    # 곡선 보너스 (16). 장갑을 관통한 직격에만 붙고, 아니면 None. 예전 호스트와 맞게 기본값 None
+    # 궤적 보너스 (16 곡선 + 17 아슬아슬, 링). 도탄이 아닌 직격에만 붙고, 아니면 None. 예전 호스트와 맞게 기본값 None
     curve: CurveBonus | None = None
 
 

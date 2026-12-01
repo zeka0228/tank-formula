@@ -76,7 +76,7 @@ def impact_sounds(kind: str) -> list[str]:
     """
     if kind == "tank":
         return ["explosion_big", "hit"]
-    if kind in ("terrain", "timeout", "broken"):
+    if kind in ("terrain", "timeout", "broken", "obstacle"):   # obstacle: 공중 장애물 (17)
         return ["explosion"]
     return ["fizzle"]
 
