@@ -29,6 +29,7 @@ def write_server(tmp_path, host, port=7777):
 # server.json과 주소 ---------------------------------------------------------------
 def test_server_file_reading(tmp_path):
     assert endpoint.load_server_file(write_server(tmp_path, "3.35.10.20", 7000)) == ("3.35.10.20", 7000)
+    assert endpoint.load_server_file(write_server(tmp_path, "tank.duckdns.org")) == ("tank.duckdns.org", 7777)  # S-053 고정 이름
     assert endpoint.load_server_file(write_server(tmp_path, "")) is None          # 비어 있으면 EC2 없음
     assert endpoint.load_server_file(tmp_path / "none.json") is None              # 파일 없음
     (tmp_path / "bad.json").write_text("{broken", encoding="utf-8")

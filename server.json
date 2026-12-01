@@ -1,4 +1,4 @@
 {
-  "ec2_host": "",
+  "ec2_host": "junicustank.duckdns.org",
   "port": 7777
 }
