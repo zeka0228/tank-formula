@@ -54,6 +54,7 @@ from core.protocol import (
     Hello,
     History,
     HistoryRequest,
+    Leave,
     LevelProgress,
     Login,
     MatchOver,
@@ -319,6 +320,8 @@ class Slot:
     mu: float = rating.MU0                # MMR (TrueSkill mu, DB 없으면 기본값)
     sigma: float = rating.SIGMA0          # MMR 불확실도
     lobby: "Lobby | None" = None          # 들어간 커스텀 방 (판이 시작되기 전)
+    left: bool = False                    # 스스로 나갔거나 같은 닉네임이 새로 들어와 버린 자리 (B-024).
+                                          # 판 결과에는 남지만 재접속할 수 없고 닉네임을 차지하지 않는다
 
 
 class Room:
@@ -723,7 +726,7 @@ class Host:
     def _accept_hello(self, conn: Conn, hello: Hello) -> bool:
         """hello 처리. 새 자리(공개 대기열 또는 커스텀 방) 또는 재접속. 받아들이면 True."""
         if hello.token:
-            slot = next((s for s in self.slots if s.token == hello.token), None)
+            slot = next((s for s in self.slots if s.token == hello.token and not s.left), None)
             if slot is None:
                 conn.send(ErrorMsg("bad_token", "재접속 토큰이 맞지 않습니다"))
                 return False
@@ -748,7 +751,10 @@ class Host:
         if full:
             conn.send(ErrorMsg("full", "이미 판이 시작되었거나 자리가 없습니다"))
             return False
-        if any(s.name == name for s in self.slots):
+        # 같은 닉네임: 연결이 살아 있는 자리가 있으면 거절한다. 연결이 끊긴 자리(판 중 재접속 대기,
+        # 판이 끝난 뒤 정리 대기)만 있으면 그 사람이 나갔다가 새로 매칭하는 것이므로 받는다 (B-024)
+        same = [s for s in self.slots if s.name == name and not s.left]
+        if any(s.conn is not None for s in same):
             conn.send(ErrorMsg("name_taken", "같은 닉네임이 이미 있습니다"))
             return False
         # 가입한 닉네임은 로그인 세션이 맞아야 한다 (S-030). 가입하지 않은 닉네임은 예전처럼 손님으로 받는다
@@ -771,6 +777,10 @@ class Host:
             if len(lobby.slots) >= lobby.capacity:
                 conn.send(ErrorMsg("room_full", "방이 가득 찼습니다"))
                 return False
+
+        # 새 자리로 들어가기로 했으니 예전 자리는 버린다: 판 중이면 바로 격파 처리 (상대가 곧바로 승리)
+        for old in same:
+            self._abandon(old, "rejoin")
 
         slot = Slot(id=0, name=name, token=secrets.token_hex(16), conn=conn, queued_at=self.clock(),
                     mode=lobby.mode if lobby is not None else mode, same_level=bool(hello.same_level))
@@ -910,6 +920,26 @@ class Host:
             self._dissolve(room)
         elif room.state is not None and room.state.phase != "over":
             slot.disconnected_at = self.clock()
+
+    def _abandon(self, slot: Slot, why: str) -> None:
+        """자리를 버린다 (B-024). why: 'leave'(스스로 나가기) 또는 'rejoin'(같은 닉네임이 새로 들어옴).
+
+        판 중이면 재접속 시간(60초)을 기다리지 않고 그 탱크를 바로 격파 처리한다. 1대1이면 남은 사람이
+        곧바로 연결 끊김 승리를 받는다. 대기열, 커스텀 방 대기실, 시작 전 방의 자리는 연결이 닫힐 때
+        _on_disconnect가 지금처럼 정리하므로 여기서는 판(방) 안의 자리만 표시한다.
+        """
+        room = slot.room
+        if room is None or slot not in room.slots:
+            return
+        slot.left = True
+        st = room.state
+        if st is None or st.phase not in ("aim", "flying") or slot.id in room.leavers:
+            return
+        log.info("나감 (%s): %d번 '%s', 바로 격파 처리", why, slot.id, slot.name)
+        self._log("player_leave", slot=slot, room=room, why=why, turn_no=st.turn_no)
+        room.leavers.add(slot.id)
+        room.state, events = rules.forfeit(st, {slot.id}, self.clock())
+        self._dispatch(room, events, None, reason="disconnect")
 
     def _renumber_queue(self) -> None:
         """대기열 순번을 0부터 다시 매기고, 바뀐 사람에게 welcome으로 알린다."""
@@ -1061,6 +1091,10 @@ class Host:
                 continue
             if conn.slot is None:
                 return   # 같은 토큰으로 다른 연결이 자리를 가져갔다
+            if isinstance(msg, Leave):
+                # 스스로 나가기 (B-024): 속도 상한과 상관없이 받고, 자리를 버린 뒤 연결을 닫는다
+                self._abandon(conn.slot, "leave")
+                return
             if conn.over_rate():
                 self.limits.rate_drops += 1
                 if conn.rate_drops > limits.MAX_RATE_DROPS:
