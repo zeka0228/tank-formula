@@ -30,7 +30,7 @@ log = logging.getLogger("tank.client")
 
 PING_INTERVAL = 2.0         # ping 주기 (초)
 CONNECT_TIMEOUT = 5.0       # TCP 접속 제한 시간 (초)
-RECONNECT_WINDOW = 10.0     # 끊긴 뒤 재접속을 시도하는 시간 (초), 호스트와 같다 (S-067)
+RECONNECT_WINDOW = 10.0     # 끊긴 뒤 재접속을 시도하는 시간 (초), 호스트와 같다 (S-069)
 RECONNECT_DELAY = 1.0       # 재접속 시도 간격 (초)
 RTT_KEEP = 50               # 최근 왕복 지연을 몇 개 보관할지
 LEAVE_TIMEOUT = 0.5         # 닫기 전에 leave를 보내며 기다리는 최대 시간 (초)

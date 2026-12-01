@@ -86,9 +86,9 @@ log = logging.getLogger("tank.host")
 
 # 수치 (07 네트워크)
 TICK_INTERVAL = 0.05        # advance_time 주기 (초), 20 Hz
-RECONNECT_WINDOW = 10.0     # 끊긴 플레이어가 돌아올 수 있는 시간 (초). 60초는 상대가 너무 오래 기다려 10초로 (S-067)
-LONG_DROP = 5.0             # 이 시간 넘게 끊겼다 돌아오면 "긴 끊김" 한 번으로 센다 (초, S-067)
-MAX_LONG_DROPS = 3          # 한 판에서 긴 끊김이 이만큼 쌓이면 다음 끊김은 기다리지 않고 바로 격파 (S-067)
+RECONNECT_WINDOW = 10.0     # 끊긴 플레이어가 돌아올 수 있는 시간 (초). 60초는 상대가 너무 오래 기다려 10초로 (S-069)
+LONG_DROP = 5.0             # 이 시간 넘게 끊겼다 돌아오면 "긴 끊김" 한 번으로 센다 (초, S-069)
+MAX_LONG_DROPS = 3          # 한 판에서 긴 끊김이 이만큼 쌓이면 다음 끊김은 기다리지 않고 바로 격파 (S-069)
 HELLO_TIMEOUT = 10.0        # 접속 후 hello를 기다리는 시간 (초)
 DRIVE_RATE_LIMIT = 30       # drive 초당 최대 개수
 MAX_BAD_MESSAGES = 20       # 형식이 틀린 메시지를 이만큼 보내면 연결을 끊는다
@@ -318,7 +318,7 @@ class Slot:
     mu: float = rating.MU0                # MMR (TrueSkill mu, DB 없으면 기본값)
     sigma: float = rating.SIGMA0          # MMR 불확실도
     lobby: "Lobby | None" = None          # 들어간 커스텀 방 (판이 시작되기 전)
-    long_drops: int = 0                   # 이 판에서 LONG_DROP초 넘게 끊겼다가 돌아온 횟수 (S-067)
+    long_drops: int = 0                   # 이 판에서 LONG_DROP초 넘게 끊겼다가 돌아온 횟수 (S-069)
     left: bool = False                    # 스스로 나갔거나 같은 닉네임이 새로 들어와 버린 자리 (B-024).
                                           # 판 결과에는 남지만 재접속할 수 없고 닉네임을 차지하지 않는다
 
@@ -861,7 +861,7 @@ class Host:
             old.close()
         slot.conn = conn
         if slot.disconnected_at is not None and self.clock() - slot.disconnected_at >= self.long_drop:
-            # 오래 끊겼다 돌아옴: 한 판에서 MAX_LONG_DROPS번 쌓이면 다음 끊김은 바로 격파 (S-067)
+            # 오래 끊겼다 돌아옴: 한 판에서 MAX_LONG_DROPS번 쌓이면 다음 끊김은 바로 격파 (S-069)
             slot.long_drops += 1
             self._log("long_drop", slot=slot, room=slot.room, count=slot.long_drops,
                       seconds=round(self.clock() - slot.disconnected_at, 1))
@@ -895,7 +895,7 @@ class Host:
     def _on_disconnect(self, conn: Conn) -> None:
         """연결이 끊겼다. 대기 중이면 자리를 없애고, 판 중이면 재접속 시간(10초) 동안 자리를 남긴다.
 
-        다만 이 판에서 긴 끊김(5초 넘게)이 이미 MAX_LONG_DROPS번 있었으면 기다리지 않고 바로 격파한다 (S-067).
+        다만 이 판에서 긴 끊김(5초 넘게)이 이미 MAX_LONG_DROPS번 있었으면 기다리지 않고 바로 격파한다 (S-069).
         """
         slot = conn.slot
         conn.slot = None
@@ -929,7 +929,7 @@ class Host:
                 self._abandon(slot, "drops")
 
     def _abandon(self, slot: Slot, why: str) -> None:
-        """자리를 버린다 (B-024). why: 'leave'(스스로 나가기), 'rejoin'(같은 닉네임이 새로 들어옴), 'drops'(긴 끊김이 쌓인 뒤 또 끊김, S-067).
+        """자리를 버린다 (B-024). why: 'leave'(스스로 나가기), 'rejoin'(같은 닉네임이 새로 들어옴), 'drops'(긴 끊김이 쌓인 뒤 또 끊김, S-069).
 
         판 중이면 재접속 시간(10초)을 기다리지 않고 그 탱크를 바로 격파 처리한다. 1대1이면 남은 사람이
         곧바로 연결 끊김 승리를 받는다. 대기열, 커스텀 방 대기실, 시작 전 방의 자리는 연결이 닫힐 때

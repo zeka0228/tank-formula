@@ -655,7 +655,7 @@ def test_leave_in_queue_frees_name(host_factory, sessions):
 
 
 def test_reconnect_window_is_ten_seconds():
-    """S-067: 끊겼을 때 기다리는 시간은 호스트와 클라이언트 모두 10초, 긴 끊김은 5초 넘게, 3번."""
+    """S-069: 끊겼을 때 기다리는 시간은 호스트와 클라이언트 모두 10초, 긴 끊김은 5초 넘게, 3번."""
     from net import client as client_mod
     assert host_mod.RECONNECT_WINDOW == 10.0 and client_mod.RECONNECT_WINDOW == 10.0
     assert host_mod.LONG_DROP == 5.0 and host_mod.MAX_LONG_DROPS == 3
@@ -671,7 +671,7 @@ def _drop_and_return(h, a, b) -> None:
 
 
 def test_short_drop_is_not_counted(host_factory, sessions):
-    """S-067: 긴 끊김 기준(여기선 5초 그대로)보다 짧게 끊겼다 돌아오면 세지 않는다."""
+    """S-069: 긴 끊김 기준(여기선 5초 그대로)보다 짧게 끊겼다 돌아오면 세지 않는다."""
     h, a, b = joined_pair(host_factory, sessions)
     _drop_and_return(h, a, b)
     assert h.call(lambda: h.host.rooms[0].slots[0].long_drops) == 0
@@ -679,7 +679,7 @@ def test_short_drop_is_not_counted(host_factory, sessions):
 
 
 def test_after_three_long_drops_next_drop_loses_at_once(host_factory, sessions):
-    """S-067: 긴 끊김이 3번 쌓이면 그다음 끊김은 재접속 시간을 기다리지 않고 바로 상대 승리.
+    """S-069: 긴 끊김이 3번 쌓이면 그다음 끊김은 재접속 시간을 기다리지 않고 바로 상대 승리.
 
     시험에서는 긴 끊김 기준을 0.2초로 줄인다 (자동 재접속이 1초 뒤라 끊길 때마다 긴 끊김이 된다).
     재접속 시간은 30초로 늘려, 판이 끝난 것이 시간 초과가 아니라 즉시 처리 때문임을 보인다.
