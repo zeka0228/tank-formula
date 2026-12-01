@@ -373,6 +373,16 @@ def test_preview_mode_by_level():
     assert input_panel.preview_mode(5) == ("none", 0.0)
 
 
+def test_preview_mode_choice_overrides_level():
+    """오프라인·AI 대전에서 고른 방식은 레벨과 상관없이 쓴다 (S-063). "auto"나 모르는 값이면 레벨대로."""
+    assert input_panel.preview_mode(5, "full") == ("full", 1.0)
+    assert input_panel.preview_mode(1, "none") == ("none", 0.0)
+    assert input_panel.preview_mode(2, "partial") == ("partial", 0.3)
+    assert input_panel.preview_mode(1, "topdown")[0] == "topdown"
+    assert input_panel.preview_mode(3, "auto") == input_panel.preview_mode(3)
+    assert input_panel.preview_mode(4, "???") == input_panel.preview_mode(4)
+
+
 def test_allowed_hint():
     """안내 문구에 좌표 방향과 허용 함수가 들어간다."""
     assert "x는 포신 방향" in input_panel.allowed_hint(None)

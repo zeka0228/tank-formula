@@ -237,8 +237,8 @@ class HistoryRequest:
 class Signup:
     """회원가입 (S-030). hello 없이 보낸다. 성공하면 account {ok, session}.
 
-    비밀번호는 호스트가 소금(salt)을 친 scrypt 해시로만 저장한다. 연결이 암호화되지 않으므로
-    다른 곳에서 쓰는 비밀번호는 쓰지 말라고 화면에 안내한다.
+    비밀번호는 호스트가 소금(salt)을 친 scrypt 해시로만 저장한다. EC2와의 연결은 TLS로 암호화된다
+    (net/tls.py, S-056). 같은 PC 안의 로컬 서버는 평문이지만 이 PC 밖으로 나가지 않는다.
     """
 
     type: ClassVar[str] = "signup"
@@ -281,6 +281,22 @@ class DevSetLevel:
     nickname: str
     session: str
     level: int
+
+
+@dataclass(frozen=True)
+class DebugRequest:
+    """디버깅 보기 (S-062): 개발자 계정이 디버그 창 자료 하나를 달라고 한다. hello 없이 보낸다.
+
+    what은 "net"(네트워크 현황), "db"(DB 현황), "events"(이벤트 로그) 중 하나.
+    query는 events의 거르기 조건 (디버그 창 주소의 쿼리 문자열 그대로, 예: "kind=fire&limit=200").
+    호스트는 DevSetLevel과 같이 DB에서 session과 역할(players.role = 'dev')을 확인한 뒤에만 답한다.
+    """
+
+    type: ClassVar[str] = "debug_request"
+    nickname: str
+    session: str
+    what: str
+    query: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -484,6 +500,24 @@ class Account:
 
 
 @dataclass(frozen=True)
+class DebugData:
+    """debug_request의 응답 (S-062). 한 줄 16 KB 한도를 넘지 않게 여러 조각으로 나눠 보낸다.
+
+    자료(JSON)를 zlib으로 줄인 뒤 base64로 바꿔 chunk에 나눠 담는다 (net.debug.pack_debug).
+    part는 0부터, parts는 전체 조각 수. ok가 False면 조각 없이 code와 message에 이유 (parts = 0).
+    """
+
+    type: ClassVar[str] = "debug_data"
+    what: str
+    ok: bool
+    part: int = 0
+    parts: int = 0
+    chunk: str = ""
+    code: str = ""
+    message: str = ""
+
+
+@dataclass(frozen=True)
 class QueueStatus:
     """매칭 대기 중 안내 (07 · 레벨 매칭). 대기열이나 허용 레벨 차이가 바뀔 때 보낸다.
 
@@ -565,12 +599,13 @@ Event = Union[MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired, MatchO
               ModuleState, ItemsUpdate]
 
 ClientMessage = Union[Hello, Ready, Drive, Aim, Turret, Repair, Fire, FlightDone, Ping, StatsRequest, HistoryRequest,
-                      Signup, Login, ProfileUpdate, DevSetLevel]
+                      Signup, Login, ProfileUpdate, DevSetLevel, DebugRequest]
 HostMessage = Union[
     Welcome, MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired,
     MatchOver, Pong, ErrorMsg, Profile, Stats, QueueStatus, Reward, History, Account, RoomInfo, PlayerLeft,
     ModuleState,
     ItemsUpdate,
+    DebugData,
 ]
 Message = Union[ClientMessage, HostMessage]
 

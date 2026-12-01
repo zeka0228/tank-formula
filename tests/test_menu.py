@@ -174,7 +174,8 @@ def test_account_input_checks():
     assert mm.password_error("pw1234", "pw1235") == "비밀번호 확인이 다릅니다"
     assert mm.password_error("pw1234", "pw1234") is None
     assert mm.intro_error("formula sniper") is None
-    assert mm.intro_error("x" * 41) and mm.intro_error("한글")
+    assert mm.intro_error("x" * 41) and mm.intro_error("\t탭") and mm.intro_error("한" * 41)
+    assert mm.intro_error("포물선 장인 lv.3 ㅋㅋ") is None     # S-064: 한글도 받는다
     assert mm.parse_xp("400") == 400 and mm.parse_xp("") is None and mm.parse_xp("-1") is None
     assert mm.parse_xp("123456") is None
     assert mm.initial("alpha") == "A" and mm.initial("") == "?"
@@ -298,3 +299,35 @@ def test_ai_difficulty_names_match_core():
         for level in range(1, 6):
             assert mm.ai_difficulty_text(key, level).startswith(mm.AI_DIFFICULTY_NAMES[key])
     assert "휘는" not in mm.ai_difficulty_text("hard", 2) and "휘는" in mm.ai_difficulty_text("hard", 4)
+
+
+def test_preview_choice_roundtrip_and_text(tmp_path):
+    """오프라인·AI 대전 궤적 미리보기 방식 (S-063): 기억하고, 틀린 값은 "auto"로, 설명은 레벨을 따른다."""
+    from client import input_panel
+    path = tmp_path / "client.json"
+    mm.ClientConfig(local_preview="none", ai_preview="topdown").save(path)
+    back = mm.ClientConfig.load(path)
+    assert (back.local_preview, back.ai_preview) == ("none", "topdown")
+    path.write_text(json.dumps({"local_preview": "x", "ai_preview": 3}), encoding="utf-8")
+    back = mm.ClientConfig.load(path)
+    assert (back.local_preview, back.ai_preview) == ("auto", "auto")
+    # 메뉴 키와 게임 화면의 방식 표가 같다 ("auto" 빼고)
+    assert set(mm.PREVIEW_CHOICES) - {"auto"} == set(input_panel.PREVIEW_RATIOS)
+    assert set(mm.PREVIEW_NAMES) == set(mm.PREVIEW_CHOICES)
+    for level in range(1, 6):
+        real = input_panel.preview_mode(level)[0]
+        assert mm.PREVIEW_NAMES[real] in mm.preview_text("auto", level)
+        for key in mm.PREVIEW_CHOICES[1:]:
+            assert mm.preview_text(key, level)
+
+
+def test_config_keeps_mute_in_background(tmp_path):
+    """"백그라운드에서 소리 끄기"는 기본 켜짐이고, 끈 값은 파일에 저장돼 다음 실행에도 남는다 (B-022).
+    예전 파일(키 없음)은 기본값 켜짐으로 읽는다."""
+    p = tmp_path / "c.json"
+    assert mm.ClientConfig().mute_in_background is True
+    cfg = mm.ClientConfig(nickname="a", mute_in_background=False)
+    cfg.save(p)
+    assert mm.ClientConfig.load(p).mute_in_background is False
+    p.write_text('{"nickname": "a"}', encoding="utf-8")
+    assert mm.ClientConfig.load(p).mute_in_background is True

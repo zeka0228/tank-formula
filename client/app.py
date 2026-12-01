@@ -308,6 +308,7 @@ class ResultPanel(Entity):
         Entity(parent=self, model="quad", scale=(window.aspect_ratio + 0.1, 1.1), color=theme.rgb(30, 60, 110, 70),
                z=0.01)
         theme.panel(self, (0, 0), (w * PX, h * PX), origin=(0, 0))
+        self.text_w = (w - 60) * PX             # 제목과 글 줄의 최대 너비 (창 양옆 30 px 여백)
         self.title = Text("", parent=self, position=(0, (100 + lift) * PX, -0.02), origin=(0, 0), scale=2.0,
                           color=theme.ACCENT_DARK)
         self.lines = [Text("", parent=self, position=(0, (40 - i * 36 + lift) * PX, -0.02), origin=(0, 0),
@@ -343,13 +344,16 @@ class ResultPanel(Entity):
         top_y는 머리 줄 가운데 y (px, 창 가운데 기준). 이름 칸만 왼쪽 맞춤, 나머지는 가운데 맞춤.
         """
         from ursina.models.procedural.quad import Quad
-        from client import menu_model as mm, theme
+        from client import menu_model as mm, textfit, theme
         PX = self.PX
 
         def cell(text: str, i: int, y: float, col, scale: float) -> Text:
             left = i == 1
-            return Text(text, parent=self, position=(self.COLS[i] * PX, y * PX, -0.03),
-                        origin=(-0.5, 0) if left else (0, 0), scale=scale, color=col, use_tags=False)
+            t = Text(text, parent=self, position=(self.COLS[i] * PX, y * PX, -0.03),
+                     origin=(-0.5, 0) if left else (0, 0), scale=scale, color=col, use_tags=False)
+            if left:   # 이름 칸: 다음 칸(가운데 맞춤 숫자) 앞까지만 (긴 닉네임, B-021)
+                textfit.fit_text(t, (self.COLS[2] - self.COLS[1] - 40) * PX)
+            return t
 
         self.table.append([cell(t, i, top_y, theme.TEXT_SUB, 0.68) for i, t in enumerate(mm.RANK_HEADERS)])
         Entity(parent=self, model="quad", position=(0, (top_y - 18) * PX, -0.02), scale=((w - 60) * PX, 1.5 * PX),
@@ -378,9 +382,11 @@ class ResultPanel(Entity):
             self.bar.scale_x = max(0.0001, self.bar_w * min(1.0, max(0.0, ratio)))
 
     def set_text(self, title: str, lines: list[str]) -> None:
-        self.title.text = title
+        """제목과 아래 글 줄. 팀전 제목에는 팀원 닉네임이 들어가 길어질 수 있어 창 너비에 맞춘다 (B-021)."""
+        from client import textfit
+        textfit.fit_text(self.title, self.text_w, min_ratio=0.6, text=title)
         for i, t in enumerate(self.lines):
-            t.text = lines[i] if i < len(lines) else ""
+            textfit.fit_text(t, self.text_w, text=lines[i] if i < len(lines) else "")
 
 
 class ExitConfirm(Entity):
@@ -418,7 +424,7 @@ class GameClient(Entity):
 
     def __init__(self, session: Session, my_id: int | None = None, show_fps: bool = False,
                  audio_player=None, on_exit=None, on_again=None, replay: Sequence = (), on_reward=None,
-                 save_formulas: bool = False, dev_tools: bool = False):
+                 save_formulas: bool = False, dev_tools: bool = False, preview_choice: str = "auto"):
         super().__init__()
         self.session = session
         self.my_id = my_id
@@ -436,6 +442,8 @@ class GameClient(Entity):
         self.flight_event: ShotFired | None = None
         self.shell: effects.ShellView | None = None
         self.preview_on = True
+        # 궤적 미리보기 방식 (S-063): 오프라인·AI 대전 설정창에서 고른 값. 온라인은 늘 "auto"(레벨대로)
+        self.preview_choice = preview_choice
         self.preview_points: list[Vec3] = []
         self.compiled = None                        # 지금 입력된 식의 CompiledShot (포신 방향, 미리보기용)
         self._preview_dirty = True
@@ -996,7 +1004,7 @@ class GameClient(Entity):
         if isinstance(compiled, list):
             return
         self.compiled = compiled
-        if not self.preview_on or preview_mode(self.level_id)[0] == "none" or self.preview_blocked():
+        if not self.preview_on or preview_mode(self.level_id, self.preview_choice)[0] == "none" or self.preview_blocked():
             return
         result = trajectory.simulate_shot(compiled, trajectory.muzzle_position(tank), trajectory.aim_yaw(tank),
                                           self.terrain, list(state.tanks), tank.id, elev_deg=tank.elev,
@@ -1005,7 +1013,7 @@ class GameClient(Entity):
 
     def _draw_preview(self, tank: TankState) -> None:
         """미리보기 점선과 유령 궤적을 레벨 규칙에 맞게 그린다."""
-        mode, ratio = preview_mode(self.level_id)
+        mode, ratio = preview_mode(self.level_id, self.preview_choice)
         show = self.preview_on and self.preview_points and self.flight is None
         if show and mode in ("full", "partial"):
             self.preview_line.set_points(self.preview_points, bright_ratio=ratio)

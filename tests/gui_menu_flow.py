@@ -127,6 +127,16 @@ def main() -> int:
             time.sleep(0.01)
         step(3)
 
+    def button_texts() -> set[str]:
+        """지금 열린 메인 화면 페이지의 버튼 글자들 (지운 페이지의 요소는 scene.entities에 남아 있을 수 있어 뺀다)."""
+        from ursina import Button, scene as u_scene
+        out = set()
+        for e in u_scene.entities:
+            if isinstance(e, Button) and getattr(e, "text_entity", None) is not None \
+                    and m.page_root is not None and e.has_ancestor(m.page_root):
+                out.add(e.text_entity.text)
+        return out
+
     def wait_until(cond, limit: float = 10.0) -> None:
         end = time.monotonic() + limit
         while time.monotonic() < end and not cond():
@@ -178,13 +188,43 @@ def main() -> int:
     # 3. 프로필 편집: 소개와 색 저장 → 프로필에 보인다
     m.open("edit")
     step(2)
-    m.intro_field.text = "formula sniper"
+    # S-064: 소개 칸은 한글 모드로 시작하고, 영문 자판 글자를 두벌식으로 조합한다 (실제 글자 이벤트 경로 app.text_input)
+    assert m.hangul_on and m.hangul_button.text == "한글"
+    m.intro_field.text = ""
+    m.intro_field.active = True
+    step(1)
+    for ch in "gks" * 40 + "rk":                   # 한글 40자가 칸 안에 들어가고, 41번째 글자는 들어가지 않는다
+        app.text_input(ch)
+    step(2)
+    assert m.intro_field.text == "한" * 40, (len(m.intro_field.text), m.intro_field.text)
+    shot("04a_edit_hangul40")
+    m.intro_field.text = ""
+    m.hangul.set_mode(True)
+    step(1)
+    for ch in "gksrmf":
+        app.text_input(ch)
+    step(1)
+    assert m.intro_field.text == "한글", m.intro_field.text
+    app.input("backspace")                         # 조합 중 Backspace는 자모 하나만 지운다
+    step(1)
+    assert m.intro_field.text == "한그", m.intro_field.text
+    app.text_input("f")
+    app.text_input(" ")                            # 띄어쓰기는 조합을 끝낸다
+    app.input("backspace")                         # 조합이 끝났으면 원래처럼 글자 하나를 지운다
+    app.text_input(" ")
+    m.toggle_hangul()                              # 영문으로 바꿔 이어서 친다
+    assert not m.hangul_on and m.hangul_button.text == "영문"
+    for ch in "sniper":
+        app.text_input(ch)
+    step(2)
+    assert m.intro_field.active and m.intro_field.text == "한글 sniper", m.intro_field.text
     m._pick_color(2)
     step(3)
     shot("04_edit")
     m.save_profile()
-    wait_until(lambda: m.page == "profile" and shell.history is not None and shell.history.intro == "formula sniper")
-    assert shell.history.intro == "formula sniper" and shell.history.color == 2 and cfg.color == 2
+    wait_until(lambda: m.page == "profile" and shell.history is not None and shell.history.intro == "한글 sniper")
+    assert shell.history.intro == "한글 sniper" and shell.history.color == 2 and cfg.color == 2
+    m._set_hangul(True, sound=False)
     shot("05_profile")
 
     # 4. 개발자 모드 (S-061): 개발자 표시가 꺼진 계정은 입구가 없고, 호스트도 거절한다
@@ -197,6 +237,19 @@ def main() -> int:
     shell.refresh_history(force=True)
     wait_until(lambda: shell.dev and not shell._fetching)
     assert shell.dev, "DB에서 켰는데 개발자 모드 입구가 안 보인다"
+    # 디버깅 보기 (S-062): 개발자일 때만 홈 화면에 버튼이 있고, 누르면 DB 탭이 있는 디버그 창이 열린다
+    m.open("home", sound=False)
+    step(2)
+    assert button_texts() >= {"개발자 모드", "디버깅 보기"}, button_texts()
+    shot("06a_home_dev")
+    url = shell.open_debug(open_browser=False) and shell.debug_window.url
+    assert url and "?key=" in url, url
+    import json as _json
+    import urllib.request as _rq
+    base, key = url.split("?")
+    info = _json.loads(_rq.urlopen(f"{base}api/info?{key}", timeout=5).read())
+    db = _json.loads(_rq.urlopen(f"{base}api/db?{key}", timeout=5).read())
+    assert info["db"] and info["who"] == "alpha" and db["available"], (info, db.get("reason"))
     m.open("dev")
     step(2)
     assert m.page == "dev"
@@ -211,6 +264,12 @@ def main() -> int:
     shell.refresh_history(force=True)
     wait_until(lambda: not shell.dev and not shell._fetching and cfg.xp == 200)
     assert not shell.dev and cfg.xp == 200
+    # 개발자 표시를 끄면 디버그 창도 DB를 내주지 않는다 (호스트가 요청마다 확인)
+    db = _json.loads(_rq.urlopen(f"{base}api/db?{key}", timeout=5).read())
+    assert db["available"] is False and db["code"] == "not_dev", db
+    m.open("home", sound=False)
+    step(2)
+    assert "디버깅 보기" not in button_texts() and "개발자 모드" not in button_texts(), button_texts()
 
     m.back()
     step(3)
@@ -247,6 +306,15 @@ def main() -> int:
     assert orig_load(cfg_path).show_fps and m.switches["fps"].on
     shot("08_settings_switch")
     m._toggle("fps")
+    # 백그라운드에서 소리 끄기 (B-022): 기본 ON, 끄면 파일과 소리 장치에 바로 반영
+    assert m.switches["bgmute"].on is True and shell.audio.mute_in_background is True
+    m._toggle("bgmute")
+    step(2)
+    assert orig_load(cfg_path).mute_in_background is False and m.switches["bgmute"].on is False
+    assert shell.audio.mute_in_background is False
+    shot("08_settings_bgmute")
+    m._toggle("bgmute")
+    assert orig_load(cfg_path).mute_in_background is True
     m.input("escape")
     step(2)
     assert m.page == "home"
@@ -371,6 +439,12 @@ def main() -> int:
     m.open("match")
     step(2)
     assert m.match_btn.enabled
+    # B-019: 같은 메인 화면에서 매칭 화면을 다시 열어도 멈추지 않는다 (지워진 아군 피해 버튼 참조)
+    m.open("home")
+    step(1)
+    m.open("match")
+    step(2)
+    assert m.match_btn.enabled and m.ff_btn is not None
     # 4-1. 커스텀 방 (S-034): 2대2를 골라 방을 만들고 코드 안내를 확인한 뒤 나간다
     m._pick_mode("team")
     assert m.ff_btn.enabled, "2대2에서 아군 피해 버튼이 꺼져 있다"

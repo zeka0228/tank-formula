@@ -15,6 +15,7 @@ from pathlib import Path
 
 from apppaths import APP_ROOT
 from client import audio
+from client.hangul import HANGUL_CHARS
 from core import progression
 from core.levels import LEVELS, MAX_LEVEL, MIN_LEVEL, get_level
 
@@ -26,9 +27,10 @@ CONFIG_PATH = ROOT / "data" / "client.json"
 NICK_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
 NICK_MIN, NICK_MAX = 2, 16
 HOST_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789.-:"
-# 비밀번호와 소개에 쓸 수 있는 글자: 출력 가능한 ASCII (게임 창은 입력기를 꺼서 한글을 칠 수 없다, B-008)
+# 비밀번호에 쓸 수 있는 글자: 출력 가능한 ASCII (게임 창은 입력기를 꺼 둔다, B-008)
 PASSWORD_CHARS = "".join(chr(c) for c in range(33, 127))
-INTRO_CHARS = "".join(chr(c) for c in range(32, 127))
+# 소개: 출력 가능한 ASCII + 한글. 한글은 입력기 대신 게임 안 두벌식 조합기로 친다 (S-064, client/hangul.py)
+INTRO_CHARS = "".join(chr(c) for c in range(32, 127)) + HANGUL_CHARS
 PASSWORD_MIN, PASSWORD_MAX = 4, 64    # net/db.py와 같은 값
 INTRO_MAX = 40
 VOLUME_STEP = 0.1
@@ -47,9 +49,12 @@ class ClientConfig:
     sfx_volume: float = 1.0
     bgm_track: str = audio.BGM     # 고른 BGM의 파일 이름 (client.audio.BGM_TRACKS)
     show_fps: bool = False
+    mute_in_background: bool = True  # 창이 뒤로 가면 소리 끄기 (S-023). 설정 화면 스위치로 끌 수 있다 (B-022)
     local_level: int = 1           # 오프라인 대전에서 마지막으로 고른 레벨 (예전 이름 "로컬 대전", 키는 그대로)
     ai_level: int = 1              # AI 대전에서 마지막으로 고른 레벨 (18)
     ai_difficulty: str = "normal"  # AI 대전에서 마지막으로 고른 난이도 'easy', 'normal', 'hard'
+    local_preview: str = "auto"    # 오프라인 대전 궤적 미리보기 방식 (S-063). "auto"면 레벨대로
+    ai_preview: str = "auto"       # AI 대전 궤적 미리보기 방식 (S-063)
     session: str = ""              # 로그인 세션 (S-030). 비밀번호가 아니라 호스트가 준 무작위 값. 빈 값이면 로그아웃 상태
     color: int = 0                 # 프로필 색 번호 사본 (theme.PROFILE_COLORS)
     match_mode: str = "duel"       # 매칭 화면에서 마지막으로 고른 모드 'duel', 'ffa', 'team' (S-034)
@@ -108,6 +113,8 @@ class ClientConfig:
         self.local_level = min(MAX_LEVEL, max(MIN_LEVEL, self.local_level))
         self.ai_level = min(MAX_LEVEL, max(MIN_LEVEL, self.ai_level))
         self.ai_difficulty = self.ai_difficulty if self.ai_difficulty in AI_DIFFICULTIES else "normal"
+        self.local_preview = self.local_preview if self.local_preview in PREVIEW_CHOICES else "auto"
+        self.ai_preview = self.ai_preview if self.ai_preview in PREVIEW_CHOICES else "auto"
         self.color = self.color if 0 <= self.color < 6 else 0   # theme.PROFILE_COLORS 개수
         self.match_mode = self.match_mode if self.match_mode in MODE_NAMES else "duel"
         self.room_code = "".join(c for c in self.room_code.upper() if c.isalnum())[:8]
@@ -228,6 +235,30 @@ def allowed_local_level(level: int, xp: int, dev: bool = False) -> int:
     """
     allowed = local_levels(xp, dev)
     return level if level in allowed else allowed[-1]
+
+
+# ---------------------------------------------------------------------------
+# 궤적 미리보기 고르기 (S-063): 오프라인·AI 대전에서만. 온라인 대전은 늘 레벨대로("auto")
+# ---------------------------------------------------------------------------
+
+# "auto" = 레벨대로 (Lv1~2 전체, Lv3 앞 30%, Lv4 미니맵만, Lv5 없음). 나머지 키는 input_panel.PREVIEW_RATIOS와 같다
+PREVIEW_CHOICES = ("auto", "full", "partial", "topdown", "none")
+PREVIEW_NAMES = {"auto": "레벨대로", "full": "전체", "partial": "앞 30%", "topdown": "미니맵만", "none": "없음"}
+_PREVIEW_TEXT = {
+    "full": "포탄이 날아갈 길을 끝까지 주황 점선으로 보여 줍니다 (원래 Lv1~2 방식).",
+    "partial": "앞 30%만 진하게, 나머지는 흐리게 보여 줍니다 (원래 Lv3 방식).",
+    "topdown": "3D 화면에는 그리지 않고 미니맵에 위에서 본 모습만 보여 줍니다 (원래 Lv4 방식).",
+    "none": "궤적을 전혀 보여 주지 않습니다 (원래 Lv5 방식).",
+}
+_LEVEL_PREVIEW = {1: "full", 2: "full", 3: "partial", 4: "topdown", 5: "none"}   # input_panel.preview_mode와 같은 표
+
+
+def preview_text(choice: str, level: int) -> str:
+    """미리보기 고르기 아래 설명 한 줄. "레벨대로"면 지금 고른 레벨에서 실제로 어떻게 보이는지 덧붙인다."""
+    if choice == "auto":
+        real = _LEVEL_PREVIEW.get(level, "none")
+        return f"레벨대로: Lv{level}에서는 '{PREVIEW_NAMES[real]}' 방식입니다. 온라인 대전은 늘 이 규칙을 따릅니다."
+    return _PREVIEW_TEXT.get(choice, "")
 
 
 # ---------------------------------------------------------------------------
@@ -586,7 +617,7 @@ def intro_error(intro: str) -> str | None:
     if len(intro.strip()) > INTRO_MAX:
         return f"소개는 {INTRO_MAX}자까지 적을 수 있습니다"
     if any(c not in INTRO_CHARS for c in intro):
-        return "소개는 영문, 숫자, 기호로 적어 주세요"
+        return "소개는 한글, 영문, 숫자, 기호로 적어 주세요"
     return None
 
 

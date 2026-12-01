@@ -40,6 +40,8 @@ from core.protocol import (
     Account,
     CLIENT_TYPES,
     Command,
+    DebugData,
+    DebugRequest,
     DevSetLevel,
     Drive,
     ErrorMsg,
@@ -381,7 +383,7 @@ class Host:
     def __init__(self, port: int = 7777, bind: str = "0.0.0.0", level_id: int | None = None,
                  seed: int | None = None, players: int = 2, store: Any = None,
                  keep: bool = False, clock: Callable[[], float] = time.monotonic, debug_key: str | None = None,
-                 debug_port: int | None = None, debug_bind: str = "127.0.0.1"):
+                 debug_port: int | None = None, debug_bind: str = "127.0.0.1", ssl: Any = None):
         if players < 2:
             raise ValueError("플레이어는 2명 이상이어야 합니다")
         # 예전 --players 값을 기본 모드로 바꾼다: 2명은 1대1, 4명은 4인 개인전 (S-034)
@@ -422,6 +424,8 @@ class Host:
         self.debug_port = debug_port
         self.debug_bind = debug_bind
         self.debug_server: Any = None
+        self._debug_view: Any = None          # 디버깅 보기(debug_request)용, 소켓 없는 DebugServer (S-062)
+        self.ssl = ssl                        # TLS 컨텍스트 (net/tls.server_context, S-056). None이면 평문
 
     # 예전 단일 판 구조와 같은 이름으로 읽기 (테스트와 로그용) -------------------------
     @property
@@ -450,7 +454,7 @@ class Host:
         """서버 소켓을 열고 시간 처리 태스크를 시작한다."""
         self._account_sem = asyncio.Semaphore(limits.ACCOUNT_CONCURRENCY)
         self._server = await asyncio.start_server(
-            self._on_connect, self.bind, self.port, limit=STREAM_LIMIT,
+            self._on_connect, self.bind, self.port, limit=STREAM_LIMIT, ssl=self.ssl,
         )
         self.port = self._server.sockets[0].getsockname()[1]
         self._spawn(self._tick_loop())
@@ -460,8 +464,9 @@ class Host:
             await self.debug_server.start(self.debug_bind, self.debug_port)
             self.debug_port = self.debug_server.port
         level = f"레벨 {self.level_id} 고정" if self.level_id is not None else "레벨 매칭"
-        log.info("호스트 시작: %s:%d, %s, 판당 %d명, 버전 %s",
-                 self.bind, self.port, level, self.capacity, self.version)
+        log.info("호스트 시작: %s:%d, %s, 판당 %d명, 버전 %s, %s",
+                 self.bind, self.port, level, self.capacity, self.version,
+                 "TLS 암호화" if self.ssl is not None else "평문")
 
     async def serve(self) -> None:
         """start 후 판이 끝날 때까지 기다린다."""
@@ -695,6 +700,11 @@ class Host:
             if isinstance(msg, ACCOUNT_TYPES):
                 # 회원가입, 로그인, 프로필 편집, 개발자 경험치 (S-030): 자리 없이 답만 한다
                 conn.send(await self._account_async(msg, conn))
+                continue
+            if isinstance(msg, DebugRequest):
+                # 게임의 디버깅 보기 창 (S-062): 개발자 확인 뒤 자료만 보내고 자리는 잡지 않는다
+                for part in await self._debug_reply(msg, conn):
+                    conn.send(part)
                 continue
             if not isinstance(msg, Ping):
                 return msg
@@ -1071,6 +1081,9 @@ class Host:
             # 비밀번호 해시가 게임 루프를 막지 않게 따로 돌린다 (S-057). 답은 끝나는 대로 보낸다
             self._spawn(self._reply_account(msg, conn))
             return
+        if isinstance(msg, DebugRequest):
+            self._spawn(self._send_debug(msg, conn))
+            return
         # 여기부터 Command. player_id는 접속별 id로 덮어쓴다 (클라이언트 값을 믿지 않음, S-001)
         cmd: Command = replace(msg, player_id=slot.id)
         room = slot.room
@@ -1095,6 +1108,58 @@ class Host:
             return False
         q.append(now)
         return True
+
+    # 디버깅 보기 (S-062) ---------------------------------------------------------------
+    async def _send_debug(self, msg: DebugRequest, conn: Conn) -> None:
+        """판 중 연결에서 온 debug_request: 처리가 끝나면 조각을 보낸다."""
+        for part in await self._debug_reply(msg, conn):
+            conn.send(part)
+
+    async def _debug_reply(self, msg: DebugRequest, conn: "Conn | None" = None) -> list[DebugData]:
+        """debug_request 처리. 개발자 계정(세션 + players.role = 'dev')인지 DB에서 확인한 뒤에만 자료를 준다.
+
+        클라이언트가 보낸 '개발자'라는 표시는 믿지 않는다 (S-061과 같은 원칙). 거절은 ok=False 한 조각.
+        자료는 디버그 창(net/debug.py)이 쓰는 것과 같다: net = 네트워크 현황, db = DB 현황, events = 이벤트 로그.
+        """
+        from net import debug    # 디버깅 보기를 쓸 때만 불러온다
+
+        def refuse(code: str, message: str) -> list[DebugData]:
+            # 거절만 로그에 남긴다 (성공은 창이 1~3초마다 물어 로그가 넘치므로 남기지 않는다)
+            self._log("debug_view", conn=conn, level="warn", nickname=msg.nickname.strip() or None,
+                      what=msg.what, ok=False, code=code)
+            return [DebugData(msg.what, False, code=code, message=message)]
+
+        if conn is not None and not self.limits.allow_debug(conn.ip):
+            return [DebugData(msg.what, False, code="rate", message="요청이 너무 잦습니다. 잠시 뒤 다시 해 주세요")]
+        if msg.what not in debug.DEBUG_WHATS:
+            return refuse("bad_what", f"없는 자료입니다: {msg.what}")
+        if not hasattr(self.store, "call"):
+            return refuse("no_db", "이 호스트는 DB 없이 떠 있어 개발자 확인을 할 수 없습니다")
+        from net.db import AccountError
+        try:
+            await self.store.call("dev_check", msg.nickname.strip(), msg.session)
+        except AccountError as exc:
+            return refuse(exc.code, exc.message)
+        except Exception:
+            log.exception("디버깅 보기: 개발자 확인 실패")
+            return refuse("db_error", "호스트 DB 오류")
+        if self._debug_view is None:
+            # 소켓을 열지 않는 디버그 서버: 자료 만드는 함수만 빌려 쓴다
+            self._debug_view = debug.DebugServer(host=self, store=self.store, allow_db=True)
+        view = self._debug_view
+        if msg.what == "net":
+            data: Any = view.net()
+        elif msg.what == "db":
+            data = await view.db()
+        else:
+            q = {k: v[-1] for k, v in debug.parse_qs(msg.query).items()}
+            filters, limit = debug._event_filters(q)
+            data = {"events": await view.events(filters, limit)}
+        try:
+            chunks = debug.pack_debug(data)
+        except ValueError as exc:
+            return refuse("too_big", str(exc))
+        return [DebugData(msg.what, True, part=i, parts=len(chunks), chunk=c) for i, c in enumerate(chunks)]
 
     async def _reply_account(self, msg: Signup | Login | ProfileUpdate | DevSetLevel, conn: Conn) -> None:
         """판 중 연결에서 온 계정 요청: 처리가 끝나면 답을 보낸다."""
@@ -1412,9 +1477,19 @@ def _make_shot_record(values: dict[str, Any]) -> Any:
 
 def run_host(port: int, db_path: str | None, level_id: int | None = None, seed: int | None = None,
              players: int = 2, bind: str = "0.0.0.0", keep: bool = False, debug_key: str | None = None,
-             debug_port: int | None = None, debug_bind: str = "127.0.0.1") -> None:
-    """호스트를 띄우고 판이 끝날 때까지 돈다. db_path가 None이면 DB를 쓰지 않는다."""
+             debug_port: int | None = None, debug_bind: str = "127.0.0.1",
+             tls_cert: str | None = None, tls_key: str | None = None) -> None:
+    """호스트를 띄우고 판이 끝날 때까지 돈다. db_path가 None이면 DB를 쓰지 않는다.
+
+    tls_cert, tls_key를 주면 게임 포트를 TLS로 연다 (S-056). 디버그 창은 그대로 HTTP (127.0.0.1 + SSH 터널).
+    """
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+    ssl_ctx = None
+    if tls_cert or tls_key:
+        if not (tls_cert and tls_key):
+            raise SystemExit("--tls-cert와 --tls-key는 함께 줘야 합니다")
+        from net.tls import server_context
+        ssl_ctx = server_context(tls_cert, tls_key)   # 파일이 없거나 틀리면 여기서 멈춘다 (평문으로 몰래 뜨지 않게)
     store = None
     if db_path:
         from net.db import Store
@@ -1431,7 +1506,8 @@ def run_host(port: int, db_path: str | None, level_id: int | None = None, seed: 
     async def _main() -> None:
         applog.install_asyncio_handler(asyncio.get_running_loop())
         host = Host(port=port, bind=bind, level_id=level_id, seed=seed, players=players,
-                    store=store, keep=keep, debug_key=debug_key, debug_port=debug_port, debug_bind=debug_bind)
+                    store=store, keep=keep, debug_key=debug_key, debug_port=debug_port, debug_bind=debug_bind,
+                    ssl=ssl_ctx)
         await host.start()
         if host.debug_server is not None:
             log.info("디버그 창: %s", host.debug_server.url)

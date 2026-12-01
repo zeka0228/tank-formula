@@ -120,6 +120,7 @@ class AudioPlayer:
         self._bgm_on = False
         self.bgm = BGM                      # 지금 고른 BGM (설정 화면에서 바꾼다)
         self.background = False             # 창이 백그라운드면 True: 효과음을 내지 않고 반복 소리 음량을 0으로
+        self.mute_in_background = True      # 설정 "백그라운드에서 소리 끄기" (B-022). False면 창이 뒤에 있어도 소리가 난다
         self.music_scale = 1.0              # 설정 화면의 BGM 음량 (기본 음량에 곱함)
         self.sfx_scale = 1.0                # 설정 화면의 효과음 음량 (반복 효과음 포함)
 
@@ -255,12 +256,22 @@ class AudioPlayer:
         return self.muted
 
     # 백그라운드 -----------------------------------------------------------------
+    def set_mute_in_background(self, on: bool) -> None:
+        """설정 "백그라운드에서 소리 끄기"를 바꾼다 (B-022).
+
+        끄는 순간 이미 백그라운드라서 줄여 둔 소리가 있으면 바로 되살린다.
+        """
+        self.mute_in_background = on
+        if not on:
+            self.set_background(False)
+
     def set_background(self, background: bool) -> None:
         """창이 포커스를 잃으면 소리를 줄이고, 돌아오면 되살린다. 매 프레임 불러도 바뀔 때만 동작한다.
 
         반복 소리는 멈추지 않고 음량만 0으로 둔다. 그래서 돌아왔을 때 BGM이 처음부터 다시 시작하지 않는다.
         M 키 음소거와는 따로 기억한다 (백그라운드에서 돌아와도 M으로 끈 소리는 꺼진 채로).
         """
+        background = background and self.mute_in_background   # 설정이 꺼져 있으면 뒤에 있어도 앞에 있는 것처럼
         if background == self.background:
             return
         self.background = background

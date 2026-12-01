@@ -19,6 +19,7 @@ datas = [
     (str(ROOT / "assets"), "assets"),                       # 소리, 한글 폰트 (client/audio.py, client/fonts.py)
     (str(ROOT / "net" / "migrations"), "net/migrations"),   # DB 스키마 (net/db.py)
     (str(ROOT / "net" / "debug_page.html"), "net"),         # 디버그 창 페이지 (net/debug.py)
+    (str(ROOT / "net" / "server_cert.pem"), "net"),         # EC2 공개 인증서, TLS 고정용 (net/tls.py, S-056)
 ]
 SERVER_FILE = ROOT / "build" / "server.json"           # build_exe.py가 저장소 server.json을 복사해 둔다
 if SERVER_FILE.exists():

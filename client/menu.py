@@ -40,7 +40,8 @@ from ursina.models.procedural.quad import Quad
 from core import progression, rules
 from core.levels import get_level
 from core.terrain import Terrain
-from client import audio, menu_model as mm, scene, theme, winime
+from client import audio, menu_model as mm, scene, textfit, theme, winime
+from client.hangul_field import HangulField
 from client.camera import look_rotation
 from client.fonts import setup_korean_font
 
@@ -62,6 +63,9 @@ def ux(px: float) -> float:
 def uy(px: float) -> float:
     """위에서 px 떨어진 UI y 좌표."""
     return 0.5 - px * PX
+
+
+INTRO_FIELD_W = 940     # 프로필 편집의 한 줄 소개 칸 폭 (px, 한글 40자가 들어가는 폭, S-064)
 
 
 def screen_w_px() -> float:
@@ -106,12 +110,19 @@ def style_toggle(b: Button, on: bool, enabled: bool = True) -> None:
 
 
 def label(parent, text: str, x_px: float, y_px: float, scale: float = 0.8, col=None, origin=(-0.5, 0),
-          wordwrap: int = 0) -> Text:
-    """글 한 줄 (기본 왼쪽 기준). wordwrap은 줄바꿈 글자 수 (0이면 안 함)."""
+          wordwrap: int = 0, fit: float = 0) -> Text:
+    """글 한 줄 (기본 왼쪽 기준). wordwrap은 줄바꿈 글자 수 (0이면 안 함).
+
+    fit은 글이 차지해도 되는 최대 너비 (px, 0이면 검사 안 함). 닉네임처럼 길이가 정해지지 않은 글에 준다.
+    넘치면 글자를 조금 줄이고, 그래도 길면 뒤를 "…"로 자른다 (B-021, client/textfit.py).
+    """
     if wordwrap:
         text = mm.wrap(text, wordwrap)
-    return Text(text, parent=parent, position=(ux(x_px), uy(y_px), -0.02), origin=origin, scale=scale,
-                color=col if col is not None else theme.TEXT, use_tags=False)
+    t = Text(text, parent=parent, position=(ux(x_px), uy(y_px), -0.02), origin=origin, scale=scale,
+             color=col if col is not None else theme.TEXT, use_tags=False)
+    if fit:
+        textfit.fit_text(t, fit * PX)
+    return t
 
 
 def box(parent, x_px: float, y_px: float, w_px: float, h_px: float, col=None, accent: bool = False,
@@ -226,6 +237,8 @@ def arrow_button(parent, x_px: float, y_px: float, direction: int, on_click: Cal
 class MainMenu(Entity):
     """메인 화면. 화면(page) 하나를 그리고, 홈 ↔ 각 화면을 오간다. 버튼은 shell(Shell)의 메서드를 부른다."""
 
+    CHIP_W = 380              # 오른쪽 위 내 정보 칩 너비 (px)
+    SLOT_CHECK_W = 200        # 퀵슬롯 줄 오른쪽 비용·오류 글 칸 너비 (px)
     TITLES = {"home": "", "match": "매칭 시작", "local": "오프라인 대전", "ai": "AI 대전", "profile": "프로필", "history": "대전 기록",
               "dex": "함수 도감 · 연습", "lab": "슬라이더 연습장", "edit": "프로필 편집", "settings": "설정",
               "slots": "퀵슬롯 등록",
@@ -244,6 +257,8 @@ class MainMenu(Entity):
         self.local_choice = self.cfg.local_level
         self.ai_choice = self.cfg.ai_level              # AI 대전에서 고른 레벨
         self.ai_difficulty = self.cfg.ai_difficulty     # AI 대전에서 고른 난이도 ("easy" 등)
+        self.local_preview = self.cfg.local_preview     # 오프라인 대전 궤적 미리보기 방식 (S-063)
+        self.ai_preview = self.cfg.ai_preview           # AI 대전 궤적 미리보기 방식 (S-063)
         self.fields: list[InputField] = []  # 지금 화면의 입력칸 (Tab으로 돌아가며 옮긴다)
         self.account_mode = "login"         # 계정 화면: "login" 또는 "signup"
         self.busy = False                   # 호스트에 계정 요청을 보내고 답을 기다리는 중
@@ -252,6 +267,10 @@ class MainMenu(Entity):
         self.notice_text = notice
         self.lab_level = 1                  # 슬라이더 연습장에서 보는 레벨
         self.lab = None                     # 지금 열린 슬라이더 연습장 (client.lab_view.LabPage)
+        self.hangul = None                  # 한 줄 소개 칸의 한글 조합기 (client.hangul_field.HangulField)
+        self.hangul_on = True               # 소개 칸은 한글 모드로 시작한다 (S-064: 한글로 쓰고 싶다는 요청)
+        self._hangul_toggled_at = 0.0
+        self._hangul_key_was_down = False
 
         self._build_world()
         self.ui = Entity(parent=camera.ui)
@@ -299,6 +318,8 @@ class MainMenu(Entity):
         for f in self._fields():
             f.color = theme.FIELD_ACTIVE if f.active else theme.FIELD
             f.text_field.text_entity.color = theme.TEXT
+            textfit.follow_cursor(f)          # 칸보다 긴 글은 커서가 보이게 가로로 민다 (B-021)
+        self._poll_hangul_key()
         if self.page == "edit" and self.logged_in and self.fields and \
                 getattr(self, "_preview_key", None) != (self.nick_field.text, self.intro_field.text, self.edit_color):
             self._refresh_preview()
@@ -316,14 +337,16 @@ class MainMenu(Entity):
         self.title_big = label(ui, "수식 탱크 대전", 52, 62, scale=2.2, col=theme.PURPLE_TEXT)
         self.title_sub = label(ui, "x(t), y(t), z(t)를 직접 써서 쏘는 3D 턴제 탱크 대전", 56, 104, scale=0.72,
                                col=theme.TEXT_SUB)
-        cw = 380
+        cw = self.CHIP_W
         chip = Button(parent=ui, position=(ux(W - 48 - cw / 2), uy(70), -0.01), scale=(cw * PX, 76 * PX),
                       color=theme.PANEL, highlight_color=theme.PANEL_SOFT, model=Quad(radius=0.3, aspect=cw / 76))
         chip.on_click = lambda: self.open("profile" if self.logged_in else "account")
         self.chip_root = Entity(parent=ui)
-        self.chip_name = label(ui, "", W - 48 - cw + 70, 52, scale=0.8)
-        self.chip_xp = label(ui, "", W - 68, 52, scale=0.66, col=theme.ACCENT_DARK, origin=(0.5, 0))
-        self.chip_bar = XpBarView(ui, W - 48 - cw + 70, 84, cw - 90, 10)
+        # 칩 안 배치 (B-021): 윗줄 = 닉네임(왼쪽) + 레벨 이름(오른쪽), 아랫줄 = 경험치 막대 + 경험치 글(오른쪽).
+        # 예전에는 '닉네임 · 레벨' 한 줄과 경험치 글이 같은 줄이라 긴 닉네임이 경험치 글과 칩 밖으로 넘쳤다
+        self.chip_name = label(ui, "", W - 48 - cw + 70, 50, scale=0.8)
+        self.chip_level = label(ui, "", W - 68, 50, scale=0.62, col=theme.ACCENT_DARK, origin=(0.5, 0))
+        self.chip_xp = label(ui, "", W - 68, 84, scale=0.56, col=theme.TEXT_SUB, origin=(0.5, 0))
         # 접속 대상 한 줄 (S-051): EC2에 붙었는지, EC2가 응답하지 않아 로컬 서버로 왔는지
         self.conn_label = label(ui, "", W - 48, 124, scale=0.6, col=theme.TEXT_SUB, origin=(0.5, 0))
         self._refresh_header()
@@ -331,14 +354,19 @@ class MainMenu(Entity):
     def _refresh_header(self) -> None:
         cfg = self.cfg
         bar = progression.xp_bar(cfg.xp)
-        name = cfg.nickname if self.logged_in else "로그인 안 함"
-        self.chip_name.text = f"{name} · {mm.level_title(bar.level)}"
+        W, cw = screen_w_px(), self.CHIP_W
+        left, right = W - 48 - cw + 70, W - 68          # 칩 안 글자 영역 (px)
         destroy(self.chip_root)
         self.chip_root = Entity(parent=self.ui)
-        W = screen_w_px()
-        avatar(self.chip_root, W - 48 - 380 + 38, 70, 46, cfg.nickname if self.logged_in else "", cfg.color)
+        avatar(self.chip_root, W - 48 - cw + 38, 70, 46, cfg.nickname if self.logged_in else "", cfg.color)
+        # 레벨 이름과 경험치 글을 먼저 놓고, 닉네임과 막대는 남은 너비에 맞춘다
+        textfit.fit_text(self.chip_level, (right - left) * 0.55 * PX, text=mm.level_title(bar.level))
+        level_w = textfit.ui_width(self.chip_level) / PX
+        name = cfg.nickname if self.logged_in else "로그인 안 함"
+        textfit.fit_text(self.chip_name, (right - left - level_w - 12) * PX, text=name)
         self.chip_xp.text = mm.xp_text(cfg.xp)
-        self.chip_bar.set_ratio(bar.ratio)
+        xp_w = textfit.ui_width(self.chip_xp) / PX
+        XpBarView(self.chip_root, left, 84, max(40.0, right - left - xp_w - 12), 10).set_ratio(bar.ratio)
         self.conn_label.text = self.shell.connection_text()
         self.conn_label.color = theme.ACCENT_DARK if cfg.target == "ec2" else theme.TEXT_SUB
 
@@ -355,6 +383,7 @@ class MainMenu(Entity):
         if self.page_root is not None:
             destroy(self.page_root)
         self.fields = []
+        self.hangul = None          # 한 줄 소개 칸의 한글 조합기 (프로필 편집 화면에서만)
         self.lab = None
         if key == "dev" and not self.shell.dev:
             key = "home"
@@ -374,6 +403,8 @@ class MainMenu(Entity):
         self.open("profile" if self.page == "edit" and self.logged_in else "home")
 
     def input(self, key: str) -> None:
+        if key == "right alt" and self.hangul is not None and self.hangul.field.active:
+            self.toggle_hangul()     # 오른쪽 Alt를 한/영 키로 쓰는 자판
         typing = any(f.active for f in self._fields())
         if key == "escape" and not typing and self.page != "home":
             self.back()
@@ -404,7 +435,7 @@ class MainMenu(Entity):
         if self.logged_in:
             avatar(root, cx + cw - 50, cy + 40, 52, cfg.nickname, cfg.color)
         label(root, cfg.nickname if self.logged_in else "로그인 / 회원가입을 해 주세요", cx + 26, cy + 36, scale=0.95,
-              col=theme.TEXT if self.logged_in else theme.PINK)
+              col=theme.TEXT if self.logged_in else theme.PINK, fit=cw - 26 - 90)   # 오른쪽 동그라미 앞까지
         label(root, mm.level_title(bar.level), cx + 26, cy + 84, scale=1.6)
         label(root, mm.xp_text(cfg.xp), cx + cw - 26, cy + 88, scale=0.72, col=theme.ACCENT_DARK, origin=(0.5, 0))
         XpBarView(root, cx + 26, cy + 124, cw - 52).set_ratio(bar.ratio)
@@ -426,15 +457,27 @@ class MainMenu(Entity):
         label(root, "레벨이 비슷한 상대와 온라인 대전", cx + cw / 2, my + 92, scale=0.7,
               col=theme.TEXT_ON_ACCENT, origin=(0, 0)).z = -0.05
         big.highlight_color = theme.ACCENT_DARK
-        make_button(root, "종료", cx + 70, 900 - 60, 140, 46, on_click=self.shell.quit, primary=False,
-                    text_scale=0.8)
-        make_button(root, "로그아웃" if self.logged_in else "로그인", cx + 230, 900 - 60, 160, 46,
-                    on_click=self.logout if self.logged_in else (lambda: self.open("account")), primary=False,
-                    text_scale=0.8)
         if self.shell.dev:
-            # 로그인한 계정이 개발자 계정일 때만 보이는 개발자 모드 입구 (S-061, 호스트 DB의 players.role)
-            make_button(root, "개발자 모드", cx + 410, 900 - 60, 180, 46, on_click=lambda: self.open("dev"),
-                        col=theme.PURPLE_TEXT, text_scale=0.8)
+            # 개발자 계정이면 아래 줄에 버튼 4개: 종료, 로그아웃, 개발자 모드, 디버깅 보기 (S-061, S-062).
+            # 카드 폭(cw = 520) 안에 들어가게 버튼 폭을 122로 줄인다
+            bw, gap = 122, 10
+            xs = [cx + bw / 2 + i * (bw + gap) for i in range(4)]
+            make_button(root, "종료", xs[0], 900 - 60, bw, 46, on_click=self.shell.quit, primary=False,
+                        text_scale=0.8)
+            make_button(root, "로그아웃", xs[1], 900 - 60, bw, 46, on_click=self.logout, primary=False,
+                        text_scale=0.8)
+            # 개발자 모드와 디버깅 보기 입구는 호스트가 history에 dev=True를 줄 때만 보인다 (players.role).
+            # 보이는 것은 화면 표시일 뿐이고, 실제 자료는 호스트가 요청마다 DB에서 개발자인지 다시 확인한다
+            make_button(root, "개발자 모드", xs[2], 900 - 60, bw, 46, on_click=lambda: self.open("dev"),
+                        col=theme.PURPLE_TEXT, text_scale=0.75)
+            make_button(root, "디버깅 보기", xs[3], 900 - 60, bw, 46, on_click=self.open_debug,
+                        col=theme.PURPLE_TEXT, text_scale=0.75)
+        else:
+            make_button(root, "종료", cx + 70, 900 - 60, 140, 46, on_click=self.shell.quit, primary=False,
+                        text_scale=0.8)
+            make_button(root, "로그아웃" if self.logged_in else "로그인", cx + 230, 900 - 60, 160, 46,
+                        on_click=self.logout if self.logged_in else (lambda: self.open("account")), primary=False,
+                        text_scale=0.8)
 
         # 메뉴 칸 8개 (2열 × 4행). 퀵슬롯 등록이 들어오며 3행에서 4행으로 늘고 칸 높이를 104에서 80으로 줄였다 (S-049).
         # AI 대전은 오프라인 대전 오른쪽 (S-060)
@@ -447,7 +490,7 @@ class MainMenu(Entity):
                  ("history", "대전 기록", "최근 판과 얻은 경험치", theme.CREAM, theme.CREAM_SOFT),
                  ("dex", "함수 도감 · 연습", "레벨별 함수와 예시 식", theme.LAVENDER, theme.LAVENDER_SOFT),
                  ("edit", "프로필 편집", "닉네임, 소개, 프로필 색, 비밀번호", theme.PINK, theme.PINK_SOFT),
-                 ("settings", "설정", "소리, 배경 음악, 음량, FPS 표시", theme.PURPLE_TEXT, theme.PANEL_SOFT),
+                 ("settings", "설정", "소리, 백그라운드 소리, 배경 음악, 음량, FPS 표시", theme.PURPLE_TEXT, theme.PANEL_SOFT),
                  ("slots", "퀵슬롯 등록", "판 전에 식 7개를 써 두고 Q로 불러오기", theme.MINT, theme.MINT_SOFT)]
         for i, (key, title, sub, col, tint) in enumerate(items):
             r, c = divmod(i, 2)
@@ -477,8 +520,11 @@ class MainMenu(Entity):
         badge = Entity(parent=root, model=Quad(radius=0.4, aspect=90 / 30), position=(ux(x + 60), uy(y + h / 2), -0.02),
                        scale=(90 * PX, 30 * PX), color=tone_color(row.tone))
         label(root, row.badge, x + 60, y + h / 2, scale=0.66, col=theme.TEXT_ON_ACCENT, origin=(0, 0)).z = -0.03
-        label(root, row.opponent, x + 124, y + h / 2, scale=0.75)
-        label(root, row.detail, x + 124 + min(260, w * 0.28), y + h / 2, scale=0.62, col=theme.TEXT_SUB)
+        name_w = min(260, w * 0.28)          # 상대 이름 칸 너비 (4인전이면 이름이 여럿이라 길다)
+        label(root, row.opponent, x + 124, y + h / 2, scale=0.75, fit=name_w - 14)
+        # 내용은 경험치 글(가운데 x + w - 200, 폭 약 110 px) 앞까지
+        label(root, row.detail, x + 124 + name_w, y + h / 2, scale=0.62, col=theme.TEXT_SUB,
+              fit=(w - 270) - (124 + name_w))
         label(root, row.xp, x + w - 200, y + h / 2, scale=0.72, col=theme.ACCENT_DARK, origin=(0.5, 0))
         label(root, row.when, x + w - 16, y + h / 2, scale=0.58, col=theme.TEXT_SUB, origin=(0.5, 0))
         return badge
@@ -494,6 +540,9 @@ class MainMenu(Entity):
         # 모드 고르기
         label(root, "모드", x, TOP + 165, scale=0.75, col=theme.TEXT_SUB)
         self.mode_buttons = {}
+        # 이전에 연 매칭 화면의 버튼은 페이지와 함께 지워졌다. 남은 참조로 _pick_mode가 글자를 바꾸면
+        # Panda3D가 지워진 노드라며 멈추므로 (B-019), 새 버튼을 만들기 전까지 비워 둔다
+        self.ff_btn = None
         for i, (key, name) in enumerate(mm.MODE_NAMES.items()):
             self.mode_buttons[key] = make_button(root, name, x + 170 + i * 220, TOP + 165, 200, 52,
                                                  on_click=(lambda k=key: self._pick_mode(k)), text_scale=0.85)
@@ -502,7 +551,7 @@ class MainMenu(Entity):
         bar = progression.xp_bar(cfg.xp)
         label(root, "닉네임", x, TOP + 230, scale=0.7, col=theme.TEXT_SUB)
         label(root, cfg.nickname if self.logged_in else "(로그인 안 함)", x, TOP + 266, scale=1.1,
-              col=theme.TEXT if self.logged_in else theme.PINK)
+              col=theme.TEXT if self.logged_in else theme.PINK, fit=310)   # 오른쪽 '레벨' 칸 앞까지
         label(root, "레벨", x + 330, TOP + 230, scale=0.7, col=theme.TEXT_SUB)
         label(root, mm.level_title(bar.level), x + 330, TOP + 266, scale=1.1)
         label(root, "MMR", x + 630, TOP + 230, scale=0.7, col=theme.TEXT_SUB)
@@ -553,7 +602,7 @@ class MainMenu(Entity):
         for k, b in self.mode_buttons.items():
             b.color = theme.ACCENT if k == key else theme.BUTTON_SOFT
             b.text_color = theme.TEXT_ON_ACCENT if k == key else theme.ACCENT_DARK
-        if hasattr(self, "ff_btn"):
+        if getattr(self, "ff_btn", None) is not None:
             self._toggle_ff(flip=False)
         if sound:
             self.shell.audio.play("click")
@@ -703,8 +752,11 @@ class MainMenu(Entity):
             self.level_buttons[lv] = b
         self.local_desc = label(root, "", x, TOP + 320, scale=0.75, col=theme.TEXT_SUB)
         self.local_example = label(root, "", x, TOP + 370, scale=0.75, col=theme.CANON)
+        # 궤적 미리보기 고르기 (S-063): 레벨과 상관없이 연습할 수 있게
+        self.local_preview_buttons, self.local_preview_desc = self._preview_row(
+            root, x, TOP + 430, self.local_preview, self._pick_local_preview)
         self._pick_local(self.local_choice, sound=False)
-        make_button(root, "대전 시작", x + 160, TOP + 470, 320, 84, on_click=self._start_local, text_scale=1.3)
+        make_button(root, "대전 시작", x + 160, TOP + 620, 320, 84, on_click=self._start_local, text_scale=1.3)
 
     def _pick_local(self, level: int, sound: bool = True) -> None:
         if level not in mm.local_levels(self.cfg.xp, dev=self.shell.dev):
@@ -719,13 +771,40 @@ class MainMenu(Entity):
         spec = get_level(level)
         self.local_desc.text = mm.wrap(f"{entry.desc}  (비용 한도 {spec.cost_cap})", 90)
         self.local_example.text = "예시  " + mm.example_line(entry)
+        self._pick_local_preview(self.local_preview, sound=False)   # "레벨대로" 설명이 레벨을 따라 바뀐다
+        if sound:
+            self.shell.audio.play("click")
+
+    # 궤적 미리보기 고르기 (S-063) ---------------------------------------------------
+    def _preview_row(self, root, x: float, y: float, chosen: str, on_pick) -> tuple[dict, Text]:
+        """"궤적 미리보기" 제목, 방식 버튼 5개, 설명 한 줄을 그린다. 버튼 묶음과 설명 Text를 돌려준다."""
+        label(root, "궤적 미리보기", x, y, scale=0.85)
+        buttons = {}
+        for i, key in enumerate(mm.PREVIEW_CHOICES):
+            buttons[key] = make_button(root, mm.PREVIEW_NAMES[key], x + 95 + i * 210, y + 50, 190, 60,
+                                       on_click=(lambda k=key: on_pick(k)), primary=key == chosen, text_scale=0.9)
+        desc = label(root, "", x, y + 105, scale=0.72, col=theme.CANON)
+        return buttons, desc
+
+    def _pick_local_preview(self, key: str, sound: bool = True) -> None:
+        self.local_preview = key if key in mm.PREVIEW_CHOICES else "auto"
+        self._paint_choice(self.local_preview_buttons, self.local_preview)
+        self.local_preview_desc.text = mm.wrap(mm.preview_text(self.local_preview, self.local_choice), 90)
+        if sound:
+            self.shell.audio.play("click")
+
+    def _pick_ai_preview(self, key: str, sound: bool = True) -> None:
+        self.ai_preview = key if key in mm.PREVIEW_CHOICES else "auto"
+        self._paint_choice(self.ai_preview_buttons, self.ai_preview)
+        self.ai_preview_desc.text = mm.wrap(mm.preview_text(self.ai_preview, self.ai_choice), 90)
         if sound:
             self.shell.audio.play("click")
 
     def _start_local(self) -> None:
         self.cfg.local_level = self.local_choice
+        self.cfg.local_preview = self.local_preview
         self.cfg.save()
-        self.shell.start_local(self.local_choice)
+        self.shell.start_local(self.local_choice, self.local_preview)
 
     # AI 대전 (18) ---------------------------------------------------------------
     def _page_ai(self, root) -> None:
@@ -763,8 +842,11 @@ class MainMenu(Entity):
                 text_scale=0.9)
         self.ai_desc = label(root, "", x, TOP + 410, scale=0.72, col=theme.TEXT_SUB)
         self.ai_diff_desc = label(root, "", x, TOP + 450, scale=0.72, col=theme.CANON)
+        # 궤적 미리보기 고르기 (S-063). 난이도 설명이 두 줄이 될 수 있어 그 아래에 둔다
+        self.ai_preview_buttons, self.ai_preview_desc = self._preview_row(
+            root, x, TOP + 495, self.ai_preview, self._pick_ai_preview)
         self._pick_ai(self.ai_choice, sound=False)
-        make_button(root, "AI와 대전 시작", x + 160, TOP + 545, 320, 84, on_click=self._start_ai, text_scale=1.2)
+        make_button(root, "AI와 대전 시작", x + 160, TOP + 665, 320, 76, on_click=self._start_ai, text_scale=1.2)
 
     def _paint_choice(self, buttons: dict, chosen) -> None:
         """고른 버튼만 진한 색으로 (잠긴 버튼은 그대로)."""
@@ -783,6 +865,7 @@ class MainMenu(Entity):
         entry = mm.ENCYCLOPEDIA[level - 1]
         self.ai_desc.text = mm.wrap(f"{entry.desc}  (비용 한도 {get_level(level).cost_cap})", 90)
         self._pick_ai_difficulty(self.ai_difficulty, sound=False)
+        self._pick_ai_preview(self.ai_preview, sound=False)   # "레벨대로" 설명이 레벨을 따라 바뀐다
         if sound:
             self.shell.audio.play("click")
 
@@ -800,8 +883,9 @@ class MainMenu(Entity):
             self.ai_choice = allowed[-1]
         self.cfg.ai_level = self.ai_choice
         self.cfg.ai_difficulty = self.ai_difficulty
+        self.cfg.ai_preview = self.ai_preview
         self.cfg.save()
-        self.shell.start_ai(self.ai_choice, self.ai_difficulty)
+        self.shell.start_ai(self.ai_choice, self.ai_difficulty, self.ai_preview)
 
     # 프로필 ---------------------------------------------------------------------
     def _page_profile(self, root) -> None:
@@ -817,10 +901,11 @@ class MainMenu(Entity):
         box(root, x, TOP + 90, 440, 330, col=theme.PANEL_SOFT)
         if self.logged_in:
             avatar(root, x + 56, TOP + 140, 64, cfg.nickname, cfg.color)
+        # 닉네임과 소개는 왼쪽 판(너비 440) 안에서 끝나야 오른쪽 전적 칸과 겹치지 않는다
         label(root, cfg.nickname if self.logged_in else "로그인 안 함", x + 100, TOP + 126, scale=1.2,
-              col=theme.TEXT if self.logged_in else theme.PINK)
+              col=theme.TEXT if self.logged_in else theme.PINK, fit=440 - 100 - 20)
         intro = h.intro if h is not None and h.found and h.intro else ("소개 없음" if self.logged_in else "")
-        label(root, intro, x + 100, TOP + 160, scale=0.62, col=theme.TEXT_SUB)
+        label(root, intro, x + 100, TOP + 160, scale=0.62, col=theme.TEXT_SUB, fit=440 - 100 - 20)
         label(root, mm.level_title(bar.level), x + 24, TOP + 206, scale=1.3, col=theme.ACCENT_DARK)
         label(root, mm.xp_text(cfg.xp), x + 416, TOP + 208, scale=0.7, col=theme.ACCENT_DARK, origin=(0.5, 0))
         XpBarView(root, x + 24, TOP + 240, 392).set_ratio(bar.ratio)
@@ -961,8 +1046,16 @@ class MainMenu(Entity):
         self.edit_color = h.color if h is not None and h.found else cfg.color
         label(root, "닉네임 (영문, 숫자, _, - 2~16자 · 로그인할 때도 이 이름)", x, TOP + 110, scale=0.74)
         self.nick_field = self._field(root, x, TOP + 152, mm.NICK_CHARS, cfg.nickname, on_submit=self.save_profile)
-        label(root, f"한 줄 소개 ({mm.INTRO_MAX}자까지, 영문·숫자·기호)", x, TOP + 214, scale=0.74)
-        self.intro_field = self._field(root, x, TOP + 256, mm.INTRO_CHARS, intro, w=700, on_submit=self.save_profile)
+        label(root, f"한 줄 소개 ({mm.INTRO_MAX}자까지 · 한/영 키나 오른쪽 버튼으로 한글·영문 바꾸기)", x, TOP + 214, scale=0.74)
+        self.intro_field = self._field(root, x, TOP + 256, mm.INTRO_CHARS, intro, w=INTRO_FIELD_W,
+                                       on_submit=self.save_profile)
+        # 게임 창에는 Windows 입력기가 없어서 (B-008) 게임 안 두벌식 조합기로 한글을 받는다 (S-064).
+        # 한글은 영문보다 넓어서 칸을 넓히고 글자를 조금 작게 (0.8배) 그려야 한글 40자가 칸 안에 들어간다
+        self.hangul = HangulField(self.intro_field, mm.INTRO_MAX, text_scale=0.8)
+        # 한/영 버튼은 칸 오른쪽 끝 위 (칸 옆에 두면 오른쪽 미리 보기 카드와 겹친다)
+        self.hangul_button = make_button(root, "한글", x + INTRO_FIELD_W - 45, TOP + 212, 90, 36,
+                                         on_click=self.toggle_hangul, primary=False, text_scale=0.75)
+        self._set_hangul(self.hangul_on, sound=False)
         label(root, "프로필 색", x, TOP + 318, scale=0.74)
         self.swatch_ring = Entity(parent=root, model=Quad(radius=0.5), scale=(66 * PX, 66 * PX), color=theme.PURPLE_TEXT)
         self.swatches = []
@@ -989,6 +1082,42 @@ class MainMenu(Entity):
         self.preview_x = px_
         self._refresh_preview()
 
+    # 한글 입력 (S-064) -------------------------------------------------------------
+    def toggle_hangul(self) -> None:
+        """한/영 바꾸기 (한/영 키, 오른쪽 Alt, 입력칸 옆 버튼). 바꾼 뒤에도 소개 칸에 바로 이어서 칠 수 있게 한다."""
+        if self.hangul is None:
+            return
+        now = _time.monotonic()
+        if now - self._hangul_toggled_at < 0.2:
+            return                   # 한 번 누름이 두 경로(키 상태, 키 이벤트)로 들어와도 한 번만 바꾼다
+        self._hangul_toggled_at = now
+        self._set_hangul(not self.hangul_on)
+        field = self.hangul.field
+        if not field.active:
+            # 버튼을 누르면 입력칸 포커스가 풀리므로, 클릭 처리가 끝난 다음 프레임에 다시 켠다
+            from ursina import invoke
+            invoke(setattr, field, "active", True, delay=0.01)
+
+    def _set_hangul(self, on: bool, sound: bool = True) -> None:
+        self.hangul_on = bool(on)    # 화면을 다시 열어도 마지막 모드를 기억한다 (이번 실행 동안)
+        if self.hangul is not None:
+            self.hangul.set_mode(self.hangul_on)
+        btn = getattr(self, "hangul_button", None)
+        if btn is not None and self.page == "edit":
+            btn.text = "한글" if self.hangul_on else "영문"
+            style_toggle(btn, self.hangul_on)     # 다른 켬/끔 버튼과 같은 색 (켜면 민트 = 한글)
+        if sound:
+            self.shell.audio.play("click")
+
+    def _poll_hangul_key(self) -> None:
+        """한/영 키는 Panda3D 키 이벤트로 오지 않아서 Windows 키 상태를 읽는다. 누르는 순간 한 번만 바꾼다."""
+        if self.hangul is None or self.page != "edit":
+            return
+        down = winime.hangul_key_down()
+        if down and not self._hangul_key_was_down and self.hangul.field.active:
+            self.toggle_hangul()
+        self._hangul_key_was_down = down
+
     def _refresh_preview(self) -> None:
         """프로필 편집 오른쪽 미리 보기 (입력할 때마다 다시 그린다)."""
         if getattr(self, "preview_root", None) is None or self.page != "edit":
@@ -998,10 +1127,10 @@ class MainMenu(Entity):
         x, y = self.preview_x, TOP + 100
         nick = self.nick_field.text.strip() or "?"
         avatar(self.preview_root, x + 60, y + 60, 72, nick, self.edit_color)
-        label(self.preview_root, nick, x + 112, y + 44, scale=1.1)
+        label(self.preview_root, nick, x + 112, y + 44, scale=1.1, fit=420 - 112 - 20)   # 미리 보기 판 너비 420
         label(self.preview_root, mm.level_title(self.cfg.level), x + 112, y + 82, scale=0.72, col=theme.ACCENT_DARK)
         label(self.preview_root, self.intro_field.text.strip() or "(소개 없음)", x + 24, y + 150, scale=0.68,
-              col=theme.TEXT_SUB)
+              col=theme.TEXT_SUB, fit=420 - 48)
         self._preview_key = (self.nick_field.text, self.intro_field.text, self.edit_color)
 
     def _pick_color(self, k: int, sound: bool = True) -> None:
@@ -1022,6 +1151,7 @@ class MainMenu(Entity):
                        position=(ux(x_px + w / 2), uy(y_px)), scale=(w * PX, 44 * PX), color=theme.FIELD, z=-0.02)
         f.text_field.text_entity.color = theme.TEXT
         f.text_field.cursor.color = theme.ACCENT
+        textfit.clip_field(f)                 # 칸보다 긴 글이 칸 밖(옆 글자, 다른 칸)으로 그려지지 않게 (B-021)
         f.limit_content_to = chars
         if hide:
             f.hide_content = True
@@ -1090,7 +1220,7 @@ class MainMenu(Entity):
         cfg = self.cfg
         if self.logged_in:
             avatar(root, x + 40, TOP + 150, 72, cfg.nickname, cfg.color)
-            label(root, f"{cfg.nickname} 로 로그인했습니다", x + 100, TOP + 136, scale=1.1)
+            label(root, f"{cfg.nickname} 로 로그인했습니다", x + 100, TOP + 136, scale=1.1, fit=800)
             label(root, f"서버 {mm.server_text(cfg, self.shell.dev)}", x + 100, TOP + 176, scale=0.72,
                   col=theme.TEXT_SUB)
             label(root, "다른 계정으로 들어가려면 로그아웃하세요.", x, TOP + 250, scale=0.75,
@@ -1136,7 +1266,7 @@ class MainMenu(Entity):
         tips = [server_tip,
                 "계정은 서버 DB에 저장됩니다. 경험치, 레벨, 대전 기록이 계정에 쌓입니다.",
                 "비밀번호는 소금을 친 해시로만 저장되고 원문은 남지 않습니다.",
-                "연결은 암호화되지 않으니 다른 곳에서 쓰는 비밀번호는 쓰지 마세요.",
+                "EC2 서버와의 연결은 TLS로 암호화됩니다. 로컬 서버는 이 PC 밖으로 나가지 않습니다.",
                 "전에 비밀번호 없이 쓰던 닉네임으로 가입하면 그 기록을 이어받습니다."]
         for i, t in enumerate(tips):
             label(root, mm.wrap("· " + t, 44), gx + 24, TOP + 240 + i * 56, scale=0.64, col=theme.TEXT_SUB)
@@ -1194,10 +1324,23 @@ class MainMenu(Entity):
         self.cfg.save()
         self.shell.history = None
         self.shell.dev = False           # 개발자 모드는 로그인한 개발자 계정에만 (S-061)
+        self.shell.stop_debug_window()   # 디버깅 보기 창도 닫는다 (로그아웃한 세션으로 계속 묻지 않게, S-062)
         self.notice_text = notice
         self._refresh_header()
         self.account_mode = "login"
         self.open("account")
+
+    # 디버깅 보기 (개발자 계정, S-062) --------------------------------------------------
+    def open_debug(self) -> None:
+        """홈 화면의 디버깅 보기 버튼: 브라우저에 디버그 창(네트워크, DB, 로그)을 연다.
+
+        개발자가 아니게 됐으면(로그아웃 등) 아무것도 하지 않는다. 결과 한 줄을 홈 화면 아래에 보여 준다.
+        """
+        if not self.shell.dev:
+            return
+        msg = self.shell.open_debug()
+        self.notice_text = msg
+        self.open("home", sound=False)
 
     # 개발자 모드 (개발자 계정, S-061) ---------------------------------------------------
     def _page_dev(self, root) -> None:
@@ -1209,7 +1352,8 @@ class MainMenu(Entity):
         x = 48 + 40
         cfg = self.cfg
         label(root, f"{cfg.nickname} 계정의 레벨을 바로 정합니다. 시연 준비와 테스트용입니다 "
-                    f"({mm.server_text(cfg, True)} DB에 저장).", x, TOP + 110, scale=0.72, col=theme.TEXT_SUB)
+                    f"({mm.server_text(cfg, True)} DB에 저장).", x, TOP + 110, scale=0.72, col=theme.TEXT_SUB,
+              fit=screen_w_px() - 96 - 80)
         self.dev_now = label(root, "", x, TOP + 170, scale=0.9)
         self._dev_show_level()
         label(root, "정할 레벨 (그 레벨이 시작되는 경험치로 맞춥니다. 매칭과 로컬 대전, 도감이 이 레벨을 따릅니다)",
@@ -1275,7 +1419,7 @@ class MainMenu(Entity):
         self.slot_nums = []
         preset_w = 400                                   # 오른쪽 추천 식 칸 너비
         avail = W - 96 - 80 - preset_w - 24              # 왼쪽 퀵슬롯 줄 너비
-        check_w = 200
+        check_w = self.SLOT_CHECK_W
         lab_w = 64
         fw = (avail - lab_w - check_w - 3 * 46) / 3      # 입력칸 하나 너비 (앞에 "x(t)" 글 46 px)
         for i in range(fb.SLOT_COUNT):
@@ -1391,7 +1535,8 @@ class MainMenu(Entity):
         for i, lab in enumerate(self.slot_checks):
             texts = self._slot_texts(i)
             if fb.is_blank(texts):
-                lab.text, lab.color = "비어 있음", theme.TEXT_SUB
+                textfit.fit_text(lab, (self.SLOT_CHECK_W - 12) * PX, text="비어 있음")
+                lab.color = theme.TEXT_SUB
                 continue
             total, err = 0, None
             for comp in fb.COMPONENTS:
@@ -1406,9 +1551,15 @@ class MainMenu(Entity):
                 err = f"비용 {total} / {level.cost_cap} 초과"
             if err is not None:
                 bad += 1
-                lab.text, lab.color = mm.wrap(err, 30), theme.DANGER
+                # 오류 글은 두 줄까지, 줄마다 칸 너비(SLOT_CHECK_W)에 맞춘다. 넘치면 '…' (B-021)
+                lines = mm.wrap(err, 26).split("\n")
+                if len(lines) > 2:
+                    lines = [lines[0], lines[1] + textfit.ELLIPSIS]
+                lab.color = theme.DANGER
+                textfit.fit_text(lab, (self.SLOT_CHECK_W - 12) * PX, min_ratio=0.85, text="\n".join(lines))
             else:
-                lab.text, lab.color = f"비용 {total} / {level.cost_cap}", theme.OK
+                textfit.fit_text(lab, (self.SLOT_CHECK_W - 12) * PX, text=f"비용 {total} / {level.cost_cap}")
+                lab.color = theme.OK
         return bad
 
     def save_slots(self) -> None:
@@ -1443,14 +1594,14 @@ class MainMenu(Entity):
         label(root, "이 PC에만 저장됩니다 (data/client.json).", x, TOP + 110, scale=0.72, col=theme.TEXT_SUB)
         self.settings_values = {}
         self.switches = {}
-        rows = [("sound", "소리"), ("track", "배경 음악"), ("bgm", "배경 음악 음량"), ("sfx", "효과음 음량"),
-                ("fps", "FPS 표시")]
+        rows = [("sound", "소리"), ("bgmute", "백그라운드에서 소리 끄기"), ("track", "배경 음악"),
+                ("bgm", "배경 음악 음량"), ("sfx", "효과음 음량"), ("fps", "FPS 표시")]
         w = 860
         for i, (key, title) in enumerate(rows):
             y = TOP + 180 + i * 88
             box(root, x, y - 38, w, 76, col=theme.PANEL_SOFT)
             label(root, title, x + 28, y, scale=0.9)
-            if key in ("sound", "fps"):
+            if key in ("sound", "bgmute", "fps"):
                 self.switches[key] = Switch(root, x + w - 90, y, on_click=(lambda k=key: self._toggle(k)))
                 continue
             # 화살표 두 개 사이에 값 (곡 이름 또는 음량)
@@ -1472,6 +1623,7 @@ class MainMenu(Entity):
         cfg = self.cfg
         v = self.settings_values
         self.switches["sound"].set(not cfg.muted)
+        self.switches["bgmute"].set(cfg.mute_in_background)
         self.switches["fps"].set(cfg.show_fps)
         names = audio.bgm_names()
         cur = cfg.bgm_track if cfg.bgm_track in names else names[0]
@@ -1482,9 +1634,12 @@ class MainMenu(Entity):
         v["sfx_bar"].set_ratio(cfg.sfx_volume)
 
     def _toggle(self, key: str) -> None:
-        """ON/OFF 스위치 (소리, FPS 표시)."""
+        """ON/OFF 스위치 (소리, 백그라운드에서 소리 끄기, FPS 표시). 누르는 즉시 data/client.json에 저장한다."""
         if key == "sound":
             self.cfg.muted = self.shell.audio.toggle_mute()
+        elif key == "bgmute":
+            self.cfg.mute_in_background = not self.cfg.mute_in_background
+            self.shell.audio.set_mute_in_background(self.cfg.mute_in_background)
         else:
             self.cfg.show_fps = not self.cfg.show_fps
         self.cfg.save()
@@ -1549,10 +1704,12 @@ class Shell(Entity):
                     notice = f"{target.reason}. {local_server.error} (오프라인 대전과 AI 대전은 할 수 있습니다)"
         # 개발자 모드 (S-061): 로그인한 계정이 호스트 DB에서 개발자 계정일 때만 True. history를 받으면 정해진다
         self.dev = False
+        self.debug_window = None              # 디버깅 보기 창 (net.debug.DebugWindow, S-062). 처음 누를 때 만든다
         self.audio = audio.AudioPlayer()
         if self.cfg.muted and not self.audio.muted:
             self.audio.toggle_mute()
         self.audio.set_volumes(self.cfg.bgm_volume, self.cfg.sfx_volume)
+        self.audio.set_mute_in_background(self.cfg.mute_in_background)   # B-022: 설정 파일의 값을 따른다
         self.audio.set_bgm(self.cfg.bgm_track)
         self.audio.start_bgm()
         self.session = None
@@ -1577,6 +1734,12 @@ class Shell(Entity):
         return f"● {mm.server_text(cfg, self.dev)}"     # 주소는 개발 모드에서만 (S-055)
 
     def update(self) -> None:
+        # 메인 화면에서도 창이 뒤로 가면 소리를 끈다 (S-023, B-022). 대전 중에는 GameClient가 같은 일을 한다
+        if self.view is None:
+            from client.app import window_in_foreground
+            fg = window_in_foreground()
+            if fg is not None:
+                self.audio.set_background(not fg)
         while self._done_jobs:
             done, res = self._done_jobs.pop(0)
             try:
@@ -1685,10 +1848,12 @@ class Shell(Entity):
         self._later(lambda: self.show_menu(page, notice))
 
     # 게임 화면 -------------------------------------------------------------------
-    def start_local(self, level: int) -> None:
-        self._later(lambda: self._run_local(level))
+    def start_local(self, level: int, preview: str | None = None) -> None:
+        """오프라인 대전 시작. preview(궤적 미리보기 방식, S-063)를 안 주면 마지막으로 고른 값."""
+        preview = self.cfg.local_preview if preview is None else preview
+        self._later(lambda: self._run_local(level, preview))
 
-    def _run_local(self, level: int) -> None:
+    def _run_local(self, level: int, preview: str = "auto") -> None:
         from session import LocalSession
         # 마지막 관문: 어느 경로로 들어왔든 경험치로 연 레벨까지만 (개발 모드는 전부) (B-018)
         level = mm.allowed_local_level(level, self.cfg.xp, dev=self.dev)
@@ -1698,13 +1863,15 @@ class Shell(Entity):
         session = LocalSession(seed=seed, level_id=level, names=["1P", "2P"])
         self.session = session
         self.view = GameClient(session, None, show_fps=self.cfg.show_fps, audio_player=self.audio, save_formulas=True,
-                               on_exit=self._game_exit, on_again=lambda: self.start_local(level),
-                               dev_tools=self.dev)
+                               on_exit=self._game_exit, on_again=lambda: self.start_local(level, preview),
+                               dev_tools=self.dev, preview_choice=preview)
 
-    def start_ai(self, level: int, difficulty: str) -> None:
-        self._later(lambda: self._run_ai(level, difficulty))
+    def start_ai(self, level: int, difficulty: str, preview: str | None = None) -> None:
+        """AI 대전 시작. preview(궤적 미리보기 방식, S-063)를 안 주면 마지막으로 고른 값."""
+        preview = self.cfg.ai_preview if preview is None else preview
+        self._later(lambda: self._run_ai(level, difficulty, preview))
 
-    def _run_ai(self, level: int, difficulty: str) -> None:
+    def _run_ai(self, level: int, difficulty: str, preview: str = "auto") -> None:
         """AI 대전 (18): 나는 탱크 0, AI는 탱크 1. 온라인처럼 내 탱크만 조작하고 카메라도 내 탱크를 따라간다."""
         from session import AiSession
         from client.app import GameClient
@@ -1717,7 +1884,8 @@ class Shell(Entity):
         self.session = session
         self.view = GameClient(session, AiSession.HUMAN_ID, show_fps=self.cfg.show_fps, audio_player=self.audio,
                                save_formulas=True, on_exit=self._game_exit,
-                               on_again=lambda: self.start_ai(level, difficulty), dev_tools=self.dev)
+                               on_again=lambda: self.start_ai(level, difficulty, preview), dev_tools=self.dev,
+                               preview_choice=preview)
 
     def logged_in_any(self) -> bool:
         """로그인해 있으면 True (AI 대전에서 내 탱크 이름을 닉네임으로)."""
@@ -1749,8 +1917,34 @@ class Shell(Entity):
 
     def quit(self) -> None:
         self._clear()
+        self.stop_debug_window()
         self.stop_local_server()
         application.quit()
+
+    # 디버깅 보기 (S-062) ---------------------------------------------------------------
+    def open_debug(self, open_browser: bool = True) -> str:
+        """디버그 창을 브라우저로 연다. 화면에 보여 줄 한 줄을 돌려준다.
+
+        창의 작은 서버는 이 PC(127.0.0.1)에만 열리고, 자료는 게임이 접속한 호스트(EC2 또는 로컬 서버)에
+        debug_request로 받아 온다. 호스트가 요청마다 개발자인지 DB에서 확인한다.
+        """
+        cfg = self.cfg
+        if not (self.dev and cfg.nickname and cfg.session):
+            return "개발자 계정으로 로그인해야 디버깅 보기를 쓸 수 있습니다"
+        from net.debug import DebugWindow
+        if self.debug_window is None:
+            self.debug_window = DebugWindow()
+        try:
+            self.debug_window.open(cfg.host, cfg.port, cfg.nickname, cfg.session, open_browser=open_browser)
+        except Exception as exc:          # 포트를 못 여는 등: 게임은 계속된다
+            return f"디버깅 보기 창을 열지 못했습니다 ({type(exc).__name__})"
+        return "브라우저에 디버깅 보기 창을 열었습니다 (네트워크, DB, 로그)"
+
+    def stop_debug_window(self) -> None:
+        """디버깅 보기 창의 서버를 닫는다."""
+        if self.debug_window is not None:
+            self.debug_window.stop()
+            self.debug_window = None
 
     def stop_local_server(self) -> None:
         """이 프로세스가 띄운 로컬 서버를 멈추고 DB를 닫는다 (S-051)."""

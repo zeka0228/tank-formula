@@ -94,7 +94,7 @@ from PIL import Image  # noqa: E402  (ursina가 Pillow를 같이 설치한다)
 from ursina import Entity, Mesh, Text, Texture, camera, color, destroy, window  # noqa: E402
 from ursina.models.procedural.quad import Quad  # noqa: E402
 
-from client import theme  # noqa: E402
+from client import textfit, theme  # noqa: E402
 
 PX = theme.PX
 TANK_MAP_COLORS = theme.HP_COLORS
@@ -138,6 +138,7 @@ class Minimap(Entity):
         self.footer = Text("", parent=self, position=(x0 + 12 * PX, y0 - panel_h + 24 * PX, -0.01), origin=(-0.5, 0.5),
                            scale=0.58, color=theme.TEXT)
         self.world_size = 120.0
+        self.text_w = panel_w - 24 * PX          # 패널 안 글 한 줄 최대 너비 (양옆 12 px 여백, B-021)
 
     # 판 시작 때 한 번 ---------------------------------------------------------
     def set_terrain(self, grid, size: float) -> None:
@@ -210,5 +211,6 @@ class Minimap(Entity):
         self.preview.enabled = True
 
     def set_footer(self, text: str) -> None:
-        """아래 줄 글 (상대까지 거리와 높이차)."""
-        self.footer.text = text
+        """아래 줄 글 (상대까지 거리와 높이차). 긴 닉네임이면 패널 안에 맞게 줄이거나 자른다 (B-021)."""
+        if getattr(self.footer, "fit_full_text", None) != text:   # 매 프레임 불리므로 바뀔 때만
+            textfit.fit_text(self.footer, self.text_w, min_ratio=0.8, text=text)

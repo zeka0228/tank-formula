@@ -11,6 +11,8 @@ dist/TankFormula.exe 하나만 옮기면 된다. 더블클릭하면 메인 화�
   그쪽을 먼저 쓴다. EC2가 응답하지 않으면 1.5초 뒤 로컬 서버로 간다 (net/endpoint.py).
 - 설치 프로그램(tools/installer.iss)은 게임을 사용자 폴더에 설치하고 바탕화면·시작 메뉴 바로가기를 만든다.
   GitHub Release에 올려 README의 원클릭 다운로드 링크로 받는다.
+- net/server_cert.pem: EC2 서버의 공개 인증서. 클라이언트는 이것 하나만 믿고 TLS로 붙는다 (net/tls.py, S-056).
+  없으면 EC2에 붙을 수 없으므로 빌드를 멈춘다. scripts/ec2/setup-tls.ps1이 서버에서 받아 온다.
 - 빌드 결과(build/, dist/)는 커밋하지 않는다 (.gitignore).
 """
 
@@ -53,6 +55,11 @@ def build() -> Path:
         import PyInstaller.__main__ as pyinstaller
     except ImportError:
         sys.exit("PyInstaller가 없습니다: pip install -r requirements-build.txt")
+
+    # EC2 공개 인증서가 없으면 만든 exe가 EC2에 붙지 못하고 늘 로컬 서버로 간다 (S-056)
+    cert = ROOT / "net" / "server_cert.pem"
+    if not cert.exists():
+        sys.exit(f"{cert}가 없습니다. scripts/ec2/setup-tls.ps1로 EC2 인증서를 받아 오세요")
 
     BUILD_DIR.mkdir(exist_ok=True)
     version = git_version()
