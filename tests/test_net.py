@@ -1071,6 +1071,46 @@ def test_dev_set_level_only_for_dev_role(host_factory, sessions, tmp_path):
         store.close()
 
 
+def test_dev_players_over_network(host_factory, sessions, tmp_path):
+    """개발자 모드 플레이어 조회·조정 (S-067): hello 없이도, 판 중 연결에서도 되고, 요청마다 역할을 다시 본다."""
+    from core.protocol import DevPlayerSet, DevPlayersRequest, Signup
+    from net.client import account_request, fetch_history
+    store = _store_with_xp(tmp_path)
+    try:
+        h = host_factory(store=store, keep=True)
+        ask = lambda msg: asyncio.run(account_request("127.0.0.1", h.port, msg))   # noqa: E731
+        session = ask(Signup("dev_a", "pw1234")).session
+        other = ask(Signup("bravo", "pw1234")).session
+        # 보통 계정은 목록도 조정도 거절
+        r = ask(DevPlayersRequest("dev_a", session))
+        assert (r.type, r.ok, r.code, r.rows) == ("dev_player_list", False, "not_dev", ())
+        assert ask(DevPlayerSet("bravo", other, "dev_a", level=5)).code == "not_dev"
+        store.set_dev("dev_a", True)
+        assert ask(DevPlayersRequest("dev_a", "0" * 32)).code == "bad_session"
+        r = ask(DevPlayersRequest("dev_a", session, "bra"))
+        assert r.ok and r.total == 1 and r.rows[0].nickname == "bravo" and r.rows[0].level == 1
+        r = ask(DevPlayerSet("dev_a", session, "bravo", level=3, mmr=1900))
+        assert r.ok and (r.rows[0].level, r.rows[0].mmr) == (3, 1900)
+        hist = asyncio.run(fetch_history("127.0.0.1", h.port, "bravo"))
+        assert (hist.level, hist.mmr) == (3, 1900)
+        assert ask(DevPlayerSet("dev_a", session, "bravo", mmr=99999)).code == "bad_mmr"
+        # 대상이 매칭 중이어도 바꿀 수 있다 (자기 레벨과 달리 판에 끼어들지 않는 디버깅용)
+        s = sessions(h.port, "bravo", session=other)
+        assert s.connect() and pump([s], lambda: s.my_id is not None)
+        assert ask(DevPlayerSet("dev_a", session, "bravo", level=2)).ok
+        s.close()
+        # 이벤트 로그에 조정이 남는다 (세션 원문은 남기지 않는다)
+        assert pump([], lambda: bool(store.query_events(kind="dev_player_set")))
+        ev = store.query_events(kind="dev_player_set")
+        assert any(e["data"].get("target") == "bravo" and e["data"].get("ok") for e in ev)
+        assert session not in json.dumps(ev, ensure_ascii=False, default=str)
+        # 역할을 끄면 바로 다음 요청부터 거절
+        store.set_dev("dev_a", False)
+        assert ask(DevPlayersRequest("dev_a", session)).code == "not_dev"
+    finally:
+        store.close()
+
+
 def fetch_dev(port: int, nickname: str) -> bool:
     from net.client import fetch_history
     return asyncio.run(fetch_history("127.0.0.1", port, nickname)).dev

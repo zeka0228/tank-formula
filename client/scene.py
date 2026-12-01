@@ -34,6 +34,16 @@ BARREL_LENGTH = 2.0                # 포신 길이 (그림용)
 # 포신은 이 점을 끝으로 두고 조준 방향의 반대쪽으로 뻗게 그려서, 포탄이 항상 포신 끝에서 나가 보이게 한다.
 MUZZLE_LOCAL = (0.0, trajectory.MUZZLE_HEIGHT, trajectory.BARREL_LENGTH)
 
+# 차례 표시 화살표 (Q-029): 끝이 이름표(3.6 m, 높이 약 1.5 m) 바로 위에 오도록, 그 위아래로 튀는 폭
+MARKER_Y = 4.7
+MARKER_BOUNCE = 0.35
+
+
+def marker_height(clock: float) -> float:
+    """차례 화살표 끝의 높이 (m). 위로만 튀어서 이름표를 덮지 않는다."""
+    return MARKER_Y + MARKER_BOUNCE * abs(math.sin(clock * 3.2))
+
+
 # 지형 색: 낮은 곳(진한 초록) → 높은 곳(밝은 황록)
 LOW_COLOR = (0.59, 0.87, 0.675)     # 낮은 곳 풀색 (파스텔)
 HIGH_COLOR = (0.886, 0.965, 0.72)    # 높은 곳 연두
@@ -497,11 +507,20 @@ class TankView(Entity):
             toon_part(self.tail, "sphere", main, position=pos, scale=(size, size, size), outline=0.04)
         toon_part(self.tail, "sphere", white, position=(0, 1.3, -0.4), scale=(0.46, 0.46, 0.46), outline=0.04)
 
-        # 차례 표시: 머리 위에서 천천히 돌며 떠 있는 하늘색 마름모
-        self.marker = Entity(parent=self, y=4.2, enabled=False)
-        for flip in (0, 180):
-            Entity(parent=self.marker, model=Cone(4, radius=0.38, height=0.55, add_bottom=False),
-                   color=theme.ACCENT, rotation=(flip, 0, 0), unlit=True)
+        # 차례 표시 (Q-029): 이름표 위에서 아래를 가리키며 통통 튀는 큰 화살표.
+        # 예전 작은 마름모(지름 0.76 m)는 멀리서 잘 안 보여서, 외곽선 있는 굵은 화살표로 바꾸고 이름표(3.6 m) 위에 띄운다.
+        # 화살표 모양은 marker 원점이 끝(아래 뾰족한 곳)이고 위로 몸통이 뻗는다.
+        self.marker = Entity(parent=self, y=MARKER_Y, enabled=False)
+        # 화살촉: Mesh는 엔티티 하나에만 붙으므로(reparent) 몸체와 외곽선 원뿔을 따로 만든다
+        Entity(parent=self.marker, model=Cone(16, radius=0.75, height=1.0), color=theme.ACCENT, unlit=True,
+               position=(0, 1.0, 0), rotation=(180, 0, 0))
+        tip_shell = Entity(parent=self.marker, model=Cone(16, radius=0.86, height=1.16), color=theme.OUTLINE,
+                           unlit=True, position=(0, 1.04, 0), rotation=(180, 0, 0))
+        tip_shell.setAttrib(CullFaceAttrib.makeReverse())
+        toon_part(self.marker, "cube", theme.ACCENT, position=(0, 1.75, 0), scale=(0.6, 1.5, 0.6), outline=0.08)
+        # 몸통의 흰 띠: 어느 쪽에서 봐도 화살표가 하늘·지형 색에 묻히지 않게
+        Entity(parent=self.marker, model="cube", color=theme.rgb(255, 255, 255), unlit=True,
+               position=(0, 2.0, 0), scale=(0.62, 0.2, 0.62))
         self._clock = tank_id * 1.3     # 탱크마다 움직임이 어긋나게 시작 시각을 다르게 둔다
         # 포신 (S-041): 포탑 회전 중심(바닥 위 MUZZLE_HEIGHT)에서 turret.rotation_y로 좌우, pivot.rotation_x로
         # 높낮이를 정한다 (Ursina는 rotation_x가 +면 앞이 아래로 숙는다). barrel은 포신 끝 자리이고, 포신 모양은
@@ -571,7 +590,7 @@ class TankView(Entity):
         self.barrel.animate_z(trajectory.BARREL_LENGTH, duration=0.35)
 
     def set_marker(self, visible: bool) -> None:
-        """차례 표시 마름모를 켜고 끈다."""
+        """차례 표시 화살표를 켜고 끈다."""
         self.marker.enabled = visible
 
     def update(self) -> None:
@@ -593,8 +612,9 @@ class TankView(Entity):
                     effects.Puff((wp.x, wp.y, wp.z), size=0.35, grow=2.4, life=1.0, rise=1.6,
                                  col=(0.35, 0.33, 0.42, 0.7))
         if self.marker.enabled:
+            # 천천히 돌면서 위아래로 튄다 (움직임이 있어야 눈에 띈다)
             self.marker.rotation_y = self._clock * 90
-            self.marker.y = 4.2 + 0.18 * math.sin(self._clock * 3)
+            self.marker.y = marker_height(self._clock)
 
     def set_aim(self, turret_deg: float, pitch_deg: float) -> None:
         """포탑 회전각(오른쪽 +)과 포신 앙각(위 +)을 반영한다. 좌표축 화살표는 barrel_pivot에 붙어 있어 저절로 같이 돈다."""

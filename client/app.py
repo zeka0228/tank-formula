@@ -226,7 +226,8 @@ from ursina import Entity, Text, Ursina, Vec3 as UVec3, application, camera, col
 
 from client.camera import CameraRig  # noqa: E402
 from client.fonts import setup_korean_font  # noqa: E402
-from client.hud import Banner, FuelPanel, TopHud, center_line, color_index, level_line  # noqa: E402
+from client.hud import (Banner, FuelPanel, TopHud, TurnCallout, center_line, color_index, level_line,  # noqa: E402
+                        turn_callout_text)
 from client.input_panel import FormulaPanel, preview_mode  # noqa: E402
 from client.menu_model import ShotStats as mm_ShotStats  # noqa: E402
 from client.minimap import Minimap, distance_line  # noqa: E402
@@ -508,6 +509,7 @@ class GameClient(Entity):
         self.preview_line = scene.PathLine(scene.PREVIEW_COLOR)
         self.ghost_line = scene.PathLine(scene.GHOST_COLOR, spacing=1.0, thickness=3)
         self.banner = Banner(y=0.12)
+        self.turn_callout = TurnCallout(y=0.3)      # 차례가 바뀔 때 잠깐 크게 뜨는 글 (Q-029)
         # 내 탱크의 부서진 부위와 수리 키트 (연료 패널 아래, 고칠 때까지 계속 보인다)
         self.status_text = Text("", parent=camera.ui, position=(-window.aspect_ratio / 2 + 0.03, 0.05),
                                 origin=(-0.5, 0.5), scale=0.75, color=theme.DANGER)
@@ -609,6 +611,10 @@ class GameClient(Entity):
             # 첫 턴은 시작 팡파르와 겹치므로 차례가 실제로 바뀔 때만 알림음을 낸다
             if self._last_turn_player is not None and self._last_turn_player != ev.player:
                 self.audio.play("turn")
+            if state is not None and self._last_turn_player != ev.player and 0 <= ev.player < len(state.tanks):
+                # 누구 차례인지 화면 가운데에 크게 (Q-029). 핫시트는 모두 "내" 차례라 이름으로 알린다
+                mine = self.my_id is not None and ev.player == self.my_id
+                self.turn_callout.show(turn_callout_text(state.tanks[ev.player].name, mine), mine)
             self._switch_turn(ev.player)
         elif isinstance(ev, ShotRejected):
             first = ev.errors[0] if ev.errors else None
@@ -752,8 +758,22 @@ class GameClient(Entity):
         shot = ev.shot
         self.panel.record_shot({"x": shot.x, "y": shot.y, "z": shot.z}, self.level_id, note)
 
+    def _drop_mine(self, mine: obstacles.Obstacle | None) -> None:
+        """터진 기뢰를 판에서 지운다 (S-070). 호스트도 gone_mines로 다음 발부터 뺀다.
+
+        미리보기 궤적과 포탄 재생도 self.layout을 쓰므로 화면 모형과 함께 지운다. 이미 지웠으면 아무 일도 없다.
+        """
+        if mine is None:
+            return
+        self.layout = obstacles.without(self.layout, {mine.id})
+        self.obstacles_layer.remove(mine.id)
+        self._preview_dirty = True
+
     def _start_flight(self, ev: ShotFired, state: GameState | None) -> None:
         """포탄 재생을 시작한다. 피해는 착탄 순간까지 화면에 반영하지 않는다."""
+        if self.flight is not None and self.flight_event is not None:
+            # 앞 발의 착탄 연출이 끝나기 전에 다음 발이 왔으면, 앞 발이 터뜨린 기뢰부터 지운다 (호스트와 맞춤)
+            self._drop_mine(mine_hit(self.flight_event, self.layout))
         tanks = state.tanks if state is not None else ()
         samples = playback_samples(ev, self.level, self.terrain, tanks, self.layout)
         self._shell_prev = ev.muzzle
@@ -799,6 +819,7 @@ class GameClient(Entity):
             self.cam.shake(0.9 if big else 0.55, 0.5)
             if mine is not None:
                 effects.TextPopup(mine.center, "기뢰 폭발!", (1.0, 0.45, 0.5), size=34, height=1.6)
+                self._drop_mine(mine)
         else:
             effects.fizzle_puff(ev.impact.pos)
         state = self._state()
@@ -1140,7 +1161,8 @@ class GameClient(Entity):
         for t in state.tanks:
             view = self.tank_views[t.id]
             view.show_axes(t.id == me.id and state.phase == "aim")
-            # 차례 표시 마름모는 내가 조작하지 않는 탱크의 차례일 때만 (내 탱크 위에 띄우면 시야를 가림)
+            # 차례 표시 화살표는 내가 조작하지 않는 탱크의 차례일 때만 (내 탱크 위에 띄우면 시야를 가림).
+            # 내 차례는 가운데 큰 글(turn_callout)과 HUD 카드 아래 화살표로 알린다
             view.set_marker(t.id == state.turn_player and t.id != me.id and state.phase in ("aim", "flying")
                             and t.hp > 0)
             if t.id != me.id:

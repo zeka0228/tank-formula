@@ -296,6 +296,40 @@ def test_rules_mine_blast_is_bigger(flat_layout):
     assert target.amount == round(obstacles.MINE_BLAST_MAX * (1 - d / obstacles.MINE_BLAST_RADIUS))
 
 
+def test_rules_mine_is_gone_after_blast(flat_layout):
+    """한 번 터진 기뢰는 그 판에서 사라진다 (S-070). 같은 식을 다시 쏘면 기뢰 자리를 지나 탱크에 맞는다."""
+    mine = Obstacle(3, "mine", (4.0, 1.8, 0.0), (0.9, 0.9, 0.9))
+    flat_layout(Layout((mine,), ()))
+    s, ev = fire(duel(2), "20*t", "0")
+    assert ev[0].impact.kind == "obstacle"
+    assert s.gone_mines == frozenset({3})
+    assert rules._layout(s).obstacles == ()
+    # 다음 발: 같은 자리에서 같은 식 → 이번에는 기뢰가 없어 상대 탱크에 직격
+    s = replace(s, phase="aim", turn_player=0, turn_no=s.turn_no + 1)
+    s, ev = fire(s, "20*t", "0")
+    assert ev[0].impact.kind == "tank"
+    assert s.gone_mines == frozenset({3})
+
+
+def test_rules_wall_stays_after_hit(flat_layout):
+    """기뢰가 아닌 장애물(벽)은 맞아도 그대로 남는다."""
+    flat_layout(Layout((wall_at(x=0.0, y=2.0),), ()))
+    s, ev = fire(duel(2), "20*t", "0")
+    assert ev[0].impact.kind == "obstacle"
+    assert s.gone_mines == frozenset()
+    assert len(rules._layout(s).obstacles) == 1
+
+
+def test_without_keeps_rings_and_other_obstacles():
+    """without은 고른 id만 빼고, 링과 나머지 장애물은 그대로 둔다. 빈 집합이면 원본 그대로."""
+    a = Obstacle(0, "wall", (0.0, 2.0, 0.0), (0.3, 1.0, 3.0))
+    b = Obstacle(1, "mine", (4.0, 1.8, 0.0), (0.9, 0.9, 0.9))
+    ring = Ring(0, (0.0, 5.0, 0.0), 0.0)
+    lay = Layout((a, b), (ring,))
+    assert obstacles.without(lay, frozenset()) is lay
+    assert obstacles.without(lay, {1}) == Layout((a,), (ring,))
+
+
 def test_rules_near_miss_bonus_on_level_2(flat_layout):
     """레벨 2 직격도 벽 바로 위를 스치면 아슬아슬 보너스를 받는다 (장갑 판정이 없어도)."""
     # 포물선이 지나는 높이 바로 아래에 벽 윗면을 둔다

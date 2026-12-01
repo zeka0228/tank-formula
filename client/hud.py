@@ -47,6 +47,11 @@ def center_line(phase: str, turn_no: int, turn_name: str, winner_name: str | Non
     return turn_line(turn_no, turn_name)
 
 
+def turn_callout_text(name: str, mine: bool) -> str:
+    """차례가 바뀔 때 화면 가운데에 잠깐 크게 띄우는 글 (Q-029). 내 차례면 "내 차례!"."""
+    return "내 차례!" if mine else f"{name}의 차례"
+
+
 def seconds_text(remaining: float | None) -> str:
     """남은 시간 배지: 올림한 초. 모르면 빈 문자열."""
     if remaining is None:
@@ -130,7 +135,7 @@ def card_name(name: str, mine: bool, alive: bool, team_tag: str = "") -> str:
 # Ursina 화면 요소
 # ---------------------------------------------------------------------------
 
-from ursina import Entity, Text, camera, color, window  # noqa: E402
+from ursina import Entity, Mesh, Text, camera, color, time, window  # noqa: E402
 from ursina.models.procedural.quad import Quad  # noqa: E402
 
 from client import textfit, theme  # noqa: E402
@@ -193,6 +198,15 @@ class TopHud(Entity):
                                color=theme.TEXT_ON_ACCENT)
         self.level_text = Text("", parent=self, position=(0, top - 48 * PX, -0.01), origin=(0, 0), scale=0.62,
                                color=theme.TEXT_SUB)
+        # 차례 화살표 (Q-029): 지금 차례인 탱크 카드 바로 아래에서 카드를 가리키며 튄다
+        self.turn_arrow = Entity(parent=self, enabled=False)
+        tri = [(-0.5, -0.5, 0), (0.5, -0.5, 0), (0, 0.5, 0)]
+        Entity(parent=self.turn_arrow, model=Mesh(vertices=tri, mode="triangle"), double_sided=True,
+               scale=(28 * PX, 18 * PX), color=theme.OUTLINE)
+        Entity(parent=self.turn_arrow, model=Mesh(vertices=tri, mode="triangle"), double_sided=True,
+               scale=(20 * PX, 12 * PX), position=(0, -1.5 * PX, -0.001), color=theme.ACCENT)
+        self._arrow_base = 0.0      # 튀지 않을 때 화살표 y (카드 아래)
+        self._clock = 0.0
 
     def _build_cards(self, ids, teams) -> None:
         """탱크 HP 카드를 다시 만든다."""
@@ -226,8 +240,15 @@ class TopHud(Entity):
                       scale=0.8 if wide else 0.7, color=col)
             bar = Bar(bar_w, 12 * PX, col, parent=root, position=(lx, -46 * PX, -0.01))
             # 이름이 HP 숫자(오른쪽 끝, 세 자리 약 40 px)와 겹치지 않을 너비 (B-021)
-            self.cards[tid] = {"root": root, "name": name, "hp": hp, "bar": bar, "name_w": bar_w - 52 * PX}
+            self.cards[tid] = {"root": root, "name": name, "hp": hp, "bar": bar, "name_w": bar_w - 52 * PX,
+                               "cx": x + w / 2}
         self._roster = (tuple(ids), tuple(teams))
+
+    def update(self) -> None:
+        """차례 화살표를 위아래로 튀게 한다."""
+        if self.turn_arrow.enabled:
+            self._clock += time.dt
+            self.turn_arrow.y = self._arrow_base - 4 * theme.PX * abs(math.sin(self._clock * 4))
 
     def set_values(self, tanks, max_hp: int, center_text: str, remaining: float | None,
                    level_text: str, my_id: int | None = None, teams=(), turn_id: int | None = None) -> None:
@@ -252,6 +273,12 @@ class TopHud(Entity):
             card["hp"].text = str(hp)
             card["bar"].set_ratio(hp_ratio(hp, max_hp))
             card["root"].body.color = theme.TURN_CARD if tid == turn_id else theme.PANEL
+        arrow_card = self.cards.get(turn_id) if turn_id is not None else None
+        self.turn_arrow.enabled = arrow_card is not None
+        if arrow_card is not None:
+            self.turn_arrow.x = arrow_card["cx"]
+            # 끝이 카드 아래 테두리에 살짝 걸치게 (카드 바로 아래는 연료·미니맵 패널이라 깊이 내려가지 않는다)
+            self._arrow_base = self.top - 64 * PX - 6 * PX
         if getattr(self.turn_text, "fit_full_text", None) != center_text:
             # 가운데 패널(520 px) 안에 남은 초 배지(64 px)와 함께 들어가게 (긴 닉네임의 '…의 차례', B-021)
             textfit.fit_text(self.turn_text, 380 * PX, min_ratio=0.8, text=center_text)
@@ -298,6 +325,42 @@ class FuelPanel(Entity):
         """연료 막대와 위치, 포신 방향 글을 갱신한다."""
         self.bar.set_ratio(fuel / max_fuel if max_fuel > 0 else 0.0)
         self.info.text = fuel_line(fuel, max_fuel, pos, yaw, turret, elev)
+
+
+class TurnCallout(Entity):
+    """차례가 바뀔 때 화면 가운데 위쪽에 잠깐 크게 뜨는 글 (Q-029). "내 차례!" 또는 "A의 차례".
+
+    처음에 1.4배로 커졌다가 제 크기로 돌아오고, LIFE초 뒤 사라진다. 그림자 글자를 한 겹 깔아 지형 위에서도 읽힌다.
+    """
+
+    LIFE = 1.6
+
+    def __init__(self, **kwargs):
+        super().__init__(parent=camera.ui, **kwargs)
+        self.shadow = Text("", parent=self, origin=(0, 0), scale=3.0, position=(0.004, -0.004, 0.01),
+                           color=color.rgba(0.2, 0.17, 0.3, 0.7))
+        self.text = Text("", parent=self, origin=(0, 0), scale=3.0, color=theme.ACCENT_DARK)
+        self.age = self.LIFE
+        self.enabled = False
+
+    def show(self, message: str, mine: bool = False) -> None:
+        """글을 띄운다. 내 차례면 분홍(눈에 띄게), 남의 차례면 진한 하늘색."""
+        self.text.text = self.shadow.text = message
+        self.base = theme.PINK if mine else theme.ACCENT_DARK
+        self.age = 0.0
+        self.enabled = True
+
+    def update(self) -> None:
+        self.age += time.dt
+        if self.age >= self.LIFE:
+            self.enabled = False
+            return
+        pop = 1.0 + 0.4 * max(0.0, 1 - self.age / 0.2)          # 처음 0.2초 동안 1.4배에서 1배로
+        self.scale = pop
+        fade = min(1.0, (self.LIFE - self.age) / 0.4)           # 마지막 0.4초 동안 흐려진다
+        c = self.base
+        self.text.color = color.rgba(c.r, c.g, c.b, fade)
+        self.shadow.color = color.rgba(0.2, 0.17, 0.3, 0.7 * fade)
 
 
 class Banner(Entity):

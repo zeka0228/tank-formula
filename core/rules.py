@@ -119,6 +119,8 @@ class GameState:
     carry: tuple[int, ...] = ()                # 탱크별 다음 자기 턴에 더해질 비용 이월 (비어 있으면 모두 0)
     # 아래는 S-068 커스텀 방 판 설정에서 추가 (공개 매칭은 기본값 = 위 상수들)
     settings: MatchSettings = DEFAULT_SETTINGS  # 턴 시간, 비용 한도, 연료, 체력
+    # 한 번 터진 기뢰의 장애물 id (S-070). 터진 기뢰는 그 판에서 사라진다
+    gone_mines: frozenset[int] = frozenset()
 
     def tank(self, tank_id: int) -> TankState:
         """id로 탱크를 찾는다. 탱크 id는 tanks 안의 위치와 같다."""
@@ -157,8 +159,11 @@ def _terrain(seed: int, level_id: int) -> Terrain:
 
 
 def _layout(state: GameState) -> obstacles.Layout:
-    """이 판의 공중 장애물과 링 (17). seed와 레벨로 정해지고 캐시된다."""
-    return obstacles.layout(state.seed, state.level_id)
+    """이 판의 공중 장애물과 링 (17). seed와 레벨로 정해지고 캐시된다.
+
+    이미 터진 기뢰(gone_mines)는 빼고 돌려준다. 그래서 궤적 계산, AI, 아이템 자리 모두 사라진 기뢰를 무시한다.
+    """
+    return obstacles.without(obstacles.layout(state.seed, state.level_id), state.gone_mines)
 
 
 def carry_limit(level_id: int, base_cap: int | None = None) -> int:
@@ -622,6 +627,8 @@ def _on_fire(state: GameState, cmd: Fire, now: float) -> tuple[GameState, list[E
         phase="flying",
         deadline=now + max(0.0, impact.t) + FLIGHT_GRACE,
         flight_acks=frozenset(),
+        # 터진 기뢰는 다음 발부터 없다 (S-070). 클라이언트도 같은 mine_hit으로 찾아 지운다
+        gone_mines=state.gone_mines | {mine.id} if mine is not None else state.gone_mines,
     )
     fired = ShotFired(
         shooter=shooter.id, shot=cmd.shot, yaw=aim_yaw, muzzle=muzzle,

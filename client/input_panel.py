@@ -122,6 +122,31 @@ def status_line(results: dict[str, ComponentResult], cap: int | None, checker_re
 PREVIEW_RATIOS: dict[str, float] = {"full": 1.0, "partial": 0.3, "topdown": 1.0, "none": 0.0}
 
 
+def canon_display(result: ComponentResult, last_ok: str) -> tuple[str, bool]:
+    """수식 오른쪽 결과(정규화 식)에 보여 줄 글과, 지난 값을 그대로 보여 주는 중인지 (B-026).
+
+    - 지금 식이 맞으면 그 정규화 식 ("= 5*cos(t)").
+    - 지금 식에 오류가 있으면(치는 중인 "cos(" 등) 마지막으로 맞았던 식을 그대로 둔다. 글이 사라졌다
+      나타났다 하지 않도록, 진짜로 새 값이 나올 때까지 고정한다. 두 번째 값이 True면 흐리게 그린다.
+    - 맞았던 적이 없으면 빈 글.
+    """
+    if result.canonical:
+        return f"= {result.canonical}", False
+    if last_ok:
+        return f"= {last_ok}", True
+    return "", False
+
+
+def set_text_if_changed(t, text: str) -> None:
+    """Text의 글이 바뀔 때만 다시 넣는다 (B-026).
+
+    Ursina Text는 text를 넣을 때마다 글자 노드를 모두 지우고 새로 만든다. 같은 글을 매 프레임 넣으면
+    그 사이 프레임에 글자가 겹치거나 빠져 보여 깜빡인다 (클라우드 화면에서 겹친 글자 프레임 확인).
+    """
+    if t.text != text:
+        t.text = text
+
+
 def preview_mode(level_id: int, choice: str = "auto") -> tuple[str, float]:
     """대전 미리보기 방식 (09 게임성 제안 · 대전 미리보기 단계, 추측).
 
@@ -253,6 +278,7 @@ from client.formula_popup import FormulaListPopup  # noqa: E402
 
 PX = theme.PX
 FIELD_COLOR = theme.FIELD
+CANON_STALE = theme.rgb(30, 160, 130, 110)   # 오류가 난 동안 붙잡고 있는 지난 정규화 식 (흐린 CANON, B-026)
 LOCKED_COLOR = theme.FIELD_LOCKED
 COST_COLORS = {
     "ok": theme.OK,
@@ -283,6 +309,7 @@ class FormulaPanel(Entity):
         self.check = check
         self.level: LevelSpec | None = None
         self.results: dict[str, ComponentResult] = {c: ComponentResult() for c in COMPONENTS}
+        self._last_canon: dict[str, str] = {c: "" for c in COMPONENTS}   # 성분별 마지막으로 맞았던 정규화 식
         self.checker_ready = True
         self.debouncer = Debouncer()
         self.clock = 0.0
@@ -415,6 +442,7 @@ class FormulaPanel(Entity):
         """입력칸 내용을 한꺼번에 바꾼다 (핫시트에서 차례가 바뀔 때 각자의 식으로)."""
         for comp in COMPONENTS:
             self.fields[comp].text = texts.get(comp, "")
+            self._last_canon[comp] = ""          # 다른 사람(핫시트)의 식 결과를 붙잡고 있지 않게
             self.debouncer.touch(comp, self.clock - DEBOUNCE_SEC)
 
     def texts(self) -> dict[str, str]:
@@ -658,8 +686,15 @@ class FormulaPanel(Entity):
         cap = self.level.cost_cap if self.level else None
         for comp in COMPONENTS:
             r = self.results[comp]
-            self.canon_texts[comp].text = f"= {r.canonical}" if r.canonical else ""
-            self.cost_texts[comp].text = "" if r.cost is None else str(r.cost)
+            if r.canonical:
+                self._last_canon[comp] = r.canonical
+            text, stale = canon_display(r, self._last_canon[comp])
+            set_text_if_changed(self.canon_texts[comp], text)
+            # 지난 값을 붙잡고 있는 동안은 흐리게 (지금 식의 결과가 아님을 알 수 있게)
+            want = CANON_STALE if stale else theme.CANON
+            if self.canon_texts[comp].color != want:
+                self.canon_texts[comp].color = want
+            set_text_if_changed(self.cost_texts[comp], "" if r.cost is None else str(r.cost))
             mark = self.error_marks[comp]
             err = r.errors[0] if r.errors else None
             if err is not None and err.col is not None:
@@ -671,18 +706,18 @@ class FormulaPanel(Entity):
         total = total_cost(self.results)
         level_key = cost_level(total, cap)
         if cap is None:
-            self.cost_big.text = "? / ?"
+            set_text_if_changed(self.cost_big, "? / ?")
         else:
-            self.cost_big.text = f"{'?' if total is None else total} / {cap}"
+            set_text_if_changed(self.cost_big, f"{'?' if total is None else total} / {cap}")
         ratio = 0.0 if (total is None or not cap) else min(1.0, total / cap)
         self.cost_bar.scale_x = max(0.0001, self.bar_w * ratio)
         self.cost_bar.color = COST_COLORS[level_key]
         text, ok = status_line(self.results, cap, self.checker_ready, self.debouncer.waiting)
         if self.clock < self._flash_until:
-            self.status.text = self._flash_text
+            set_text_if_changed(self.status, self._flash_text)
             self.status.color = theme.PINK
         else:
-            self.status.text = text
+            set_text_if_changed(self.status, text)
             self.status.color = theme.OK if ok else theme.DANGER
         self.can_fire = ok
         self.fire_btn.disabled = not ok
@@ -700,7 +735,7 @@ class FormulaPanel(Entity):
             f.color = theme.FIELD_ACTIVE if f.active else FIELD_COLOR
         for comp, ph in self.placeholders.items():
             locked = comp == "z" and not self.z_open()
-            ph.text = placeholder_text(example_for(self.level_id, comp), self.fields[comp].text, locked)
+            set_text_if_changed(ph, placeholder_text(example_for(self.level_id, comp), self.fields[comp].text, locked))
         due = self.debouncer.due(self.clock)
         if due:
             self._run_checks(due)

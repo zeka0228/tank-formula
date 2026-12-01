@@ -420,6 +420,40 @@ class PartyQueue:
     same_level: bool = False
 
 
+@dataclass(frozen=True)
+class DevPlayersRequest:
+    """개발자 모드 (S-067): 개발자 계정이 플레이어 목록을 본다. hello 없이 보낸다.
+
+    query는 닉네임 일부 (빈 값이면 모두), offset/limit은 쪽 나누기 (limit은 호스트가 1~50으로 자른다).
+    호스트는 DevSetLevel과 같이 요청마다 DB에서 session과 역할(players.role = 'dev')을 확인한다.
+    답은 dev_player_list.
+    """
+
+    type: ClassVar[str] = "dev_players"
+    nickname: str
+    session: str
+    query: str = ""
+    offset: int = 0
+    limit: int = 20
+
+
+@dataclass(frozen=True)
+class DevPlayerSet:
+    """개발자 모드 (S-067): 개발자 계정이 다른 플레이어(target)의 레벨과 MMR을 정한다 (디버깅용).
+
+    level은 1~5 (0이면 그대로), mmr은 0~MMR 상한 (-1이면 그대로). 둘 다 그대로면 거절한다.
+    레벨은 그 레벨이 시작되는 경험치로, MMR은 TrueSkill mu로 정한다 (sigma는 그대로).
+    호스트는 요청마다 DB에서 session과 역할(dev)을 확인한다. 답은 바뀐 줄 하나가 든 dev_player_list.
+    """
+
+    type: ClassVar[str] = "dev_player_set"
+    nickname: str
+    session: str
+    target: str
+    level: int = 0
+    mmr: int = -1
+
+
 # ---------------------------------------------------------------------------
 # 호스트 → 클라이언트
 # ---------------------------------------------------------------------------
@@ -640,6 +674,39 @@ class DebugData:
 
 
 @dataclass(frozen=True)
+class DevPlayerRow:
+    """dev_player_list의 한 줄: 플레이어 한 명의 요약 (S-067)."""
+
+    nickname: str
+    level: int
+    xp: int
+    mmr: int                     # TrueSkill mu (반올림)
+    mmr_sigma: int               # 불확실도 (쉬는 기간만큼 커진 값)
+    dev: bool                    # 개발자 계정인지
+    has_account: bool            # 비밀번호가 있는 계정인지 (False면 손님 닉네임)
+    matches: int                 # 끝난 판 수
+    created_at: str
+
+
+@dataclass(frozen=True)
+class DevPlayerList:
+    """dev_players, dev_player_set의 응답 (S-067).
+
+    action은 요청 type. ok가 False면 rows 없이 code와 message에 이유.
+    total은 query에 맞는 전체 플레이어 수 (dev_player_set이면 1), offset은 요청한 시작 위치.
+    """
+
+    type: ClassVar[str] = "dev_player_list"
+    action: str
+    ok: bool
+    rows: tuple[DevPlayerRow, ...] = ()
+    total: int = 0
+    offset: int = 0
+    code: str = ""
+    message: str = ""
+
+
+@dataclass(frozen=True)
 class QueueStatus:
     """매칭 대기 중 안내 (07 · 레벨 매칭). 대기열이나 허용 레벨 차이가 바뀔 때 보낸다.
 
@@ -805,7 +872,7 @@ Event = Union[MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired, MatchO
 ClientMessage = Union[Hello, Ready, Drive, Aim, Turret, Repair, Fire, FlightDone, Ping, StatsRequest, HistoryRequest,
                       Signup, Login, ProfileUpdate, DevSetLevel, DebugRequest, Leave, RoomReady, RoomSettings,
                       SocialLogin, PlayerSearch, FriendRequest, FriendReply, FriendRemove, InviteSend, InviteReply,
-                      PartyLeave, PartyQueue]
+                      PartyLeave, PartyQueue, DevPlayersRequest, DevPlayerSet]
 HostMessage = Union[
     Welcome, MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired,
     MatchOver, Pong, ErrorMsg, Profile, Stats, QueueStatus, Reward, History, Account, RoomInfo, PlayerLeft,
@@ -813,6 +880,7 @@ HostMessage = Union[
     ItemsUpdate,
     DebugData,
     SocialNotice, PlayerList, FriendList, InviteReceived, PartyInfo, PartyGo,
+    DevPlayerList,
 ]
 Message = Union[ClientMessage, HostMessage]
 

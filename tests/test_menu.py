@@ -354,3 +354,22 @@ def test_config_keeps_mute_in_background(tmp_path):
     assert mm.ClientConfig.load(p).mute_in_background is False
     p.write_text('{"nickname": "a"}', encoding="utf-8")
     assert mm.ClientConfig.load(p).mute_in_background is True
+
+
+def test_dev_players_model():
+    """플레이어 조회·조정 화면 (S-067): 표 한 줄 글, MMR 입력 검사, 쪽 안내."""
+    from client import menu_model as m
+    from core.protocol import DevPlayerRow
+    from net import db
+    assert m.DEV_MMR_MAX == db.MMR_MAX                    # 클라이언트 검사와 호스트 검사가 같은 범위
+    row = DevPlayerRow("alpha", 3, 400, 1800, 420, False, True, 7, "2026-12-01T00:00:00Z")
+    assert m.dev_row_cols(row) == ("alpha", "Lv3", "400", "1800*", "7", "계정")   # *: 배치 중
+    row = DevPlayerRow("UNICUS", 5, 1200, 1500, 200, True, True, 0, "")
+    assert m.dev_row_cols(row)[3:] == ("1500", "0", "개발자")
+    assert m.dev_row_cols(DevPlayerRow("g1", 1, 0, 1500, 500, False, False, 0, ""))[-1] == "손님"
+    assert m.dev_mmr_value(" 2100 ") == 2100 and m.dev_mmr_value("0") == 0
+    for bad in ("", "-5", "12.5", "abc", str(m.DEV_MMR_MAX + 1)):
+        assert isinstance(m.dev_mmr_value(bad), str), bad
+    assert m.dev_page_text(0, 10, 41) == "1~10 / 전체 41명"
+    assert m.dev_page_text(40, 1, 41) == "41~41 / 전체 41명"
+    assert m.dev_page_text(0, 0, 0) == "찾은 플레이어 없음"

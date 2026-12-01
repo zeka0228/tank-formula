@@ -43,6 +43,9 @@ from core.protocol import (
     Command,
     DebugData,
     DebugRequest,
+    DevPlayerList,
+    DevPlayerSet,
+    DevPlayersRequest,
     DevSetLevel,
     Drive,
     ErrorMsg,
@@ -100,9 +103,10 @@ MAX_BAD_MESSAGES = 20       # 형식이 틀린 메시지를 이만큼 보내면 
 LINGER_AFTER_OVER = 3.0     # match_over 뒤 연결을 닫기 전 기다리는 시간 (초)
 MAX_PROBE_PINGS = 100       # hello 전에 답해 주는 ping 수 (지연 측정 전용 접속)
 NAME_MIN, NAME_MAX = 2, 16  # 닉네임 길이 (10 데이터베이스 · players)
-MAX_WAITING = 16            # --keep 호스트의 매칭 대기열 최대 인원
+MAX_WAITING = 32            # --keep 호스트의 매칭 대기열 최대 인원 (시연 30명이 한꺼번에 줄 서도 받게, 16 → 32)
 ACCOUNT_TYPES = (Signup, Login, ProfileUpdate, DevSetLevel)   # hello 없이도 받는 계정 요청 (S-030, S-061)
-MAX_ROOMS = 8               # 동시에 돌리는 방(판) 최대 개수 (t4g.micro 한 대 기준 넉넉한 값, 추측)
+DEV_PLAYER_TYPES = (DevPlayersRequest, DevPlayerSet)           # 개발자 모드 플레이어 조회·조정 (S-067)
+MAX_ROOMS = 16              # 동시에 돌리는 방(판) 최대 개수. 30명이 모두 1대1이어도 다 들어가게 (부하 테스트 뒤 8 → 16)
 MATCH_INTERVAL = 1.0        # 대기열이 그대로일 때 매칭 알고리즘을 다시 돌리는 주기 (초, codeground와 같음)
 MAX_LOBBIES = 16            # 동시에 열어 둘 수 있는 커스텀 방 수
 ROOM_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"   # 헷갈리는 0, O, 1, I 제외
@@ -753,6 +757,10 @@ class Host:
                 # 회원가입, 로그인, 프로필 편집, 개발자 경험치 (S-030): 자리 없이 답만 한다
                 conn.send(await self._account_async(msg, conn))
                 continue
+            if isinstance(msg, DEV_PLAYER_TYPES):
+                # 개발자 모드 플레이어 조회·조정 (S-067): 개발자 확인 뒤 답만 하고 자리는 잡지 않는다
+                conn.send(await self._dev_players_reply(msg, conn))
+                continue
             if isinstance(msg, DebugRequest):
                 # 게임의 디버깅 보기 창 (S-062): 개발자 확인 뒤 자료만 보내고 자리는 잡지 않는다
                 for part in await self._debug_reply(msg, conn):
@@ -1250,6 +1258,9 @@ class Host:
         if isinstance(msg, DebugRequest):
             self._spawn(self._send_debug(msg, conn))
             return
+        if isinstance(msg, DEV_PLAYER_TYPES):
+            self._spawn(self._send_dev_players(msg, conn))
+            return
         if isinstance(msg, (RoomReady, RoomSettings)):
             self._room_message(slot, msg)   # 커스텀 방 대기실 (S-068)
             return
@@ -1329,6 +1340,56 @@ class Host:
         except ValueError as exc:
             return refuse("too_big", str(exc))
         return [DebugData(msg.what, True, part=i, parts=len(chunks), chunk=c) for i, c in enumerate(chunks)]
+
+    # 개발자 모드 플레이어 조회·조정 (S-067) ---------------------------------------------
+    async def _send_dev_players(self, msg: DevPlayersRequest | DevPlayerSet, conn: Conn) -> None:
+        """판 중 연결에서 온 dev_players / dev_player_set: 처리가 끝나면 답을 보낸다."""
+        conn.send(await self._dev_players_reply(msg, conn))
+
+    async def _dev_players_reply(self, msg: DevPlayersRequest | DevPlayerSet,
+                                 conn: "Conn | None" = None) -> DevPlayerList:
+        """dev_players(목록), dev_player_set(레벨, MMR 조정) 처리.
+
+        개발자인지는 요청마다 DB가 세션과 역할(players.role = 'dev')로 다시 확인한다 (Store._dev_check).
+        클라이언트가 보낸 '개발자'라는 표시는 믿지 않는다 (S-061, S-062와 같은 원칙).
+        잦은 요청은 디버깅 보기와 같은 IP별 한도로 DB에 닿기 전에 거른다.
+        로그: 조정은 성공, 실패 모두 남기고, 목록은 거절만 남긴다 (화면을 넘길 때마다 쌓이지 않게).
+        """
+        from net.db import AccountError    # host는 DB 없이도 돌아야 하므로 여기서 불러온다
+        action = type(msg).type
+        nick = msg.nickname.strip()
+        target = msg.target.strip() if isinstance(msg, DevPlayerSet) else None
+
+        def log_it(ok: bool, code: str = "", **extra: Any) -> None:
+            if isinstance(msg, DevPlayerSet):
+                self._log(action, conn=conn, level="info" if ok else "warn", nickname=nick or None, ok=ok,
+                          code=code or None, target=target, to_level=msg.level or None,
+                          to_mmr=None if msg.mmr == -1 else msg.mmr, **extra)
+            elif not ok:
+                self._log(action, conn=conn, level="warn", nickname=nick or None, ok=False, code=code)
+
+        def refuse(code: str, message: str) -> DevPlayerList:
+            log_it(False, code)
+            return DevPlayerList(action, False, code=code, message=message)
+
+        if conn is not None and not self.limits.allow_debug(conn.ip):
+            return refuse("rate", "요청이 너무 잦습니다. 잠시 뒤 다시 해 주세요")
+        if not hasattr(self.store, "call"):
+            return refuse("no_db", "이 호스트는 DB 없이 떠 있어 개발자 확인을 할 수 없습니다")
+        try:
+            if isinstance(msg, DevPlayersRequest):
+                rows, total = await self.store.call("dev_players", nick, msg.session, msg.query, msg.offset,
+                                                    msg.limit)
+                return DevPlayerList(action, True, rows=tuple(rows), total=total, offset=max(0, msg.offset))
+            row = await self.store.call("dev_player_set", nick, msg.session, target, msg.level, msg.mmr)
+        except AccountError as exc:
+            return refuse(exc.code, exc.message)
+        except Exception:
+            log.exception("개발자 모드 플레이어 처리 실패: %s", action)
+            return refuse("db_error", "호스트 DB 오류")
+        log.info("개발자 모드: '%s'가 '%s'를 레벨 %d, MMR %d로", nick, row.nickname, row.level, row.mmr)
+        log_it(True, xp=row.xp, mmr=row.mmr)
+        return DevPlayerList(action, True, rows=(row,), total=1)
 
     async def _reply_account(self, msg: Signup | Login | ProfileUpdate | DevSetLevel, conn: Conn) -> None:
         """판 중 연결에서 온 계정 요청: 처리가 끝나면 답을 보낸다."""
