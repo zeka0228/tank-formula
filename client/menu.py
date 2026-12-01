@@ -474,7 +474,7 @@ class MainMenu(Entity):
         label(root, "모드", x, TOP + 165, scale=0.75, col=theme.TEXT_SUB)
         self.mode_buttons = {}
         # 이전에 연 매칭 화면의 버튼은 페이지와 함께 지워졌다. 남은 참조로 _pick_mode가 글자를 바꾸면
-        # Panda3D가 지워진 노드라며 멈추므로 (B-018), 새 버튼을 만들기 전까지 비워 둔다
+        # Panda3D가 지워진 노드라며 멈추므로 (B-019), 새 버튼을 만들기 전까지 비워 둔다
         self.ff_btn = None
         for i, (key, name) in enumerate(mm.MODE_NAMES.items()):
             self.mode_buttons[key] = make_button(root, name, x + 170 + i * 220, TOP + 165, 200, 52,
@@ -656,7 +656,7 @@ class MainMenu(Entity):
             open_ = lv in allowed
             text = f"Lv{lv} {entry.name}" if open_ else f"Lv{lv} 잠김"
             # 잠긴 레벨은 on_click을 아예 달지 않는다. Ursina Button.disabled는 겉모습만 바꾸고
-            # 클릭은 그대로 on_click으로 넘기기 때문 (B-018)
+            # 클릭은 그대로 on_click으로 넘기기 때문 (B-019)
             b = make_button(root, text, x + 95 + i * 210, TOP + 240, 190, 60,
                             on_click=(lambda v=lv: self._pick_local(v)) if open_ else None,
                             primary=lv == self.local_choice, text_scale=0.85)
@@ -1571,7 +1571,7 @@ class Shell(Entity):
 
     def _run_local(self, level: int) -> None:
         from session import LocalSession
-        # 마지막 관문: 어느 경로로 들어왔든 경험치로 연 레벨까지만 (개발 모드는 전부) (B-018)
+        # 마지막 관문: 어느 경로로 들어왔든 경험치로 연 레벨까지만 (개발 모드는 전부) (B-019)
         level = mm.allowed_local_level(level, self.cfg.xp, dev=self.dev)
         from client.app import GameClient
         self._clear()

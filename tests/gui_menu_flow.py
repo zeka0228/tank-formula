@@ -349,7 +349,7 @@ def main() -> int:
     m.open("match")
     step(2)
     assert m.match_btn.enabled
-    # B-018: 같은 메인 화면에서 매칭 화면을 다시 열어도 멈추지 않는다 (지워진 아군 피해 버튼 참조)
+    # B-019: 같은 메인 화면에서 매칭 화면을 다시 열어도 멈추지 않는다 (지워진 아군 피해 버튼 참조)
     m.open("home")
     step(1)
     m.open("match")
