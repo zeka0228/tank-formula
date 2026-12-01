@@ -24,6 +24,7 @@ from dataclasses import dataclass
 
 from core.protocol import ErrorMsg, Hello, Message, Ping, Pong, ProtocolError, Welcome
 from net.framing import STREAM_LIMIT, read_message, set_nodelay, write_message
+from net.tls import connect_kwargs
 
 log = logging.getLogger("tank.client")
 
@@ -35,6 +36,17 @@ RTT_KEEP = 50               # 최근 왕복 지연을 몇 개 보관할지
 
 # 호스트가 이 오류를 보내면 다시 접속해도 소용없으므로 재접속하지 않는다
 FATAL_ERRORS = frozenset({"version", "bad_token", "full", "bad_name", "name_taken", "bad_hello", "login_required"})
+
+
+async def open_stream(host: str, port: int, timeout: float = CONNECT_TIMEOUT
+                      ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    """호스트에 접속한다. EC2 같은 바깥 주소는 TLS로, 같은 PC 주소는 평문으로 (net/tls.py, S-056).
+
+    TLS 연결은 인증서 확인(핸드셰이크)까지 timeout 안에 끝나야 한다.
+    """
+    return await asyncio.wait_for(
+        asyncio.open_connection(host, port, limit=STREAM_LIMIT, **connect_kwargs(host)), timeout,
+    )
 
 
 @dataclass(frozen=True)
@@ -165,9 +177,7 @@ class NetClient:
 
     async def _session(self) -> str | None:
         """한 번의 연결. 정상적으로 끊기면 None, 다시 접속해도 소용없는 오류면 그 이유."""
-        reader, writer = await asyncio.wait_for(
-            asyncio.open_connection(self.host, self.port, limit=STREAM_LIMIT), CONNECT_TIMEOUT,
-        )
+        reader, writer = await open_stream(self.host, self.port, CONNECT_TIMEOUT)
         set_nodelay(writer)
         self._writer = writer
         self._out = asyncio.Queue()
@@ -237,9 +247,7 @@ async def measure_rtt(host: str, port: int, count: int = 20, interval: float = 0
 
     호스트는 hello 전의 ping에 pong으로 답하므로 자리를 차지하지 않는다 (main.py ping).
     """
-    reader, writer = await asyncio.wait_for(
-        asyncio.open_connection(host, port, limit=STREAM_LIMIT), CONNECT_TIMEOUT,
-    )
+    reader, writer = await open_stream(host, port, CONNECT_TIMEOUT)
     set_nodelay(writer)
     rtts: list[float] = []
     try:
@@ -263,9 +271,7 @@ async def fetch_history(host: str, port: int, nickname: str, limit: int = 20,
     """
     from core.protocol import History, HistoryRequest
 
-    reader, writer = await asyncio.wait_for(
-        asyncio.open_connection(host, port, limit=STREAM_LIMIT), timeout,
-    )
+    reader, writer = await open_stream(host, port, timeout)
     try:
         await write_message(writer, HistoryRequest(nickname, limit), 1)
         while True:
@@ -283,9 +289,7 @@ async def account_request(host: str, port: int, msg: "Message", timeout: float =
     """
     from core.protocol import Account
 
-    reader, writer = await asyncio.wait_for(
-        asyncio.open_connection(host, port, limit=STREAM_LIMIT), timeout,
-    )
+    reader, writer = await open_stream(host, port, timeout)
     try:
         await write_message(writer, msg, 1)
         while True:

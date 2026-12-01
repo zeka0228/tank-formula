@@ -1017,7 +1017,7 @@ class MainMenu(Entity):
         tips = [server_tip,
                 "계정은 서버 DB에 저장됩니다. 경험치, 레벨, 대전 기록이 계정에 쌓입니다.",
                 "비밀번호는 소금을 친 해시로만 저장되고 원문은 남지 않습니다.",
-                "연결은 암호화되지 않으니 다른 곳에서 쓰는 비밀번호는 쓰지 마세요.",
+                "EC2 서버와의 연결은 TLS로 암호화됩니다. 로컬 서버는 이 PC 밖으로 나가지 않습니다.",
                 "전에 비밀번호 없이 쓰던 닉네임으로 가입하면 그 기록을 이어받습니다."]
         for i, t in enumerate(tips):
             label(root, mm.wrap("· " + t, 44), gx + 24, TOP + 240 + i * 56, scale=0.64, col=theme.TEXT_SUB)
