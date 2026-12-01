@@ -64,7 +64,7 @@ def main() -> int:
     mm.CONFIG_PATH = cfg_path
     orig_save, orig_load = mm.ClientConfig.save, mm.ClientConfig.load
     mm.ClientConfig.save = lambda self, path=cfg_path: orig_save(self, path)
-    # 이전 기록과 퀵슬롯 파일도 임시 폴더로 (S-047)
+    # 이전 기록과 퀵슬롯 파일도 임시 폴더로 (S-049)
     from client import formula_book as fb
     fb.HISTORY_PATH = tmp / "shot_history.json"
     fb.SLOTS_PATH = tmp / "quick_slots.json"
@@ -238,7 +238,7 @@ def main() -> int:
     step(2)
     assert m.page == "home"
 
-    # 2-9. 퀵슬롯 등록 (S-047): 1번 칸에 식을 쓰고 저장 → 파일과 비용 표시
+    # 2-9. 퀵슬롯 등록 (S-049): 1번 칸에 식을 쓰고 저장 → 파일과 비용 표시
     m.open("slots")
     step(2)
     assert len(m.slot_fields) == fb.SLOT_COUNT

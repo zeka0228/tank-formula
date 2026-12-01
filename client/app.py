@@ -411,7 +411,7 @@ class GameClient(Entity):
         # 소리: BGM은 창이 뜨면 바로 깔고, 효과음은 Event와 조작에 맞춰 낸다
         self.audio = audio_player if audio_player is not None else audio.AudioPlayer()
         self.audio.start_bgm()
-        # 이전 기록과 퀵슬롯 (S-047). save_formulas면 data/의 파일을 읽고 쏠 때마다 기록에 쓴다.
+        # 이전 기록과 퀵슬롯 (S-049). save_formulas면 data/의 파일을 읽고 쏠 때마다 기록에 쓴다.
         # 테스트 스크립트처럼 False면 빈 목록으로 시작하고 아무 파일도 건드리지 않는다
         if save_formulas:
             self.panel.history = formula_book.ShotHistory.load(formula_book.HISTORY_PATH)
@@ -619,7 +619,7 @@ class GameClient(Entity):
         self._preview_dirty = True
 
     def _record_shot(self, ev: ShotFired, state: GameState | None) -> None:
-        """내가 쏜 식을 이전 기록에 남긴다 (S-047). 핫시트는 이 PC의 모든 발을 남긴다.
+        """내가 쏜 식을 이전 기록에 남긴다 (S-049). 핫시트는 이 PC의 모든 발을 남긴다.
 
         ShotFired에 결과(피해, 도탄)가 이미 들어 있어서 착탄을 기다리지 않고 바로 적는다.
         예전 판을 다시 받는 replay 중에도 불리지만, 같은 식은 맨 위로 올라갈 뿐 겹쳐 쌓이지 않는다.

@@ -1,4 +1,4 @@
-"""이전 기록과 퀵슬롯 데이터 (client/formula_book.py, S-047). ursina 없이 돈다."""
+"""이전 기록과 퀵슬롯 데이터 (client/formula_book.py, S-049). ursina 없이 돈다."""
 
 from __future__ import annotations
 

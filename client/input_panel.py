@@ -262,7 +262,7 @@ class FormulaPanel(Entity):
         self.on_preview_toggle: Callable[[], None] | None = None
         self.on_formula_changed: Callable[[], None] | None = None
         self.on_sound: Callable[[str], None] | None = None   # 효과음 이름을 받는 콜백 (앱이 audio.play를 넣는다)
-        # 이전 기록과 퀵슬롯 (S-047). 앱이 파일에서 읽은 것으로 바꿔 끼운다. 기본은 저장하지 않는 빈 목록
+        # 이전 기록과 퀵슬롯 (S-049). 앱이 파일에서 읽은 것으로 바꿔 끼운다. 기본은 저장하지 않는 빈 목록
         self.history = fb.ShotHistory(path=None)
         self.slots = fb.QuickSlots(path=None)
         self.popup: FormulaListPopup | None = None
@@ -283,7 +283,7 @@ class FormulaPanel(Entity):
         # 프레임 번호 → (입력칸, 눌린 글자 키들, 실제로 들어온 글자들). B-014 대체 입력용
         self._keys: dict[int, tuple[str, list[str], list[str]]] = {}
         self.level_id = 1
-        # 입력칸 너비: 오른쪽 성분 비용 칸 앞에 퀵슬롯·이전 기록 버튼 줄(130 px)을 두려고 823에서 줄였다 (S-047)
+        # 입력칸 너비: 오른쪽 성분 비용 칸 앞에 퀵슬롯·이전 기록 버튼 줄(130 px)을 두려고 823에서 줄였다 (S-049)
         comp_cost_x = right - 370
         list_btn_x = comp_cost_x - 30 - 65     # 퀵슬롯·이전 기록 버튼 가운데 (px)
         field_w = 690
@@ -427,7 +427,7 @@ class FormulaPanel(Entity):
         self._flash_text = text
         self._flash_until = self.clock + seconds
 
-    # 퀵슬롯과 이전 기록 (S-047) -------------------------------------------------
+    # 퀵슬롯과 이전 기록 (S-049) -------------------------------------------------
     def toggle_list(self, kind: str) -> None:
         """퀵슬롯("quick") 또는 이전 기록("history") 목록을 연다. 같은 목록이 열려 있으면 닫는다."""
         same = self.popup is not None and self.popup.kind == kind
