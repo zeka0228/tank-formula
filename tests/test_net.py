@@ -34,6 +34,7 @@ from core.protocol import (
     MatchOver,
     MatchStart,
     Ping,
+    PlayerLeft,
     Pong,
     ProtocolError,
     QueueStatus,
@@ -124,7 +125,8 @@ def host_factory():
     made: list = []
 
     def make(**kwargs) -> HostThread:
-        attrs = {k: kwargs.pop(k) for k in list(kwargs) if k in ("reconnect_window", "linger", "hello_timeout")}
+        attrs = {k: kwargs.pop(k) for k in list(kwargs)
+                 if k in ("reconnect_window", "linger", "hello_timeout", "long_drop", "max_long_drops")}
         attrs.setdefault("linger", 0.3)
         h = HostThread(**kwargs).start(**attrs)
         made.append(h)
@@ -562,7 +564,7 @@ def test_rejoin_with_token_from_new_program(host_factory, sessions):
     """프로그램을 다시 켜서 --token으로 접속하면 같은 자리로 돌아간다."""
     h, a, b = joined_pair(host_factory, sessions)
     token = a.token
-    a.close()
+    a.close(leave=False)   # 프로그램이 죽은 상황: leave 없이 끊김
     a2 = sessions(h.port, "에이", token=token)
     assert a2.connect()
     assert a2.my_id == 0
@@ -573,8 +575,125 @@ def test_forfeit_after_reconnect_window(host_factory, sessions):
     """재접속 시간 안에 돌아오지 않으면 남은 사람이 이긴다 (테스트는 0.5초로 줄임)."""
     store = FakeStore()
     h, a, b = joined_pair(host_factory, sessions, store=store, reconnect_window=0.5)
+    a.close(leave=False)   # leave 없이 끊김 (선이 빠짐): 재접속 시간을 기다린 뒤 처리
+    assert pump([b], lambda: b.state.phase == "over", timeout=5)
+    assert b.state.winner == 1
+    end = [c for c in store.calls if c[0] == "end_match"]
+    assert end and end[0][3] == "disconnect"
+
+
+def test_leave_gives_opponent_win_at_once(host_factory, sessions):
+    """B-024: 판 중에 나가기(leave)를 하면 재접속 시간(여기선 60초 그대로)을 기다리지 않고 상대가 바로 이긴다."""
+    store = FakeStore()
+    h, a, b = joined_pair(host_factory, sessions, store=store, keep=True)
+    t0 = time.monotonic()
+    a.close()   # Esc → 나가기와 같음: leave를 보내고 닫는다
+    assert pump([b], lambda: b.state.phase == "over", timeout=5)
+    assert time.monotonic() - t0 < 5
+    assert b.state.winner == 1
+    assert any(isinstance(e, PlayerLeft) and e.id == 0 for e in b.events)
+    end = [c for c in store.calls if c[0] == "end_match"]
+    assert end and end[0][3] == "disconnect"
+
+
+def test_leave_then_rematch_same_nickname(host_factory, sessions):
+    """B-024: 나간 뒤 같은 닉네임으로 다시 매칭하면 '같은 닉네임' 오류 없이 대기열에 들어간다."""
+    h, a, b = joined_pair(host_factory, sessions, level_id=None, keep=True)
+    a.close()
+    a2 = sessions(h.port, "에이")
+    assert a2.connect(), a2.last_error
+    assert pump([b], lambda: b.state.phase == "over", timeout=5)
+    # 결과를 본 b도 다시 매칭하면 둘이 새 판에서 만난다
+    b.close()
+    b2 = sessions(h.port, "비이")
+    assert b2.connect(), b2.last_error
+    assert pump([a2, b2], lambda: a2.state is not None and b2.state is not None and b2.state.turn_no == 1)
+
+
+def test_rematch_without_leave_frees_old_seat(host_factory, sessions):
+    """B-024: 예전 클라이언트처럼 leave 없이 끊긴 뒤 같은 닉네임으로 새로 들어와도 받는다.
+
+    재접속을 기다리던 예전 자리는 버려지고(바로 격파 처리), 남아 있던 상대는 곧바로 이긴다.
+    """
+    h, a, b = joined_pair(host_factory, sessions, level_id=None, keep=True)
+    a.close(leave=False)
+    assert pump([], lambda: h.call(lambda: h.host.rooms[0].slots[0].conn) is None, timeout=3)
+    a2 = sessions(h.port, "에이")
+    assert a2.connect(), a2.last_error
+    assert pump([b], lambda: b.state.phase == "over", timeout=5)
+    assert b.state.winner == 1
+
+
+def test_connected_same_nickname_still_rejected(host_factory, sessions):
+    """연결이 살아 있는 같은 닉네임은 여전히 막는다 (창 두 개로 같은 이름)."""
+    h, a, b = joined_pair(host_factory, sessions, level_id=None, keep=True)
+    a2 = sessions(h.port, "에이")
+    assert not a2.connect()
+    assert "닉네임" in (a2.last_error or "")
+    assert b.state.phase != "over"
+
+
+def test_left_seat_cannot_reconnect_with_token(host_factory, sessions):
+    """스스로 나간 자리는 토큰으로 돌아올 수 없다 (이미 격파 처리됨)."""
+    h, a, b = joined_pair(host_factory, sessions, keep=True)
+    token = a.token
     a.close()
     assert pump([b], lambda: b.state.phase == "over", timeout=5)
+    a2 = sessions(h.port, "에이", token=token)
+    assert not a2.connect()
+
+
+def test_leave_in_queue_frees_name(host_factory, sessions):
+    """매칭 대기 중에 취소(leave)하고 바로 다시 들어와도 된다."""
+    h = host_factory(level_id=None, keep=True)
+    a = sessions(h.port, "에이")
+    assert a.connect()
+    a.close()
+    a2 = sessions(h.port, "에이")
+    assert a2.connect(), a2.last_error
+    assert pump([], lambda: h.call(lambda: len(h.host.queue)) == 1, timeout=3)
+
+
+def test_reconnect_window_is_ten_seconds():
+    """S-069: 끊겼을 때 기다리는 시간은 호스트와 클라이언트 모두 10초, 긴 끊김은 5초 넘게, 3번."""
+    from net import client as client_mod
+    assert host_mod.RECONNECT_WINDOW == 10.0 and client_mod.RECONNECT_WINDOW == 10.0
+    assert host_mod.LONG_DROP == 5.0 and host_mod.MAX_LONG_DROPS == 3
+
+
+def _drop_and_return(h, a, b) -> None:
+    """a의 선을 뽑았다가 자동 재접속으로 돌아올 때까지 기다린다 (재접속 시도 간격 1초)."""
+    a.events.clear()
+    _drop_connection(a)
+    assert pump([a, b], lambda: any(isinstance(e, ErrorMsg) and e.code == "disconnected" for e in a.events))
+    assert pump([a, b], lambda: a.status == "connected" and any(isinstance(e, MatchStart) for e in a.events),
+                timeout=5)
+
+
+def test_short_drop_is_not_counted(host_factory, sessions):
+    """S-069: 긴 끊김 기준(여기선 5초 그대로)보다 짧게 끊겼다 돌아오면 세지 않는다."""
+    h, a, b = joined_pair(host_factory, sessions)
+    _drop_and_return(h, a, b)
+    assert h.call(lambda: h.host.rooms[0].slots[0].long_drops) == 0
+    assert b.state.phase != "over"
+
+
+def test_after_three_long_drops_next_drop_loses_at_once(host_factory, sessions):
+    """S-069: 긴 끊김이 3번 쌓이면 그다음 끊김은 재접속 시간을 기다리지 않고 바로 상대 승리.
+
+    시험에서는 긴 끊김 기준을 0.2초로 줄인다 (자동 재접속이 1초 뒤라 끊길 때마다 긴 끊김이 된다).
+    재접속 시간은 30초로 늘려, 판이 끝난 것이 시간 초과가 아니라 즉시 처리 때문임을 보인다.
+    """
+    store = FakeStore()
+    h, a, b = joined_pair(host_factory, sessions, store=store, reconnect_window=30.0, long_drop=0.2)
+    for n in (1, 2, 3):
+        _drop_and_return(h, a, b)
+        assert h.call(lambda: h.host.rooms[0].slots[0].long_drops) == n
+        assert b.state.phase != "over"
+    t0 = time.monotonic()
+    _drop_connection(a)
+    assert pump([b], lambda: b.state.phase == "over", timeout=5)
+    assert time.monotonic() - t0 < 5
     assert b.state.winner == 1
     end = [c for c in store.calls if c[0] == "end_match"]
     assert end and end[0][3] == "disconnect"

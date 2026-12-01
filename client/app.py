@@ -24,7 +24,7 @@ from core.protocol import (
     Drive, ErrorMsg, Fire, FlightDone, ItemsUpdate, MatchOver, MatchStart, ModuleState, PlayerLeft, QueueStatus,
     Ready, Repair, Reward, ShotFired, ShotRejected, TankStateUpdate, Turn, Turret,
 )
-from core.rules import FUEL_PER_TURN, MAX_HP, GameState, clamp_turret
+from core.rules import GameState, clamp_turret, fuel_per_turn, max_hp
 from core.terrain import Terrain
 from dataclasses import replace
 
@@ -45,6 +45,22 @@ CARRY_COLOR = (0.47, 0.84, 0.70)   # 비용 이월 안내 글자: 민트 (17)
 # 순수 계산 (ursina 없이 테스트)
 # ---------------------------------------------------------------------------
 
+MIN_FLIGHT_SECONDS = 0.5   # 이보다 빨리 끝나는 비행은 슬로모션으로 늘려 최소 이만큼 보여 준다 (QA, S-066)
+
+
+def playback_rate(impact_t: float, min_seconds: float = MIN_FLIGHT_SECONDS) -> float:
+    """재생 배속 (게임 시간 t / 실제 초). 보통은 1 (t 1 = 1초, 04).
+
+    x = 999*t 처럼 아주 빠른 식은 착탄까지 0.5초도 안 걸려 포탄이 안 보인다.
+    착탄 시각 impact_t는 호스트가 발사 전에 이미 끝까지 시뮬레이션한 값이므로,
+    그게 min_seconds보다 짧으면 배속을 impact_t / min_seconds로 낮춰 화면에서 딱 min_seconds 동안 날게 한다.
+    impact_t가 0이면 (발사 즉시 착탄) 늘릴 비행이 없으므로 1 그대로 둔다.
+    """
+    if 0.0 < impact_t < min_seconds:
+        return impact_t / min_seconds
+    return 1.0
+
+
 
 class FlightPlayback:
     """shot_fired 한 번의 재생 상태 (06 · 비행 연출).
@@ -64,10 +80,20 @@ class FlightPlayback:
         self.samples = clipped
         self.t = 0.0
         self.done = False
+        # 너무 빠른 포탄은 느리게 재생한다. 피해, 착탄 위치, 판정은 그대로이고 화면 속도만 바뀐다
+        self.rate = playback_rate(self.impact_t)
+
+    @property
+    def slow_motion(self) -> bool:
+        """슬로모션으로 재생 중이면 True."""
+        return self.rate < 1.0
 
     def step(self, dt: float) -> Vec3:
-        """dt초 진행하고 포탄 위치를 돌려준다. impact_t에 닿으면 done이 True가 된다."""
-        self.t = min(self.impact_t, self.t + max(0.0, dt))
+        """실제 dt초 진행하고 포탄 위치를 돌려준다. impact_t에 닿으면 done이 True가 된다.
+
+        게임 시간은 dt * rate만큼 흐른다 (슬로모션이면 rate < 1).
+        """
+        self.t = min(self.impact_t, self.t + max(0.0, dt) * self.rate)
         if self.t >= self.impact_t:
             self.done = True
             return self.impact_pos
@@ -538,6 +564,9 @@ class GameClient(Entity):
         self.seed = state.seed
         self.level_id = state.level_id
         self.level = get_level_or_none(state.level_id)
+        cap = getattr(getattr(state, "settings", None), "cost_cap", 0)
+        if self.level is not None and cap:
+            self.level = replace(self.level, cost_cap=cap)   # 커스텀 방에서 바꾼 비용 한도 (S-068)
         self.terrain = Terrain.for_level(state.seed, state.level_id)
         grid = self.terrain.grid()
         if self.terrain_view is not None:
@@ -598,7 +627,7 @@ class GameClient(Entity):
         elif isinstance(ev, QueueStatus):
             pass
         elif isinstance(ev, PlayerLeft):
-            # 60초 넘게 돌아오지 않은 플레이어는 격파 처리되고 판은 계속된다 (S-034)
+            # 재접속 시간(10초) 넘게 돌아오지 않았거나 나간 플레이어는 격파 처리되고 판은 계속된다 (S-034)
             self.shown_hp[ev.id] = 0
             if state is not None:
                 self.panel.flash(f"{state.tanks[ev.id].name} 님이 나가 격파 처리되었습니다")
@@ -741,6 +770,9 @@ class GameClient(Entity):
         if view is not None:
             view.recoil()
         self.cam.shake(0.25, 0.25)
+        if self.flight.slow_motion:
+            # 0.5초도 안 걸리는 빠른 포탄이라 느리게 보여 준다는 걸 알린다
+            effects.TextPopup(ev.muzzle, "슬로모션", (0.75, 0.85, 1.0), size=26, height=1.4, life=0.9)
         self.audio.play("fire")
         self.audio.set_loop("shell_fly", True)
         self.preview_line.clear()
@@ -1115,7 +1147,7 @@ class GameClient(Entity):
                 dist = math.hypot(t.pos[0] - me.pos[0], t.pos[2] - me.pos[2])
                 ally = bool(state.teams) and state.team_of(t.id) == state.team_of(me.id)
                 label = f"아군 {t.name} · {round(dist)} m" if ally else f"{t.name} · {round(dist)} m"
-                view.set_label(label, self.shown_hp.get(t.id, t.hp) / MAX_HP, theme.ALLY if ally else None)
+                view.set_label(label, self.shown_hp.get(t.id, t.hp) / max_hp(state), theme.ALLY if ally else None)
             else:
                 view.set_label(None)
 
@@ -1130,14 +1162,14 @@ class GameClient(Entity):
         boosts = getattr(state, "boosts", ()) or (0,) * len(state.tanks)
         # 공격력 증가가 남은 탱크는 카드 이름 뒤에 "공격↑n" (15)
         hud_names = [t.name + (f" · {items.boost_tag(boosts[t.id])}" if boosts[t.id] > 0 else "") for t in state.tanks]
-        self.hud.set_values([(t.id, hud_names[t.id], self.shown_hp.get(t.id, t.hp)) for t in state.tanks], MAX_HP,
+        self.hud.set_values([(t.id, hud_names[t.id], self.shown_hp.get(t.id, t.hp)) for t in state.tanks], max_hp(state),
                             center_line(state.phase, state.turn_no, turn_name, winner_name), remaining,
                             level_line(state.level_id, self.level.name if self.level else None,
                                        cap.cost_cap if (cap := turn_level(self.level, self.turn_effects,
                                                                           self.turn_carry)) else None),
                             self.my_id, state.teams,
                             state.turn_player if state.phase in ("aim", "flying") else None)
-        self.fuel.set_values(me.fuel, FUEL_PER_TURN, me.pos, me.yaw, me.turret, me.elev)
+        self.fuel.set_values(me.fuel, fuel_per_turn(state), me.pos, me.yaw, me.turret, me.elev)
         self.status_text.text = armor.status_line(self.modules.get(me.id, ()), self.kits.get(me.id, armor.REPAIR_KITS))
         self.panel.set_enabled_input(self.is_my_turn(state) and self.flight is None)
 

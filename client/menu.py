@@ -49,6 +49,7 @@ PX = theme.PX
 MENU_SEED = 20261130      # 메인 화면 배경 지형 시드 (늘 같은 풍경)
 CONNECT_TIMEOUT = 10.0    # 온라인 접속을 기다리는 최대 시간 (초)
 TOP = 130                 # 제목 줄 아래, 화면 본문이 시작하는 높이 (px)
+ROOM_ROW = 58             # 커스텀 방 대기실 판의 줄 간격 (px, S-068)
 HISTORY_ROWS = 10         # 대전 기록 화면에 보이는 줄 수
 HOME_ROWS = 5             # 홈 화면 '최근 대전'에 보이는 줄 수
 TILE_STEP = 92            # 홈 화면 메뉴 칸 한 줄 높이 (칸 80 + 틈 12, px)
@@ -581,6 +582,14 @@ class MainMenu(Entity):
         # 접속 서버는 보여 주기만 한다 (S-055). 주소는 게임이 정하고 플레이어가 바꾸지 않는다
         label(root, "서버", x + 830, TOP + 230, scale=0.7, col=theme.TEXT_SUB)
         label(root, mm.server_text(cfg, self.shell.dev), x + 830, TOP + 266, scale=1.1)
+        # 아래쪽(접속 안내, 공개 매칭, 커스텀 방 만들기)은 한 묶음이다. 커스텀 방 대기실에 들어가면 이 묶음을
+        # 숨기고 같은 자리에 대기실 판(준비 완료, 판 설정)을 그린다 (S-068)
+        root_page = root
+        root = self.match_lower = Entity(parent=root_page)
+        self.room_root = None               # 커스텀 방 대기실 판 (방 안내를 받을 때마다 다시 그린다)
+        self._room_drawn = None             # 마지막으로 그린 방 안내 (같으면 다시 그리지 않음)
+        self._room_pending = None           # 방장이 마지막으로 보낸 설정과 보낸 시각 (답을 기다리는 중)
+        self.match_page_root = root_page
         self.online_status = label(root, "", x, TOP + 335, scale=0.95, col=theme.ACCENT_DARK, wordwrap=80)
         self.online_queue = label(root, "", x, TOP + 380, scale=0.72, col=theme.TEXT_SUB, wordwrap=110)
         # 공개 매칭 (왼쪽)
@@ -708,6 +717,7 @@ class MainMenu(Entity):
         if s is not None:
             s.close()
         if self.page == "match":
+            self._hide_room()
             for b in (self.match_btn, self.room_create_btn, self.room_join_btn):
                 b.enabled = True
             self.cancel_btn.enabled = False
@@ -750,8 +760,10 @@ class MainMenu(Entity):
                 from core.protocol import InviteSend
                 self.shell.social_send(InviteSend(self.pending_room_invites.pop(0), "room", info.code))
             self.online_status.text = (f"커스텀 방 {info.code} · 친구에게 이 코드를 알려 주세요 "
-                                       f"({len(info.members)}/{info.capacity}명, 다 모이면 시작)")
+                                       f"({len(info.members)}/{info.capacity}명, 모두 준비 완료를 누르면 시작)")
             self.online_queue.text = mm.room_line(info)
+            if s.state is None and self.page == "match":
+                self._show_room(s, info)
         else:
             self.online_status.text = f"{mm.MODE_NAMES.get(self.cfg.match_mode, '')} 상대를 찾는 중… {waited}초"
             if s.queue_status is not None:
@@ -846,6 +858,103 @@ class MainMenu(Entity):
             if self.page != "match":
                 self.open("match", sound=False)
             self.start_online(room=inv.room)
+
+    # 커스텀 방 대기실 (S-068) ----------------------------------------------------------
+    def _show_room(self, s, info) -> None:
+        """커스텀 방 대기실 판을 그린다: 왼쪽 판 설정(방장만 화살표), 오른쪽 참가자와 준비, 아래 버튼.
+
+        방 안내(room)가 올 때마다 통째로 다시 그린다. 같은 안내면 그대로 둔다.
+        """
+        if self._room_drawn is info:
+            return
+        self._room_drawn = info
+        if self.room_root is not None:
+            destroy(self.room_root)
+        self.match_lower.enabled = False
+        root = self.room_root = Entity(parent=self.match_page_root)
+        me = self.cfg.nickname
+        owner = info.owner == me
+        x = 48 + 40
+        ff = "" if info.mode != "team" else (" · 아군 피해 켬" if info.friendly_fire else " · 아군 피해 끔")
+        label(root, f"커스텀 방 {info.code}", x, TOP + 305, scale=1.25, col=theme.ACCENT_DARK)
+        label(root, f"{mm.MODE_NAMES.get(info.mode, info.mode)}{ff} · 친구에게 방 코드를 알려 주세요 "
+                    f"(MMR, 경험치 변화 없음)", x + 300, TOP + 305, scale=0.72, col=theme.TEXT_SUB)
+        self.room_status_label = label(root, mm.room_status(info, me), x, TOP + 345, scale=0.72,
+                                       col=theme.TEXT_SUB, wordwrap=120)
+        # 왼쪽: 판 설정
+        label(root, "판 설정" + ("" if owner else " (방장만 바꿀 수 있음)"), x, TOP + 390, scale=0.8)
+        w = 620
+        for i, (key, title, text) in enumerate(mm.room_settings_rows(info)):
+            y = TOP + 435 + i * ROOM_ROW
+            box(root, x, y - 25, w, 50, col=theme.PANEL_SOFT)
+            label(root, title, x + 24, y, scale=0.85)
+            if owner:
+                arrow_button(root, x + 250, y, -1, (lambda k=key: self._room_step(k, -1)))
+                arrow_button(root, x + w - 40, y, 1, (lambda k=key: self._room_step(k, 1)))
+            label(root, text, x + (250 + w - 40) / 2, y, scale=0.82, col=theme.ACCENT_DARK, origin=(0, 0),
+                  fit=w - 250 - 100)
+        # 오른쪽: 참가자와 준비
+        rx, rw = x + 680, 560
+        label(root, "참가자", rx, TOP + 390, scale=0.8)
+        for i, seat in enumerate(mm.room_seats(info, me)):
+            y = TOP + 435 + i * ROOM_ROW
+            box(root, rx, y - 25, rw, 50, col=theme.MINT_SOFT if seat.ready else theme.PANEL_SOFT)
+            if seat.team:
+                label(root, seat.team, rx + 20, y, scale=0.66, col=theme.TEXT_SUB)
+            nx = rx + (90 if seat.team else 24)
+            if not seat.name:
+                label(root, "빈 자리", nx, y, scale=0.8, col=theme.TEXT_SUB)
+                continue
+            tags = " (방장)" if seat.owner else ""
+            tags += " · 나" if seat.me else ""
+            label(root, seat.name + tags, nx, y, scale=0.82, col=theme.TEXT, fit=rw - (nx - rx) - 150)
+            label(root, "준비 완료" if seat.ready else "준비 중", rx + rw - 24, y, scale=0.78,
+                  col=theme.TOGGLE_ON if seat.ready else theme.TEXT_SUB, origin=(0.5, 0))
+        # 아래 버튼: 준비 완료 / 준비 취소, 방 나가기
+        mine = mm.my_ready(info, me)
+        by = TOP + 435 + 4 * ROOM_ROW          # 참가자는 4줄까지라 다섯째 줄 자리에 버튼을 둔다
+        # 준비 전이면 진한 '준비 완료', 준비한 뒤면 옅은 '준비 취소'
+        self.room_ready_btn = make_button(root, "준비 취소" if mine else "준비 완료", rx + 150, by, 300, 56,
+                                          on_click=self._room_toggle_ready, primary=not mine, text_scale=1.05)
+        make_button(root, "방 나가기", rx + 430, by, 220, 56, on_click=self.cancel_online, primary=False)
+
+    def _hide_room(self) -> None:
+        """대기실 판을 지우고 원래 매칭 화면 아래쪽을 다시 보인다 (방을 나갔을 때)."""
+        if getattr(self, "room_root", None) is not None:
+            destroy(self.room_root)
+            self.room_root = None
+        self._room_drawn = None
+        self._room_pending = None
+        if getattr(self, "match_lower", None) is not None:
+            self.match_lower.enabled = True
+
+    def _room_step(self, key: str, d: int) -> None:
+        """방장: 판 설정 한 항목을 화살표로 한 칸 옮겨 호스트에 보낸다. 화면은 돌아온 방 안내로 바뀐다."""
+        from core import match_settings as ms
+        s = self.online_session
+        info = s.room_info if s is not None else None
+        if info is None or info.owner != self.cfg.nickname:
+            return
+        # 빠르게 여러 번 누르면 호스트 답이 오기 전에 다음 칸을 보낸다. 마지막으로 보낸 값에서 이어 가야
+        # 앞서 바꾼 항목이 지난 값으로 덮이지 않는다. 보낸 값이 돌아오거나 2초가 지나면 방 안내 값을 쓴다
+        pending = self._room_pending
+        base = info.settings
+        if pending is not None and _time.monotonic() - pending[1] < 2.0 and pending[0] != info.settings:
+            base = pending[0]
+        new = ms.step(base, key, d, info.max_level)
+        if new != base:
+            s.room_settings(new)
+            self._room_pending = (new, _time.monotonic())
+            self.shell.audio.play("click")
+
+    def _room_toggle_ready(self) -> None:
+        """준비 완료 ↔ 준비 취소."""
+        s = self.online_session
+        info = s.room_info if s is not None else None
+        if info is None:
+            return
+        s.room_ready(not mm.my_ready(info, self.cfg.nickname))
+        self.shell.audio.play("click")
 
     # 오프라인 대전 ----------------------------------------------------------------
     def _page_local(self, root) -> None:

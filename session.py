@@ -279,6 +279,8 @@ from core.protocol import (  # noqa: E402
     QueueStatus,
     Reward,
     RoomInfo,
+    RoomReady,
+    RoomSettings,
     ShotFired,
     Stats,
     StatsRequest,
@@ -354,8 +356,9 @@ class RemoteSession(Session):
         """가장 최근 왕복 지연 (초)."""
         return self.net.rtt
 
-    def close(self) -> None:
-        self.net.close()
+    def close(self, leave: bool = True) -> None:
+        """연결을 닫는다. leave면 스스로 나간다고 먼저 알린다 (판 중이면 상대가 바로 승리, B-024)."""
+        self.net.close(leave)
 
     # Session 인터페이스 ----------------------------------------------------------
     @property
@@ -374,6 +377,14 @@ class RemoteSession(Session):
             if isinstance(cmd, Turret):
                 me = self._state.tanks[cmd.player_id]
                 self._my_turret = (me.turret, me.elev)
+
+    def room_ready(self, ready: bool) -> None:
+        """커스텀 방 대기실에서 준비 완료(True) / 준비 취소(False) (S-068)."""
+        self.net.send(RoomReady(bool(ready)))
+
+    def room_settings(self, settings) -> None:
+        """커스텀 방의 판 설정을 바꾼다 (방장만, S-068). 바뀐 값은 room 안내로 돌아온다."""
+        self.net.send(RoomSettings(settings))
 
     def request_stats(self) -> None:
         """내 통계를 요청한다. 답은 self.stats에 들어온다."""
@@ -437,6 +448,7 @@ class RemoteSession(Session):
                 turn_player=msg.turn_player, turn_no=0, phase="aim", ack_seqs=(0,) * n,
                 teams=tuple(msg.teams), friendly_fire=msg.friendly_fire, out_turn=(0,) * n,
                 team_last=(-1,) * ((max(msg.teams) + 1) if msg.teams else n),
+                settings=msg.settings,   # 커스텀 방 판 설정 (S-068): 최대 체력, 연료, 비용 한도, 턴 시간
             )
             self._pending.clear()
             self.queue_status = None
