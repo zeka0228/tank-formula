@@ -45,7 +45,7 @@ CARRY_COLOR = (0.47, 0.84, 0.70)   # 비용 이월 안내 글자: 민트 (17)
 # 순수 계산 (ursina 없이 테스트)
 # ---------------------------------------------------------------------------
 
-MIN_FLIGHT_SECONDS = 0.5   # 이보다 빨리 끝나는 비행은 슬로모션으로 늘려 최소 이만큼 보여 준다 (QA, S-065)
+MIN_FLIGHT_SECONDS = 0.5   # 이보다 빨리 끝나는 비행은 슬로모션으로 늘려 최소 이만큼 보여 준다 (QA, S-066)
 
 
 def playback_rate(impact_t: float, min_seconds: float = MIN_FLIGHT_SECONDS) -> float:

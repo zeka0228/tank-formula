@@ -413,7 +413,7 @@ def test_flight_playback_without_samples():
 
 
 def test_playback_rate_slows_only_fast_shots():
-    """0.5초보다 빨리 끝나는 비행만 느려진다 (QA, S-065). 보통 비행과 즉시 착탄은 1배속."""
+    """0.5초보다 빨리 끝나는 비행만 느려진다 (QA, S-066). 보통 비행과 즉시 착탄은 1배속."""
     assert app.playback_rate(2.0) == 1.0
     assert app.playback_rate(0.5) == 1.0
     assert app.playback_rate(0.1) == pytest.approx(0.2)
