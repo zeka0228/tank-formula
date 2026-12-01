@@ -409,10 +409,12 @@ class RemoteDebug:
 
     async def fetch(self, what: str, query: str = "") -> dict[str, Any]:
         from core.protocol import DebugData, DebugRequest, ErrorMsg
-        from net.framing import STREAM_LIMIT, read_message, write_message
+        from net.client import open_stream
+        from net.framing import read_message, write_message
         try:
-            reader, writer = await asyncio.wait_for(
-                asyncio.open_connection(self.host, self.port, limit=STREAM_LIMIT), self.timeout)
+            # EC2는 TLS로만 받으므로 다른 게임 연결과 같은 open_stream을 쓴다 (S-056).
+            # 평문으로 붙으면 서버가 TLS 인사를 기다리느라 응답 없이 시간 초과가 난다
+            reader, writer = await open_stream(self.host, self.port, self.timeout)
         except (OSError, asyncio.TimeoutError) as exc:
             return {"available": False, "reason": f"호스트에 연결하지 못했습니다 ({type(exc).__name__})"}
         try:

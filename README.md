@@ -2,6 +2,12 @@
 
 포탄의 궤적을 수식 `x(t), y(t), z(t)`로 직접 써서 쏘는 3D 턴제 탱크 대전 (Python, Ursina).
 
+### ⬇ [게임 다운로드 (Windows 설치 프로그램)](https://github.com/zeka0228/tank-formula/releases/latest/download/TankFormula-Setup.exe)
+
+받은 `TankFormula-Setup.exe`를 실행하면 설치되고 바탕화면에 "수식 탱크 대전" 바로가기가 생긴다. 파이썬 설치는 필요 없다.
+서버(EC2)가 꺼져 있으면 게임이 이 PC 안에 로컬 서버를 띄워 혼자서도 모든 기능을 쓸 수 있다.
+Windows가 "PC 보호" 창을 띄우면 "추가 정보 → 실행"을 누른다 (서명하지 않은 프로그램이라서).
+
 ## 설치
 
 ```powershell
@@ -32,6 +38,7 @@ python -X utf8 -I main.py xp <닉네임> 300 --db data/tank.db   # 관리용: �
 ```powershell
 pip install -r requirements-build.txt
 python -X utf8 tools/build_exe.py      # dist/TankFormula.exe 파일 하나 (약 94 MB)
+python -X utf8 tools/build_exe.py --installer   # 그리고 설치 프로그램 dist/TankFormula-Setup.exe (Inno Setup 6 필요)
 ```
 
 - `dist/TankFormula.exe` 하나만 옮기면 된다. 더블클릭하면 메인 화면이 뜬다 (`python -X utf8 -I main.py`와 같다).

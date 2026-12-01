@@ -1,0 +1,58 @@
+; 수식 탱크 대전 설치 프로그램 (Inno Setup 6, S-065). 직접 부르지 말고 tools/build_exe.py --installer로 빌드한다.
+;
+; - dist/TankFormula.exe(파일 하나짜리 게임)를 설치하고 바탕화면과 시작 메뉴에 바로가기를 만든다.
+; - 설치 위치는 사용자 폴더(%LOCALAPPDATA%\Programs\TankFormula). 관리자 권한을 묻지 않고,
+;   게임이 exe 옆에 data/와 logs/를 쓰므로 Program Files(쓰기 금지)에 두면 안 된다.
+; - 제거하면 exe, 바로가기, exe 옆 data/와 logs/까지 지운다.
+;
+; build_exe.py가 넘기는 값: /DAppVersion=<커밋> /DSourceExe=<exe 경로> /DOutputDir=<dist>
+
+#ifndef AppVersion
+  #define AppVersion "dev"
+#endif
+#ifndef SourceExe
+  #define SourceExe "..\dist\TankFormula.exe"
+#endif
+#ifndef OutputDir
+  #define OutputDir "..\dist"
+#endif
+
+[Setup]
+; AppId는 바꾸지 않는다 (바꾸면 업데이트 설치가 다른 프로그램으로 취급된다)
+AppId={{6F1C2B7A-4E2D-4B8E-9C61-0A3F5D7E2B91}
+AppName=수식 탱크 대전
+AppVersion={#AppVersion}
+AppPublisher=zeka0228
+DefaultDirName={localappdata}\Programs\TankFormula
+DefaultGroupName=수식 탱크 대전
+DisableProgramGroupPage=yes
+DisableDirPage=auto
+PrivilegesRequired=lowest
+OutputDir={#OutputDir}
+OutputBaseFilename=TankFormula-Setup
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+UninstallDisplayIcon={app}\TankFormula.exe
+UninstallDisplayName=수식 탱크 대전
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+
+[Languages]
+Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
+
+[Files]
+Source: "{#SourceExe}"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+; 바탕화면 바로가기는 항상 만든다 (사용자 요청). 시작 메뉴에는 게임과 제거
+Name: "{autodesktop}\수식 탱크 대전"; Filename: "{app}\TankFormula.exe"; WorkingDir: "{app}"
+Name: "{autoprograms}\수식 탱크 대전"; Filename: "{app}\TankFormula.exe"; WorkingDir: "{app}"
+Name: "{autoprograms}\수식 탱크 대전 제거"; Filename: "{uninstallexe}"
+
+[Run]
+Filename: "{app}\TankFormula.exe"; Description: "지금 게임 실행"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}\data"
+Type: filesandordirs; Name: "{app}\logs"
