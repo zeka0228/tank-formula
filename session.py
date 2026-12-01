@@ -168,7 +168,7 @@ class RemoteSession(Session):
 
     def __init__(self, host: str, port: int, name: str, token: str | None = None,
                  auto_ready: bool = True, version: str = "dev", session: str | None = None,
-                 mode: str = "", room: str = "", friendly_fire: bool = True):
+                 mode: str = "", room: str = "", friendly_fire: bool = True, same_level: bool = False):
         super().__init__()
         self.host = host
         self.port = port
@@ -176,7 +176,7 @@ class RemoteSession(Session):
         self.auto_ready = auto_ready
         # mode, room: 공개 매칭 모드와 커스텀 방 (S-034). 방 코드는 room_info.code로 알 수 있다
         self.net = NetClient(host, port, name, version=version, token=token, session=session,
-                             mode=mode, room=room, friendly_fire=friendly_fire)
+                             mode=mode, room=room, friendly_fire=friendly_fire, same_level=same_level)
         self.my_id: int | None = None
         self.profile = None                  # Profile 메시지 (DB 전적)
         self.stats = None                    # 마지막 Stats 메시지

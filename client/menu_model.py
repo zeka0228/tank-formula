@@ -54,6 +54,7 @@ class ClientConfig:
     mmr: int = 1500                # 마지막으로 호스트에게 받은 MMR (표시용 사본)
     room_code: str = ""            # 마지막으로 입력한 커스텀 방 코드
     friendly_fire: bool = True     # 커스텀 방을 만들 때 아군 피해
+    same_level: bool = False       # 공개 매칭에서 레벨 다른 사람과 매칭하지 않기 (S-059)
     # 접속 대상 (S-051): "ec2" 또는 "local". 위의 host~mmr은 지금 대상의 값이고,
     # 다른 대상의 계정(닉네임, 세션, 경험치 사본)은 profiles에 따로 둔다. EC2 DB와 로컬 DB의 계정은 서로 다르기 때문
     target: str = ""
@@ -404,9 +405,10 @@ def mmr_text(mmr: int, sigma: int | None = None) -> str:
 
 def queue_line(q) -> str:
     """매칭 대기 안내 한 줄. q는 protocol.QueueStatus."""
-    gap = "제한 없음" if q.mmr_gap < 0 else f"±{q.mmr_gap}"
+    # 허용 폭은 10초마다 80씩 넓어지는 어림값이라 "약"을 붙인다 (S-059)
+    gap = "제한 없음" if q.mmr_gap < 0 else f"약 ±{q.mmr_gap}"
     return (f"{MODE_NAMES.get(q.mode, q.mode)} 대기 {q.waiting}명 · 내 MMR {q.mmr} · 허용 MMR 차 {gap}"
-            f" · 레벨 {q.level} (±{q.gap})")
+            f" · 레벨 {q.level} ({'같은 레벨만' if q.gap == 0 else f'±{q.gap}'})")
 
 
 def room_line(info) -> str:
