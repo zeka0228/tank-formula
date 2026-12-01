@@ -127,6 +127,16 @@ def main() -> int:
             time.sleep(0.01)
         step(3)
 
+    def button_texts() -> set[str]:
+        """지금 열린 메인 화면 페이지의 버튼 글자들 (지운 페이지의 요소는 scene.entities에 남아 있을 수 있어 뺀다)."""
+        from ursina import Button, scene as u_scene
+        out = set()
+        for e in u_scene.entities:
+            if isinstance(e, Button) and getattr(e, "text_entity", None) is not None \
+                    and m.page_root is not None and e.has_ancestor(m.page_root):
+                out.add(e.text_entity.text)
+        return out
+
     def wait_until(cond, limit: float = 10.0) -> None:
         end = time.monotonic() + limit
         while time.monotonic() < end and not cond():
@@ -197,6 +207,19 @@ def main() -> int:
     shell.refresh_history(force=True)
     wait_until(lambda: shell.dev and not shell._fetching)
     assert shell.dev, "DB에서 켰는데 개발자 모드 입구가 안 보인다"
+    # 디버깅 보기 (S-062): 개발자일 때만 홈 화면에 버튼이 있고, 누르면 DB 탭이 있는 디버그 창이 열린다
+    m.open("home", sound=False)
+    step(2)
+    assert button_texts() >= {"개발자 모드", "디버깅 보기"}, button_texts()
+    shot("06a_home_dev")
+    url = shell.open_debug(open_browser=False) and shell.debug_window.url
+    assert url and "?key=" in url, url
+    import json as _json
+    import urllib.request as _rq
+    base, key = url.split("?")
+    info = _json.loads(_rq.urlopen(f"{base}api/info?{key}", timeout=5).read())
+    db = _json.loads(_rq.urlopen(f"{base}api/db?{key}", timeout=5).read())
+    assert info["db"] and info["who"] == "alpha" and db["available"], (info, db.get("reason"))
     m.open("dev")
     step(2)
     assert m.page == "dev"
@@ -211,6 +234,12 @@ def main() -> int:
     shell.refresh_history(force=True)
     wait_until(lambda: not shell.dev and not shell._fetching and cfg.xp == 200)
     assert not shell.dev and cfg.xp == 200
+    # 개발자 표시를 끄면 디버그 창도 DB를 내주지 않는다 (호스트가 요청마다 확인)
+    db = _json.loads(_rq.urlopen(f"{base}api/db?{key}", timeout=5).read())
+    assert db["available"] is False and db["code"] == "not_dev", db
+    m.open("home", sound=False)
+    step(2)
+    assert "디버깅 보기" not in button_texts() and "개발자 모드" not in button_texts(), button_texts()
 
     m.back()
     step(3)

@@ -8,6 +8,13 @@
 - 네트워크 현황은 게임 루프 안에서 메모리 값만 모아 만든다 (DB, 디스크를 건드리지 않아 수 ms 이하).
 - DB 현황과 로그는 Store의 DB 스레드에서 읽고(`await store.call(...)`), 게임 루프는 기다리지 않는다.
 - 호스트 없이 DB 파일만 볼 때(`main.py debug --db data/tank.db`)는 같은 페이지를 읽기 전용 연결로 띄운다.
+- 게임의 "디버깅 보기" 버튼 (S-062): 개발자 계정으로 로그인한 게임이 자기 PC(127.0.0.1)에 이 서버를 하나 띄우고,
+  자료는 게임 연결(debug_request → debug_data)로 호스트에서 받아 온다 (RemoteDebug). EC2도 SSH 터널 없이 된다.
+
+DB 탭은 개발자 모드 전용 (S-062)
+- DB 현황(/api/db)은 "디버깅 보기"로 연 창에서만 보인다. 그 창의 자료는 호스트가 DB에서 세션과
+  역할(players.role = 'dev')을 확인한 뒤에만 내준다.
+- `main.py host --debug-port`와 `main.py debug --db`로 여는 창은 네트워크와 로그 탭만 보이고 DB 탭은 숨는다.
 
 보안
 - 루프백(127.0.0.1, ::1, localhost)이 아닌 주소로 열려면 열쇠(--debug-key)가 꼭 있어야 하고,
@@ -17,17 +24,21 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hmac
 import json
 import logging
+import secrets
 import socket
 import sqlite3
 import struct
 import sys
+import threading
 import time
+import zlib
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +49,33 @@ MAX_REQUEST_BYTES = 8192        # 요청 줄 + 헤더 최대 크기 (GET만 받�
 REQUEST_TIMEOUT = 5.0
 EVENTS_LIMIT_MAX = 1000         # 한 번에 보내는 로그 줄 수 상한
 LAG_WINDOW = 10.0               # 루프 지연 최대값을 보는 시간 (초)
+DEBUG_WHATS = ("net", "db", "events")   # debug_request로 달라고 할 수 있는 자료 (S-062)
+CHUNK_CHARS = 12000             # debug_data 한 조각의 base64 글자 수 (한 줄 16 KB 한도 안)
+MAX_PARTS = 64                  # 조각 수 상한 (줄인 뒤 약 750 KB). 넘으면 too_big
+DB_DEV_ONLY = "DB 현황은 개발자 모드에서만 볼 수 있습니다. 개발자 계정으로 로그인한 게임의 홈 화면에서 '디버깅 보기'를 누르세요."
+
+
+# ---------------------------------------------------------------------------
+# 게임 연결로 보내는 자료 나누기 (S-062)
+# ---------------------------------------------------------------------------
+
+
+def pack_debug(data: Any) -> list[str]:
+    """자료를 JSON → zlib → base64로 바꿔 CHUNK_CHARS 글자씩 나눈다. 조각이 MAX_PARTS를 넘으면 ValueError.
+
+    base64는 ASCII뿐이라 한 글자가 1바이트로 나가므로, 조각 하나가 메시지 한 줄 한도(16 KB)를 넘지 않는다.
+    """
+    raw = json.dumps(data, ensure_ascii=False, default=str, separators=(",", ":")).encode("utf-8")
+    text = base64.b64encode(zlib.compress(raw, 6)).decode("ascii")
+    chunks = [text[i:i + CHUNK_CHARS] for i in range(0, len(text), CHUNK_CHARS)] or [""]
+    if len(chunks) > MAX_PARTS:
+        raise ValueError(f"자료가 너무 큽니다 ({len(chunks)}조각)")
+    return chunks
+
+
+def unpack_debug(chunks: list[str]) -> Any:
+    """pack_debug의 반대. 조각을 순서대로 이어 붙여 원래 자료로 되돌린다."""
+    return json.loads(zlib.decompress(base64.b64decode("".join(chunks))).decode("utf-8"))
 
 
 # ---------------------------------------------------------------------------
@@ -204,11 +242,20 @@ class DebugServer:
     host가 있으면 호스트 안, 없으면 db_path만으로 (읽기 전용) 동작한다.
     """
 
-    def __init__(self, host: Any = None, store: Any = None, db_path: str | None = None, key: str | None = None):
+    def __init__(self, host: Any = None, store: Any = None, db_path: str | None = None, key: str | None = None,
+                 allow_db: bool = False, remote: "RemoteDebug | None" = None, always_key: bool = False):
+        """allow_db: DB 탭을 보여 줄지 (S-062). 개발자 확인을 거친 경로(호스트의 debug_request 처리,
+        게임의 디버깅 보기 창)만 True로 만든다.
+        remote: 자료를 게임 연결로 호스트에서 받아 오는 RemoteDebug (게임의 디버깅 보기 창).
+        always_key: 루프백에서도 열쇠를 요구한다 (디버깅 보기 창: 같은 PC의 다른 프로그램이 개발자 세션을 빌려 쓰지 못하게).
+        """
         self.host = host
         self.store = store
         self.db_path = db_path
         self.key = key or None
+        self.allow_db = allow_db
+        self.remote = remote
+        self.always_key = always_key
         self.require_key = False
         self.port: int | None = None
         self.bind = "127.0.0.1"
@@ -222,7 +269,7 @@ class DebugServer:
     async def start(self, bind: str = "127.0.0.1", port: int = DEFAULT_DEBUG_PORT) -> None:
         """서버를 연다. 루프백이 아닌 주소인데 열쇠가 없으면 ValueError (밖에서 몰래 보지 못하게)."""
         self.bind = bind
-        self.require_key = bind not in LOOPBACK
+        self.require_key = self.always_key or bind not in LOOPBACK
         if self.require_key and not self.key:
             raise ValueError("디버그 창을 루프백 밖에 열려면 --debug-key가 필요합니다")
         self._server = await asyncio.start_server(self._on_client, bind, port)
@@ -275,11 +322,26 @@ class DebugServer:
         path = url.path.rstrip("/") or "/"
         if path in ("/", "/index.html"):
             return 200, PAGE_PATH.read_bytes(), "text/html; charset=utf-8"
+        if path == "/api/info":
+            # 페이지가 처음에 읽는다: DB 탭을 보일지, 자료가 게임 연결을 거쳐 오는지 (그러면 덜 자주 묻는다)
+            return 200, {"db": self.allow_db, "remote": self.remote is not None,
+                         "who": self.remote.nickname if self.remote is not None else None}, "json"
         if path == "/api/net":
+            if self.remote is not None:
+                return 200, await self.remote.fetch("net"), "json"
             return 200, self.net(), "json"
         if path == "/api/db":
+            if not self.allow_db:
+                return 200, {"available": False, "dev_only": True, "reason": DB_DEV_ONLY}, "json"
+            if self.remote is not None:
+                return 200, await self.remote.fetch("db"), "json"
             return 200, await self.db(), "json"
         if path == "/api/events":
+            if self.remote is not None:
+                # 거르기 조건은 호스트가 다시 읽는다. 열쇠는 이 창만의 것이므로 넘기지 않는다
+                q.pop("key", None)
+                res = await self.remote.fetch("events", urlencode(q))
+                return 200, res if "events" in res else {"events": [], **res}, "json"
             filters, limit = _event_filters(q)
             return 200, {"events": await self.events(filters, limit)}, "json"
         return 404, {"error": f"없는 경로: {path}"}, "json"
@@ -324,6 +386,115 @@ class DebugServer:
             "Cache-Control: no-store\r\nConnection: close\r\n\r\n".encode("latin-1") + data
         )
         await writer.drain()
+
+
+# ---------------------------------------------------------------------------
+# 게임의 "디버깅 보기" 창 (S-062)
+# ---------------------------------------------------------------------------
+
+
+class RemoteDebug:
+    """디버그 창 자료를 게임 연결(debug_request → debug_data)로 호스트에서 받아 온다.
+
+    요청마다 짧은 연결을 하나 열고 닫는다 (메인 화면의 기록 조회와 같은 방식, hello 없음).
+    실패하면 예외 대신 {"available": False, "reason": ...}를 돌려줘 페이지가 이유를 보여 준다.
+    """
+
+    def __init__(self, host: str, port: int, nickname: str, session: str, timeout: float = 5.0):
+        self.host = host
+        self.port = port
+        self.nickname = nickname
+        self.session = session
+        self.timeout = timeout
+
+    async def fetch(self, what: str, query: str = "") -> dict[str, Any]:
+        from core.protocol import DebugData, DebugRequest, ErrorMsg
+        from net.framing import STREAM_LIMIT, read_message, write_message
+        try:
+            reader, writer = await asyncio.wait_for(
+                asyncio.open_connection(self.host, self.port, limit=STREAM_LIMIT), self.timeout)
+        except (OSError, asyncio.TimeoutError) as exc:
+            return {"available": False, "reason": f"호스트에 연결하지 못했습니다 ({type(exc).__name__})"}
+        try:
+            await write_message(writer, DebugRequest(self.nickname, self.session, what, query), 1)
+            chunks: list[str | None] = []
+            while True:
+                _, msg = await asyncio.wait_for(read_message(reader), self.timeout)
+                if isinstance(msg, ErrorMsg):
+                    return {"available": False, "reason": msg.message or msg.code}
+                if not isinstance(msg, DebugData) or msg.what != what:
+                    continue
+                if not msg.ok:
+                    return {"available": False, "code": msg.code, "reason": msg.message or msg.code}
+                if not chunks:
+                    chunks = [None] * max(1, msg.parts)
+                if 0 <= msg.part < len(chunks):
+                    chunks[msg.part] = msg.chunk
+                if all(c is not None for c in chunks):
+                    data = unpack_debug([c or "" for c in chunks])
+                    return data if isinstance(data, dict) else {"available": False, "reason": "알 수 없는 자료"}
+        except Exception as exc:          # 시간 초과, 연결 끊김, 깨진 자료: 페이지에 이유만 보여 준다
+            return {"available": False, "reason": f"호스트 응답을 받지 못했습니다 ({type(exc).__name__})"}
+        finally:
+            writer.close()
+
+
+class DebugWindow:
+    """게임 프로세스 안에서 디버깅 보기 창의 작은 서버를 돌린다 (자기 asyncio 루프를 가진 스레드 하나).
+
+    127.0.0.1의 빈 포트에 열고, 이 창만의 열쇠를 주소에 넣는다. 같은 게임에서 버튼을 다시 누르면
+    서버는 그대로 두고 접속 정보만 바꾼 뒤 같은 주소를 연다.
+    """
+
+    def __init__(self) -> None:
+        self.server: DebugServer | None = None
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.url: str | None = None
+
+    def open(self, host: str, port: int, nickname: str, session: str, open_browser: bool = True) -> str:
+        """서버를 (처음이면) 띄우고 브라우저로 연다. 창 주소를 돌려준다."""
+        remote = RemoteDebug(host, port, nickname, session)
+        if self.server is None:
+            ready = threading.Event()
+            box: dict[str, Any] = {}
+
+            def run() -> None:
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                server = DebugServer(key=secrets.token_urlsafe(16), allow_db=True, remote=remote, always_key=True)
+                try:
+                    loop.run_until_complete(server.start("127.0.0.1", 0))
+                except Exception as exc:
+                    box["error"] = exc
+                    ready.set()
+                    return
+                box["server"], box["loop"] = server, loop
+                ready.set()
+                loop.run_forever()
+
+            threading.Thread(target=run, name="debug-window", daemon=True).start()
+            ready.wait(5.0)
+            if "error" in box or "server" not in box:
+                raise RuntimeError(f"디버깅 보기 창을 열지 못했습니다: {box.get('error', '시간 초과')}")
+            self.server, self.loop = box["server"], box["loop"]
+        else:
+            self.server.remote = remote       # 다른 계정, 다른 서버로 바뀌었을 수 있다
+        self.url = self.server.url
+        if open_browser:
+            open_window(self.url)
+        return self.url
+
+    def stop(self) -> None:
+        """서버를 닫는다 (게임을 끌 때). 열린 적이 없으면 아무것도 하지 않는다."""
+        if self.server is None or self.loop is None:
+            return
+        server, loop = self.server, self.loop
+        self.server = self.loop = None
+        try:
+            asyncio.run_coroutine_threadsafe(server.stop(), loop).result(2.0)
+        except Exception:
+            pass
+        loop.call_soon_threadsafe(loop.stop)
 
 
 def serve_db(db_path: str, port: int = DEFAULT_DEBUG_PORT, bind: str = "127.0.0.1", open_browser: bool = True) -> None:

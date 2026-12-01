@@ -85,7 +85,7 @@ def build_parser() -> argparse.ArgumentParser:
     ping.add_argument("--port", type=int, default=DEFAULT_PORT)
     ping.add_argument("--count", type=int, default=20, help="측정 횟수")
 
-    debug = sub.add_parser("debug", help="디버그 창 열기 (로그, DB 현황, 네트워크 현황)")
+    debug = sub.add_parser("debug", help="디버그 창 열기 (로그, 네트워크 현황. DB 현황은 게임의 디버깅 보기에서만, S-062)")
     debug.add_argument("--url", default=None,
                        help="호스트 디버그 주소 (예: http://127.0.0.1:7780). 없으면 이 PC의 7780")
     debug.add_argument("--db", default=None, help="호스트 없이 DB 파일만 본다 (예: data/tank.db)")

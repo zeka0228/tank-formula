@@ -426,15 +426,27 @@ class MainMenu(Entity):
         label(root, "레벨이 비슷한 상대와 온라인 대전", cx + cw / 2, my + 92, scale=0.7,
               col=theme.TEXT_ON_ACCENT, origin=(0, 0)).z = -0.05
         big.highlight_color = theme.ACCENT_DARK
-        make_button(root, "종료", cx + 70, 900 - 60, 140, 46, on_click=self.shell.quit, primary=False,
-                    text_scale=0.8)
-        make_button(root, "로그아웃" if self.logged_in else "로그인", cx + 230, 900 - 60, 160, 46,
-                    on_click=self.logout if self.logged_in else (lambda: self.open("account")), primary=False,
-                    text_scale=0.8)
         if self.shell.dev:
-            # 로그인한 계정이 개발자 계정일 때만 보이는 개발자 모드 입구 (S-061, 호스트 DB의 players.role)
-            make_button(root, "개발자 모드", cx + 410, 900 - 60, 180, 46, on_click=lambda: self.open("dev"),
-                        col=theme.PURPLE_TEXT, text_scale=0.8)
+            # 개발자 계정이면 아래 줄에 버튼 4개: 종료, 로그아웃, 개발자 모드, 디버깅 보기 (S-061, S-062).
+            # 카드 폭(cw = 520) 안에 들어가게 버튼 폭을 122로 줄인다
+            bw, gap = 122, 10
+            xs = [cx + bw / 2 + i * (bw + gap) for i in range(4)]
+            make_button(root, "종료", xs[0], 900 - 60, bw, 46, on_click=self.shell.quit, primary=False,
+                        text_scale=0.8)
+            make_button(root, "로그아웃", xs[1], 900 - 60, bw, 46, on_click=self.logout, primary=False,
+                        text_scale=0.8)
+            # 개발자 모드와 디버깅 보기 입구는 호스트가 history에 dev=True를 줄 때만 보인다 (players.role).
+            # 보이는 것은 화면 표시일 뿐이고, 실제 자료는 호스트가 요청마다 DB에서 개발자인지 다시 확인한다
+            make_button(root, "개발자 모드", xs[2], 900 - 60, bw, 46, on_click=lambda: self.open("dev"),
+                        col=theme.PURPLE_TEXT, text_scale=0.75)
+            make_button(root, "디버깅 보기", xs[3], 900 - 60, bw, 46, on_click=self.open_debug,
+                        col=theme.PURPLE_TEXT, text_scale=0.75)
+        else:
+            make_button(root, "종료", cx + 70, 900 - 60, 140, 46, on_click=self.shell.quit, primary=False,
+                        text_scale=0.8)
+            make_button(root, "로그아웃" if self.logged_in else "로그인", cx + 230, 900 - 60, 160, 46,
+                        on_click=self.logout if self.logged_in else (lambda: self.open("account")), primary=False,
+                        text_scale=0.8)
 
         # 메뉴 칸 8개 (2열 × 4행). 퀵슬롯 등록이 들어오며 3행에서 4행으로 늘고 칸 높이를 104에서 80으로 줄였다 (S-049).
         # AI 대전은 오프라인 대전 오른쪽 (S-060)
@@ -1194,10 +1206,23 @@ class MainMenu(Entity):
         self.cfg.save()
         self.shell.history = None
         self.shell.dev = False           # 개발자 모드는 로그인한 개발자 계정에만 (S-061)
+        self.shell.stop_debug_window()   # 디버깅 보기 창도 닫는다 (로그아웃한 세션으로 계속 묻지 않게, S-062)
         self.notice_text = notice
         self._refresh_header()
         self.account_mode = "login"
         self.open("account")
+
+    # 디버깅 보기 (개발자 계정, S-062) --------------------------------------------------
+    def open_debug(self) -> None:
+        """홈 화면의 디버깅 보기 버튼: 브라우저에 디버그 창(네트워크, DB, 로그)을 연다.
+
+        개발자가 아니게 됐으면(로그아웃 등) 아무것도 하지 않는다. 결과 한 줄을 홈 화면 아래에 보여 준다.
+        """
+        if not self.shell.dev:
+            return
+        msg = self.shell.open_debug()
+        self.notice_text = msg
+        self.open("home", sound=False)
 
     # 개발자 모드 (개발자 계정, S-061) ---------------------------------------------------
     def _page_dev(self, root) -> None:
@@ -1549,6 +1574,7 @@ class Shell(Entity):
                     notice = f"{target.reason}. {local_server.error} (오프라인 대전과 AI 대전은 할 수 있습니다)"
         # 개발자 모드 (S-061): 로그인한 계정이 호스트 DB에서 개발자 계정일 때만 True. history를 받으면 정해진다
         self.dev = False
+        self.debug_window = None              # 디버깅 보기 창 (net.debug.DebugWindow, S-062). 처음 누를 때 만든다
         self.audio = audio.AudioPlayer()
         if self.cfg.muted and not self.audio.muted:
             self.audio.toggle_mute()
@@ -1749,8 +1775,34 @@ class Shell(Entity):
 
     def quit(self) -> None:
         self._clear()
+        self.stop_debug_window()
         self.stop_local_server()
         application.quit()
+
+    # 디버깅 보기 (S-062) ---------------------------------------------------------------
+    def open_debug(self, open_browser: bool = True) -> str:
+        """디버그 창을 브라우저로 연다. 화면에 보여 줄 한 줄을 돌려준다.
+
+        창의 작은 서버는 이 PC(127.0.0.1)에만 열리고, 자료는 게임이 접속한 호스트(EC2 또는 로컬 서버)에
+        debug_request로 받아 온다. 호스트가 요청마다 개발자인지 DB에서 확인한다.
+        """
+        cfg = self.cfg
+        if not (self.dev and cfg.nickname and cfg.session):
+            return "개발자 계정으로 로그인해야 디버깅 보기를 쓸 수 있습니다"
+        from net.debug import DebugWindow
+        if self.debug_window is None:
+            self.debug_window = DebugWindow()
+        try:
+            self.debug_window.open(cfg.host, cfg.port, cfg.nickname, cfg.session, open_browser=open_browser)
+        except Exception as exc:          # 포트를 못 여는 등: 게임은 계속된다
+            return f"디버깅 보기 창을 열지 못했습니다 ({type(exc).__name__})"
+        return "브라우저에 디버깅 보기 창을 열었습니다 (네트워크, DB, 로그)"
+
+    def stop_debug_window(self) -> None:
+        """디버깅 보기 창의 서버를 닫는다."""
+        if self.debug_window is not None:
+            self.debug_window.stop()
+            self.debug_window = None
 
     def stop_local_server(self) -> None:
         """이 프로세스가 띄운 로컬 서버를 멈추고 DB를 닫는다 (S-051)."""
