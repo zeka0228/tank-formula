@@ -218,7 +218,9 @@ def allowed_hint(level: LevelSpec | None) -> str:
 from ursina import Button, Entity, InputField, Text, camera, color, window  # noqa: E402
 from ursina.models.procedural.quad import Quad  # noqa: E402
 
+from client import formula_book as fb  # noqa: E402
 from client import theme  # noqa: E402
+from client.formula_popup import FormulaListPopup  # noqa: E402
 
 PX = theme.PX
 FIELD_COLOR = theme.FIELD
@@ -259,6 +261,12 @@ class FormulaPanel(Entity):
         self.on_fire: Callable[[], None] | None = None
         self.on_preview_toggle: Callable[[], None] | None = None
         self.on_formula_changed: Callable[[], None] | None = None
+        self.on_sound: Callable[[str], None] | None = None   # 효과음 이름을 받는 콜백 (앱이 audio.play를 넣는다)
+        # 이전 기록과 퀵슬롯 (S-049). 앱이 파일에서 읽은 것으로 바꿔 끼운다. 기본은 저장하지 않는 빈 목록
+        self.history = fb.ShotHistory(path=None)
+        self.slots = fb.QuickSlots(path=None)
+        self.popup: FormulaListPopup | None = None
+        self._popup_page = 0
         # 거부 사유처럼 잠깐 보여 줄 상태 줄 글과 그 끝 시각
         self._flash_text = ""
         self._flash_until = -1.0
@@ -275,9 +283,11 @@ class FormulaPanel(Entity):
         # 프레임 번호 → (입력칸, 눌린 글자 키들, 실제로 들어온 글자들). B-014 대체 입력용
         self._keys: dict[int, tuple[str, list[str], list[str]]] = {}
         self.level_id = 1
-        field_w = 823
-        canon_x = 107 + field_w + 12
+        # 입력칸 너비: 오른쪽 성분 비용 칸 앞에 퀵슬롯·이전 기록 버튼 줄(130 px)을 두려고 823에서 줄였다 (S-049)
         comp_cost_x = right - 370
+        list_btn_x = comp_cost_x - 30 - 65     # 퀵슬롯·이전 기록 버튼 가운데 (px)
+        field_w = 690
+        canon_x = 107 + field_w + 12
         for comp in COMPONENTS:
             y = uy(self.ROW_Y[comp])
             Text(f"{comp}(t) =", parent=self, position=(ux(34), y, -0.01), origin=(-0.5, 0), scale=0.95,
@@ -339,6 +349,17 @@ class FormulaPanel(Entity):
         self.fire_btn.on_click = self._submit
         for btn in (self.preview_btn, self.fire_btn):
             btn.text_entity.scale *= 0.8
+        # 퀵슬롯(위)과 이전 기록(아래) 버튼. 누르면 수식 패널 위에 목록이 열린다
+        self.quick_btn = Button(text="퀵슬롯 (Q)", parent=self, position=(ux(list_btn_x), uy(735)),
+                                scale=(130 * PX, 44 * PX), color=theme.rgb(226, 240, 255), z=-0.01,
+                                model=Quad(radius=0.3, aspect=130 / 44))
+        self.history_btn = Button(text="이전 기록 (H)", parent=self, position=(ux(list_btn_x), uy(789)),
+                                  scale=(130 * PX, 44 * PX), color=theme.rgb(226, 240, 255), z=-0.01,
+                                  model=Quad(radius=0.3, aspect=130 / 44))
+        for btn, kind in ((self.quick_btn, "quick"), (self.history_btn, "history")):
+            btn.text_color = theme.ACCENT_DARK
+            btn.text_entity.scale *= 0.7
+            btn.on_click = (lambda k=kind: self.toggle_list(k))
         self._refresh()
 
     # 상태 설정 --------------------------------------------------------------
@@ -405,6 +426,63 @@ class FormulaPanel(Entity):
         """상태 줄에 seconds초 동안 text를 보여 준다 (발사 거부, 차례 아님 등)."""
         self._flash_text = text
         self._flash_until = self.clock + seconds
+
+    # 퀵슬롯과 이전 기록 (S-049) -------------------------------------------------
+    def toggle_list(self, kind: str) -> None:
+        """퀵슬롯("quick") 또는 이전 기록("history") 목록을 연다. 같은 목록이 열려 있으면 닫는다."""
+        same = self.popup is not None and self.popup.kind == kind
+        self.close_list()
+        if same:
+            return
+        self._sound("click")
+        items = list(self.slots.slots) if kind == "quick" else list(self.history.items)
+        page = self._popup_page if kind == "history" else 0
+        self.popup = FormulaListPopup(kind, items, on_pick=self.load_shot, on_close=self.close_list, page=page,
+                                      on_clear=self._clear_history if kind == "history" else None)
+
+    def close_list(self) -> None:
+        """열린 목록을 닫는다 (없으면 아무것도 안 함)."""
+        if self.popup is None:
+            return
+        from ursina import destroy
+        if self.popup.kind == "history":
+            self._popup_page = self.popup.page   # 다시 열면 보던 쪽부터
+        destroy(self.popup)
+        self.popup = None
+
+    def list_open(self) -> bool:
+        return self.popup is not None
+
+    def pick_number(self, n: int) -> bool:
+        """목록이 열려 있을 때 숫자 키 n으로 고른다."""
+        return self.popup is not None and self.popup.pick(n)
+
+    def load_shot(self, shot: fb.SavedShot, name: str) -> None:
+        """고른 식을 입력칸에 넣고 목록을 닫는다. z가 잠긴 레벨이면 z는 뺀다."""
+        texts, msg = fb.load_result(shot, self.z_open())
+        self.set_texts(texts)
+        for comp in COMPONENTS:
+            f = self.fields[comp]
+            f.text_field.cursor.x = len(f.text)
+            f.text_field.cursor.y = 0
+        self.close_list()
+        self.flash(f"{name}: {msg}", 2.5)
+        self._sound("click")
+
+    def record_shot(self, texts: dict[str, str], level_id: int, note: str) -> None:
+        """쏜 식을 이전 기록 맨 위에 남긴다. 다음에 열면 1쪽부터."""
+        self.history.add(texts, level_id, note)
+        self._popup_page = 0
+
+    def _clear_history(self) -> None:
+        self.history.clear()
+        self._popup_page = 0
+        self.close_list()
+        self.flash("이전 기록을 지웠습니다", 2.0)
+
+    def _sound(self, name: str) -> None:
+        if self.on_sound is not None:
+            self.on_sound(name)
 
     # 내부 동작 --------------------------------------------------------------
     def _field_input(self, field: InputField, comp: str):

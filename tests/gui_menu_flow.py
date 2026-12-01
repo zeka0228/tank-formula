@@ -64,6 +64,10 @@ def main() -> int:
     mm.CONFIG_PATH = cfg_path
     orig_save, orig_load = mm.ClientConfig.save, mm.ClientConfig.load
     mm.ClientConfig.save = lambda self, path=cfg_path: orig_save(self, path)
+    # 이전 기록과 퀵슬롯 파일도 임시 폴더로 (S-049)
+    from client import formula_book as fb
+    fb.HISTORY_PATH = tmp / "shot_history.json"
+    fb.SLOTS_PATH = tmp / "quick_slots.json"
 
     # 호스트와 DB: alpha는 이미 세 판을 했다 (승, 패, 무 → 200 XP, 레벨 2)
     store = Store(str(tmp / "tank.db"))
@@ -234,6 +238,37 @@ def main() -> int:
     step(2)
     assert m.page == "home"
 
+    # 2-9. 퀵슬롯 등록 (S-049): 1번 칸에 식을 쓰고 저장 → 파일과 비용 표시
+    m.open("slots")
+    step(2)
+    assert len(m.slot_fields) == fb.SLOT_COUNT
+    m.slot_fields[0]["x"].text = "20*t"
+    m.slot_fields[0]["y"].text = "15*t - 5*t**2"
+    m.slot_fields[1]["x"].text = "20*t"
+    m.slot_fields[1]["y"].text = "cos(t)"        # 레벨 2에서는 cos를 못 쓴다 → 저장은 되지만 빨간 안내
+    m.save_slots()
+    step(3)
+    saved_slots = fb.QuickSlots.load(fb.SLOTS_PATH)
+    assert saved_slots.get(0).y == "15*t - 5*t**2" and saved_slots.filled() == 2, saved_slots.slots
+    assert m.slot_checks[0].text.startswith("비용"), m.slot_checks[0].text
+    assert "비용" not in m.slot_checks[1].text and "비어" not in m.slot_checks[1].text, m.slot_checks[1].text
+    # 추천 식: 넣을 칸은 첫 빈 칸(3번). 레벨 2의 '높은 포물선'을 누르면 바로 3번에 들어가고 저장된다
+    assert m.slot_target == 2, m.slot_target
+    high = next(p for p in fb.PRESETS if p.name == "높은 포물선")
+    m._use_preset(high)
+    step(2)
+    assert fb.QuickSlots.load(fb.SLOTS_PATH).get(2).y == high.y and m.slot_target == 3
+    locked = next(p for p in fb.PRESETS if p.level == 5)
+    m._use_preset(locked)                          # 레벨 5 식은 안내만, 칸은 그대로
+    assert fb.QuickSlots.load(fb.SLOTS_PATH).filled() == 3
+    m._fill_presets()                              # 빈 칸을 레벨 2까지의 추천 식으로
+    step(2)
+    # 레벨 2까지 추천 5개 중 2개(포물선 기본, 높은 포물선)는 이미 칸에 있어 3개만 → 6칸
+    assert fb.QuickSlots.load(fb.SLOTS_PATH).filled() == 6
+    shot("08b_quick_slots")
+    m.input("escape")
+    step(2)
+
     # 3. 로컬 대전 (레벨 2) 한 판
     m.open("local")
     step(2)
@@ -247,6 +282,15 @@ def main() -> int:
     session = shell.session
     client.input("space")
     step(5)
+    # 퀵슬롯: Q로 목록 → 1번을 고르면 입력칸에 들어간다
+    client.input("q")
+    step(2)
+    assert client.panel.list_open() and client.panel.popup.kind == "quick"
+    shot("09a_quick_popup")
+    client.input("1")
+    step(3)
+    assert not client.panel.list_open()
+    assert client.panel.texts()["y"] == "15*t - 5*t**2", client.panel.texts()
     end = time.monotonic() + TIME_LIMIT
     while session.state.phase != "over" and time.monotonic() < end:
         st = session.state
@@ -263,6 +307,10 @@ def main() -> int:
     step(60)
     assert session.state.phase == "over", session.state.phase
     assert client.result is not None, "결과 창이 안 떴다"
+    # 쏜 식이 이전 기록 파일에 남았다 (핫시트라 두 사람 것 모두, 같은 식은 한 번만)
+    hist = fb.ShotHistory.load(fb.HISTORY_PATH)
+    assert hist.items and any(s.y == "10*t" for s in hist.items), hist.items
+    assert hist.items[0].note.startswith(("1P", "2P")), hist.items[0]
     shot("09_local_result")
     client.input("enter")          # 메인 화면으로
     step(5)

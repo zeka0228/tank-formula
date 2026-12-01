@@ -49,6 +49,7 @@ CONNECT_TIMEOUT = 10.0    # 온라인 접속을 기다리는 최대 시간 (초)
 TOP = 130                 # 제목 줄 아래, 화면 본문이 시작하는 높이 (px)
 HISTORY_ROWS = 10         # 대전 기록 화면에 보이는 줄 수
 HOME_ROWS = 5             # 홈 화면 '최근 대전'에 보이는 줄 수
+TILE_STEP = 92            # 홈 화면 메뉴 칸 한 줄 높이 (칸 80 + 틈 12, px)
 TONE = {"win": "OK", "loss": "PINK", "draw": "WARN"}   # 결과별 theme 색 이름
 
 
@@ -210,6 +211,7 @@ class MainMenu(Entity):
 
     TITLES = {"home": "", "match": "매칭 시작", "local": "로컬 대전", "profile": "프로필", "history": "대전 기록",
               "dex": "함수 도감 · 연습", "lab": "슬라이더 연습장", "edit": "프로필 편집", "settings": "설정",
+              "slots": "퀵슬롯 등록",
               "account": "계정", "dev": "개발자 모드"}
 
     def __init__(self, shell: "Shell", start_page: str = "home", notice: str | None = None):
@@ -411,7 +413,7 @@ class MainMenu(Entity):
             make_button(root, "개발자 모드", cx + 410, 900 - 60, 180, 46, on_click=lambda: self.open("dev"),
                         col=theme.PURPLE_TEXT, text_scale=0.8)
 
-        # 메뉴 칸 6개 (2열 × 3행)
+        # 메뉴 칸 8개 (2열 × 4행). 퀵슬롯 등록이 들어오며 3행에서 4행으로 늘고 칸 높이를 104에서 80으로 줄였다 (S-049)
         gx = 600
         gw = (W - gx - 48 - 20) / 2
         # 칸마다 탱크 색 계열의 파스텔 (띠 색, 바탕 색)
@@ -420,14 +422,16 @@ class MainMenu(Entity):
                  ("history", "대전 기록", "최근 판과 얻은 경험치", theme.CREAM, theme.CREAM_SOFT),
                  ("dex", "함수 도감 · 연습", "레벨별 함수와 예시 식", theme.LAVENDER, theme.LAVENDER_SOFT),
                  ("edit", "프로필 편집", "닉네임, 소개, 프로필 색, 비밀번호", theme.PINK, theme.PINK_SOFT),
-                 ("settings", "설정", "소리, 배경 음악, 음량, FPS 표시", theme.PURPLE_TEXT, theme.PANEL_SOFT)]
+                 ("settings", "설정", "소리, 배경 음악, 음량, FPS 표시", theme.PURPLE_TEXT, theme.PANEL_SOFT),
+                 ("slots", "퀵슬롯 등록", "판 전에 식 7개를 써 두고 Q로 불러오기", theme.MINT, theme.MINT_SOFT)]
         for i, (key, title, sub, col, tint) in enumerate(items):
             r, c = divmod(i, 2)
-            tile(root, gx + c * (gw + 20), cy + r * 120, gw, 104, title, sub,
+            tile(root, gx + c * (gw + 20), cy + r * TILE_STEP, gw, TILE_STEP - 12, title, sub,
                  on_click=(lambda k=key: self.open(k)), accent=col, tint=tint)
 
         # 최근 대전 (아래 판 높이에 맞춰 5판)
-        ry = cy + 3 * 120 + 6
+        rows_of_tiles = (len(items) + 1) // 2
+        ry = cy + rows_of_tiles * TILE_STEP + 6
         box(root, gx, ry, W - gx - 48, 900 - 40 - ry)
         label(root, "최근 대전", gx + 24, ry + 30, scale=0.85)
         label(root, self.shell.history_status, W - 48 - 24, ry + 30, scale=0.6, col=theme.TEXT_SUB, origin=(0.5, 0))
@@ -1118,6 +1122,189 @@ class MainMenu(Entity):
             self._refresh_header()
             self.shell.refresh_history(force=True)
 
+    # 퀵슬롯 등록 (S-049) -------------------------------------------------------------
+    def _page_slots(self, root) -> None:
+        """퀵슬롯 7칸(왼쪽)과 추천 식(오른쪽). 저장하면 지금 레벨로 비용을 검사해 칸 옆에 보여 준다.
+
+        - 칸 번호를 누르면 그 칸이 '넣을 칸'으로 골라진다 (기본은 첫 빈 칸).
+        - 오른쪽 추천 식을 누르면 넣을 칸에 바로 들어가고 저장된다. 다음 빈 칸으로 넘어간다.
+        - 대전 중 수식 패널의 '퀵슬롯 (Q)'로 목록을 열고 하나를 누르면 그 식이 입력칸에 들어간다.
+        """
+        from client import formula_book as fb
+        from client.input_panel import ALLOWED_CHARS
+        W = screen_w_px()
+        x = 48 + 40
+        self.quick = fb.QuickSlots.load(fb.SLOTS_PATH)
+        level = self.cfg.level
+        z_open = level >= 4
+        label(root, f"이 PC에만 저장됩니다 (data/quick_slots.json). 지금 레벨 {level} 기준으로 비용을 검사합니다."
+                    + ("" if z_open else " · z는 레벨 4부터"), x, TOP + 100, scale=0.66, col=theme.TEXT_SUB)
+        self.slot_fields = []
+        self.slot_checks = []
+        self.slot_nums = []
+        preset_w = 400                                   # 오른쪽 추천 식 칸 너비
+        avail = W - 96 - 80 - preset_w - 24              # 왼쪽 퀵슬롯 줄 너비
+        check_w = 200
+        lab_w = 64
+        fw = (avail - lab_w - check_w - 3 * 46) / 3      # 입력칸 하나 너비 (앞에 "x(t)" 글 46 px)
+        for i in range(fb.SLOT_COUNT):
+            y = TOP + 150 + i * 62
+            box(root, x, y - 27, avail, 54, col=theme.PANEL_SOFT)
+            num = make_button(root, str(i + 1), x + 28, y, 44, 44, on_click=(lambda k=i: self._pick_slot(k)),
+                              primary=False, text_scale=1.0)
+            self.slot_nums.append(num)
+            shot = self.quick.get(i)
+            row = {}
+            for k, comp in enumerate(fb.COMPONENTS):
+                cx = x + lab_w + k * (fw + 46)
+                label(root, f"{comp}(t)", cx, y, scale=0.66, col=theme.AXIS[comp])
+                value = ""
+                if shot is not None:
+                    value = getattr(shot, comp)
+                    value = "" if comp == "z" and value.strip() == "0" else value
+                f = self._field(root, cx + 42, y, ALLOWED_CHARS, value, w=fw, on_submit=self.save_slots)
+                f.character_limit = fb.FORMULA_MAX     # 대전 입력칸과 같은 80자
+                # 칸이 좁아서 글자를 줄인다 (그대로면 긴 식이 옆 칸 이름 위로 넘친다)
+                f.text_field.scale_x *= 0.62
+                f.text_field.scale_y *= 0.62
+                f.text_field.y *= 0.62                 # 줄인 만큼 글자 줄을 가운데로 내린다
+                row[comp] = f
+            self.slot_fields.append(row)
+            self.slot_checks.append(label(root, "", x + avail - check_w + 6, y, scale=0.56, col=theme.TEXT_SUB))
+        by = TOP + 150 + fb.SLOT_COUNT * 62 + 10
+        self.edit_status = label(root, "", x, by, scale=0.7, col=theme.TEXT_SUB)
+        make_button(root, "저장", x + avail - 380, by, 180, 52, on_click=self.save_slots, text_scale=1.0)
+        make_button(root, "모두 비우기", x + avail - 170, by, 180, 52, on_click=self._clear_slots, primary=False,
+                    text_scale=0.85)
+
+        # 오른쪽: 추천 식. 지금 레벨에서 못 쓰는 것은 회색으로 잠가 둔다 (다음에 무엇이 열리는지 보이게)
+        px_ = x + avail + 24
+        box(root, px_, TOP + 80, preset_w, 900 - 40 - 20 - TOP - 80, col=theme.LAVENDER_SOFT)
+        label(root, "추천 식", px_ + 20, TOP + 108, scale=0.9)
+        self.slot_target_text = label(root, "", px_ + preset_w - 20, TOP + 108, scale=0.6, col=theme.ACCENT_DARK,
+                                      origin=(0.5, 0))
+        make_button(root, "빈 칸 모두 추천으로", px_ + preset_w / 2, TOP + 150, preset_w - 40, 40,
+                    on_click=self._fill_presets, primary=False, text_scale=0.75)
+        self.preset_buttons = []
+        for i, pr in enumerate(fb.PRESETS):
+            y = TOP + 176 + i * 44
+            open_ = pr.level <= level
+            b = Button(parent=root, model=Quad(radius=0.25, aspect=(preset_w - 40) / 40),
+                       position=(ux(px_ + preset_w / 2), uy(y + 20), -0.02), scale=((preset_w - 40) * PX, 40 * PX),
+                       color=theme.PANEL if open_ else theme.FIELD_LOCKED,
+                       highlight_color=theme.FIELD_ACTIVE if open_ else theme.FIELD_LOCKED)
+            b.on_click = (lambda q=pr: self._use_preset(q))
+            self.preset_buttons.append(b)
+            head = theme.ACCENT_DARK if open_ else theme.TEXT_SUB
+            label(root, f"Lv{pr.level} {pr.name}", px_ + 32, y + 11, scale=0.58, col=head).z = -0.03
+            line = fb.formula_line(fb.SavedShot(pr.x, pr.y, pr.z), 44)
+            label(root, line, px_ + 32, y + 29, scale=0.5, col=theme.CANON if open_ else theme.TEXT_SUB).z = -0.03
+        self.slot_target = fb.next_target(self.quick)
+        self._check_slots()
+        self._show_target()
+
+    def _pick_slot(self, i: int) -> None:
+        """칸 번호를 눌렀다: 추천 식을 넣을 칸으로 고른다."""
+        self.slot_target = i
+        self._show_target()
+        self.shell.audio.play("click")
+
+    def _show_target(self) -> None:
+        """넣을 칸 번호를 진하게, 나머지는 옅게. 오른쪽 위에 '→ n번 칸에 넣기'."""
+        for i, b in enumerate(self.slot_nums):
+            on = i == self.slot_target
+            b.color = theme.ACCENT if on else theme.BUTTON_SOFT
+            b.text_color = theme.TEXT_ON_ACCENT if on else theme.ACCENT_DARK
+        self.slot_target_text.text = f"누르면 {self.slot_target + 1}번 칸에"
+
+    def _use_preset(self, preset) -> None:
+        """추천 식 하나를 넣을 칸에 넣고 바로 저장한다. 레벨이 모자라면 안내만."""
+        from client import formula_book as fb
+        if preset.level > self.cfg.level:
+            self._say(f"'{preset.name}'은(는) 레벨 {preset.level}부터 쓸 수 있습니다")
+            return
+        i = self.slot_target
+        for comp, f in self.slot_fields[i].items():
+            v = getattr(preset, comp)
+            f.text = "" if comp == "z" and v.strip() == "0" else v
+        self.slot_target = i
+        self.save_slots()                       # 저장하면서 넣을 칸이 다음 빈 칸으로 넘어간다
+        self._say(f"{i + 1}번 칸에 '{preset.name}'을(를) 넣고 저장했습니다", ok=True)
+
+    def _fill_presets(self) -> None:
+        """빈 칸을 지금 레벨의 추천 식으로 모두 채우고 저장한다 (이미 칸에 있는 식은 건너뜀)."""
+        from client import formula_book as fb
+        for i in range(len(self.slot_fields)):
+            self.quick.set(i, self._slot_texts(i))
+        n = fb.fill_empty(self.quick, fb.usable_presets(self.cfg.level))
+        for i, row in enumerate(self.slot_fields):
+            shot = self.quick.get(i)
+            if shot is None:
+                continue
+            for comp, f in row.items():
+                v = getattr(shot, comp)
+                f.text = "" if comp == "z" and v.strip() == "0" else v
+        self.save_slots()
+        self._say(f"추천 식 {n}개를 빈 칸에 넣고 저장했습니다" if n else "빈 칸이 없거나 넣을 추천 식이 없습니다",
+                  ok=bool(n), wait=not n)
+
+    def _slot_texts(self, i: int) -> dict[str, str]:
+        return {c: f.text.strip() for c, f in self.slot_fields[i].items()}
+
+    def _check_slots(self) -> int:
+        """칸마다 지금 레벨로 비용을 검사해 옆에 적는다. 오류가 있는 칸 수를 돌려준다."""
+        from client import formula_book as fb
+        from core.formula import check_component
+        level = get_level(self.cfg.level)
+        bad = 0
+        for i, lab in enumerate(self.slot_checks):
+            texts = self._slot_texts(i)
+            if fb.is_blank(texts):
+                lab.text, lab.color = "비어 있음", theme.TEXT_SUB
+                continue
+            total, err = 0, None
+            for comp in fb.COMPONENTS:
+                try:
+                    cost, _, errors = check_component(texts[comp] or "0", comp, level)
+                except NotImplementedError:
+                    cost, errors = 0, []
+                if errors and err is None:
+                    err = f"{comp}: {errors[0].message}"
+                total += cost or 0
+            if err is None and total > level.cost_cap:
+                err = f"비용 {total} / {level.cost_cap} 초과"
+            if err is not None:
+                bad += 1
+                lab.text, lab.color = mm.wrap(err, 30), theme.DANGER
+            else:
+                lab.text, lab.color = f"비용 {total} / {level.cost_cap}", theme.OK
+        return bad
+
+    def save_slots(self) -> None:
+        """입력칸 내용을 퀵슬롯 파일에 쓴다. 이 레벨에서 못 쓰는 식도 저장은 한다 (레벨이 오르면 쓸 수 있다)."""
+        for i in range(len(self.slot_fields)):
+            self.quick.set(i, self._slot_texts(i))
+        ok = self.quick.save()
+        bad = self._check_slots()
+        # 넣을 칸이 방금 채워졌으면 다음 빈 칸으로 옮긴다
+        from client import formula_book as fb
+        if getattr(self, "slot_nums", None) and self.quick.get(self.slot_target) is not None:
+            self.slot_target = fb.next_target(self.quick, self.slot_target)
+            self._show_target()
+        if not ok:
+            self._say("저장하지 못했습니다 (data 폴더에 쓸 수 없음)")
+        elif bad:
+            self._say(f"저장했습니다 · {bad}칸은 지금 레벨에서 쏠 수 없습니다", wait=True)
+        else:
+            self._say(f"저장했습니다 · {self.quick.filled()}칸", ok=True)
+        self.shell.audio.play("click")
+
+    def _clear_slots(self) -> None:
+        for row in self.slot_fields:
+            for f in row.values():
+                f.text = ""
+        self.save_slots()
+
     # 설정 -------------------------------------------------------------------------
     def _page_settings(self, root) -> None:
         """설정: 켜고 끄는 것은 ON/OFF 스위치, 곡과 음량은 좌우 화살표로 고른다."""
@@ -1350,7 +1537,7 @@ class Shell(Entity):
         seed = self.local_seed if self.local_seed is not None else random.randrange(1_000_000)
         session = LocalSession(seed=seed, level_id=level, names=["1P", "2P"])
         self.session = session
-        self.view = GameClient(session, None, show_fps=self.cfg.show_fps, audio_player=self.audio,
+        self.view = GameClient(session, None, show_fps=self.cfg.show_fps, audio_player=self.audio, save_formulas=True,
                                on_exit=self._game_exit, on_again=lambda: self.start_local(level))
 
     def start_online(self, session, events: list) -> None:
@@ -1360,7 +1547,7 @@ class Shell(Entity):
         from client.app import GameClient
         self._clear()
         self.session = session
-        self.view = GameClient(session, session.my_id, show_fps=self.cfg.show_fps, audio_player=self.audio,
+        self.view = GameClient(session, session.my_id, show_fps=self.cfg.show_fps, audio_player=self.audio, save_formulas=True,
                                on_exit=self._game_exit, replay=events, on_reward=self._reward)
 
     def _game_exit(self) -> None:

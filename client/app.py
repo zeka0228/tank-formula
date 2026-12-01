@@ -31,7 +31,7 @@ from dataclasses import replace
 from core.types import LevelSpec, ShotSpec, TankState, Vec3
 from session import Session
 
-from client import audio, effects, items_view, scene, theme, winime
+from client import audio, effects, formula_book, items_view, scene, theme, winime
 
 DRIVE_HZ = 20.0            # drive 전송 주기 (06 · 입력 규칙)
 PREVIEW_INTERVAL = 0.1     # 탱크가 움직일 때 미리보기를 다시 계산하는 최소 간격 (초)
@@ -399,7 +399,8 @@ class GameClient(Entity):
     """
 
     def __init__(self, session: Session, my_id: int | None = None, show_fps: bool = False,
-                 audio_player=None, on_exit=None, on_again=None, replay: Sequence = (), on_reward=None):
+                 audio_player=None, on_exit=None, on_again=None, replay: Sequence = (), on_reward=None,
+                 save_formulas: bool = False):
         super().__init__()
         self.session = session
         self.my_id = my_id
@@ -459,6 +460,12 @@ class GameClient(Entity):
         # 소리: BGM은 창이 뜨면 바로 깔고, 효과음은 Event와 조작에 맞춰 낸다
         self.audio = audio_player if audio_player is not None else audio.AudioPlayer()
         self.audio.start_bgm()
+        # 이전 기록과 퀵슬롯 (S-049). save_formulas면 data/의 파일을 읽고 쏠 때마다 기록에 쓴다.
+        # 테스트 스크립트처럼 False면 빈 목록으로 시작하고 아무 파일도 건드리지 않는다
+        if save_formulas:
+            self.panel.history = formula_book.ShotHistory.load(formula_book.HISTORY_PATH)
+            self.panel.slots = formula_book.QuickSlots.load(formula_book.SLOTS_PATH)
+        self.panel.on_sound = self.audio.play
         self.fps_text = Text("", parent=camera.ui, position=(window.aspect_ratio / 2 - 0.3, -0.22), scale=0.6,
                              enabled=show_fps)
 
@@ -563,6 +570,7 @@ class GameClient(Entity):
             if state is not None:
                 self.panel.flash(f"{state.tanks[ev.id].name} 님이 나가 격파 처리되었습니다")
         elif isinstance(ev, ShotFired):
+            self._record_shot(ev, state)
             self.stats.add(ev.shooter, ev.damages, tuple(state.teams) if state is not None else ())
             self._start_flight(ev, state)
         elif isinstance(ev, ModuleState):
@@ -660,6 +668,22 @@ class GameClient(Entity):
             self.panel.set_texts(self.formulas.get(player, {}))
         self._last_turn_player = player
         self._preview_dirty = True
+
+    def _record_shot(self, ev: ShotFired, state: GameState | None) -> None:
+        """내가 쏜 식을 이전 기록에 남긴다 (S-049). 핫시트는 이 PC의 모든 발을 남긴다.
+
+        ShotFired에 결과(피해, 도탄)가 이미 들어 있어서 착탄을 기다리지 않고 바로 적는다.
+        예전 판을 다시 받는 replay 중에도 불리지만, 같은 식은 맨 위로 올라갈 뿐 겹쳐 쌓이지 않는다.
+        """
+        if self.my_id is not None and ev.shooter != self.my_id:
+            return
+        dealt = sum(d.amount for d in ev.damages if d.id != ev.shooter)
+        ricochet = ev.armor is not None and ev.armor.ricochet
+        note = formula_book.shot_note(ev.impact.kind, dealt, ricochet)
+        if self.my_id is None and state is not None:
+            note = f"{state.tanks[ev.shooter].name} · {note}"
+        shot = ev.shot
+        self.panel.record_shot({"x": shot.x, "y": shot.y, "z": shot.z}, self.level_id, note)
 
     def _start_flight(self, ev: ShotFired, state: GameState | None) -> None:
         """포탄 재생을 시작한다. 피해는 착탄 순간까지 화면에 반영하지 않는다."""
@@ -858,6 +882,13 @@ class GameClient(Entity):
             ids = [t.id for t in state.tanks] if self.my_id is None else [self.my_id]
             for pid in ids:
                 self.session.send(Ready(pid))
+        elif key == "escape" and self.panel.list_open():
+            # 퀵슬롯·이전 기록 목록이 열려 있으면 Esc는 목록만 닫는다
+            self.panel.close_list()
+        elif key in ("q", "h") and not typing:
+            self.panel.toggle_list("quick" if key == "q" else "history")
+        elif len(key) == 1 and key in "12345678" and not typing and self.panel.list_open():
+            self.panel.pick_number(int(key))
         elif key == "p" and not typing:
             self.toggle_preview()
         elif key == "r" and not typing:
@@ -1108,5 +1139,5 @@ def run_app(session: Session, my_id: int | None = None, size: tuple[int, int] = 
     setup_korean_font()
     winime.disable_ime(winime.game_window_handle())   # B-008: 한/영 키 뒤에도 입력칸에 글자가 들어가게
     window.color = color.rgb32(*scene.theme.SKY_HORIZON)
-    GameClient(session, my_id, show_fps=show_fps)
+    GameClient(session, my_id, show_fps=show_fps, save_formulas=True)
     app.run()
