@@ -188,13 +188,43 @@ def main() -> int:
     # 3. 프로필 편집: 소개와 색 저장 → 프로필에 보인다
     m.open("edit")
     step(2)
-    m.intro_field.text = "formula sniper"
+    # S-064: 소개 칸은 한글 모드로 시작하고, 영문 자판 글자를 두벌식으로 조합한다 (실제 글자 이벤트 경로 app.text_input)
+    assert m.hangul_on and m.hangul_button.text == "한글"
+    m.intro_field.text = ""
+    m.intro_field.active = True
+    step(1)
+    for ch in "gks" * 40 + "rk":                   # 한글 40자가 칸 안에 들어가고, 41번째 글자는 들어가지 않는다
+        app.text_input(ch)
+    step(2)
+    assert m.intro_field.text == "한" * 40, (len(m.intro_field.text), m.intro_field.text)
+    shot("04a_edit_hangul40")
+    m.intro_field.text = ""
+    m.hangul.set_mode(True)
+    step(1)
+    for ch in "gksrmf":
+        app.text_input(ch)
+    step(1)
+    assert m.intro_field.text == "한글", m.intro_field.text
+    app.input("backspace")                         # 조합 중 Backspace는 자모 하나만 지운다
+    step(1)
+    assert m.intro_field.text == "한그", m.intro_field.text
+    app.text_input("f")
+    app.text_input(" ")                            # 띄어쓰기는 조합을 끝낸다
+    app.input("backspace")                         # 조합이 끝났으면 원래처럼 글자 하나를 지운다
+    app.text_input(" ")
+    m.toggle_hangul()                              # 영문으로 바꿔 이어서 친다
+    assert not m.hangul_on and m.hangul_button.text == "영문"
+    for ch in "sniper":
+        app.text_input(ch)
+    step(2)
+    assert m.intro_field.active and m.intro_field.text == "한글 sniper", m.intro_field.text
     m._pick_color(2)
     step(3)
     shot("04_edit")
     m.save_profile()
-    wait_until(lambda: m.page == "profile" and shell.history is not None and shell.history.intro == "formula sniper")
-    assert shell.history.intro == "formula sniper" and shell.history.color == 2 and cfg.color == 2
+    wait_until(lambda: m.page == "profile" and shell.history is not None and shell.history.intro == "한글 sniper")
+    assert shell.history.intro == "한글 sniper" and shell.history.color == 2 and cfg.color == 2
+    m._set_hangul(True, sound=False)
     shot("05_profile")
 
     # 4. 개발자 모드 (S-061): 개발자 표시가 꺼진 계정은 입구가 없고, 호스트도 거절한다

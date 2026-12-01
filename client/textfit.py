@@ -118,7 +118,9 @@ def follow_cursor(field, margin: float = 0.04) -> None:
     if tf.cursor.x == 0:                                 # 맨 앞이면 밀린 것 없이 처음부터
         sp.x = 0
         return
-    cx = tf.cursor.get_position(relative_to=field).x   # 입력칸 기준 커서 x (상자는 -0.5~0.5)
+    # 한글 입력칸(client/hangul_field.py)은 글 폭에 맞춘 커서를 따로 그리므로 그 커서를 따라간다 (S-064)
+    cursor = getattr(field, "caret_entity", None) or tf.cursor
+    cx = cursor.get_position(relative_to=field).x      # 입력칸 기준 커서 x (상자는 -0.5~0.5)
     k = field.world_scale_x / tf.world_scale_x           # 입력칸 단위 → text_field 단위
     right, left = 0.5 - margin, -0.5 + margin
     if cx > right:

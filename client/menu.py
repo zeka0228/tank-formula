@@ -41,6 +41,7 @@ from core import progression, rules
 from core.levels import get_level
 from core.terrain import Terrain
 from client import audio, menu_model as mm, scene, textfit, theme, winime
+from client.hangul_field import HangulField
 from client.camera import look_rotation
 from client.fonts import setup_korean_font
 
@@ -62,6 +63,9 @@ def ux(px: float) -> float:
 def uy(px: float) -> float:
     """위에서 px 떨어진 UI y 좌표."""
     return 0.5 - px * PX
+
+
+INTRO_FIELD_W = 940     # 프로필 편집의 한 줄 소개 칸 폭 (px, 한글 40자가 들어가는 폭, S-064)
 
 
 def screen_w_px() -> float:
@@ -263,6 +267,10 @@ class MainMenu(Entity):
         self.notice_text = notice
         self.lab_level = 1                  # 슬라이더 연습장에서 보는 레벨
         self.lab = None                     # 지금 열린 슬라이더 연습장 (client.lab_view.LabPage)
+        self.hangul = None                  # 한 줄 소개 칸의 한글 조합기 (client.hangul_field.HangulField)
+        self.hangul_on = True               # 소개 칸은 한글 모드로 시작한다 (S-064: 한글로 쓰고 싶다는 요청)
+        self._hangul_toggled_at = 0.0
+        self._hangul_key_was_down = False
 
         self._build_world()
         self.ui = Entity(parent=camera.ui)
@@ -311,6 +319,7 @@ class MainMenu(Entity):
             f.color = theme.FIELD_ACTIVE if f.active else theme.FIELD
             f.text_field.text_entity.color = theme.TEXT
             textfit.follow_cursor(f)          # 칸보다 긴 글은 커서가 보이게 가로로 민다 (B-021)
+        self._poll_hangul_key()
         if self.page == "edit" and self.logged_in and self.fields and \
                 getattr(self, "_preview_key", None) != (self.nick_field.text, self.intro_field.text, self.edit_color):
             self._refresh_preview()
@@ -374,6 +383,7 @@ class MainMenu(Entity):
         if self.page_root is not None:
             destroy(self.page_root)
         self.fields = []
+        self.hangul = None          # 한 줄 소개 칸의 한글 조합기 (프로필 편집 화면에서만)
         self.lab = None
         if key == "dev" and not self.shell.dev:
             key = "home"
@@ -393,6 +403,8 @@ class MainMenu(Entity):
         self.open("profile" if self.page == "edit" and self.logged_in else "home")
 
     def input(self, key: str) -> None:
+        if key == "right alt" and self.hangul is not None and self.hangul.field.active:
+            self.toggle_hangul()     # 오른쪽 Alt를 한/영 키로 쓰는 자판
         typing = any(f.active for f in self._fields())
         if key == "escape" and not typing and self.page != "home":
             self.back()
@@ -1031,8 +1043,16 @@ class MainMenu(Entity):
         self.edit_color = h.color if h is not None and h.found else cfg.color
         label(root, "닉네임 (영문, 숫자, _, - 2~16자 · 로그인할 때도 이 이름)", x, TOP + 110, scale=0.74)
         self.nick_field = self._field(root, x, TOP + 152, mm.NICK_CHARS, cfg.nickname, on_submit=self.save_profile)
-        label(root, f"한 줄 소개 ({mm.INTRO_MAX}자까지, 영문·숫자·기호)", x, TOP + 214, scale=0.74)
-        self.intro_field = self._field(root, x, TOP + 256, mm.INTRO_CHARS, intro, w=700, on_submit=self.save_profile)
+        label(root, f"한 줄 소개 ({mm.INTRO_MAX}자까지 · 한/영 키나 오른쪽 버튼으로 한글·영문 바꾸기)", x, TOP + 214, scale=0.74)
+        self.intro_field = self._field(root, x, TOP + 256, mm.INTRO_CHARS, intro, w=INTRO_FIELD_W,
+                                       on_submit=self.save_profile)
+        # 게임 창에는 Windows 입력기가 없어서 (B-008) 게임 안 두벌식 조합기로 한글을 받는다 (S-064).
+        # 한글은 영문보다 넓어서 칸을 넓히고 글자를 조금 작게 (0.8배) 그려야 한글 40자가 칸 안에 들어간다
+        self.hangul = HangulField(self.intro_field, mm.INTRO_MAX, text_scale=0.8)
+        # 한/영 버튼은 칸 오른쪽 끝 위 (칸 옆에 두면 오른쪽 미리 보기 카드와 겹친다)
+        self.hangul_button = make_button(root, "한글", x + INTRO_FIELD_W - 45, TOP + 212, 90, 36,
+                                         on_click=self.toggle_hangul, primary=False, text_scale=0.75)
+        self._set_hangul(self.hangul_on, sound=False)
         label(root, "프로필 색", x, TOP + 318, scale=0.74)
         self.swatch_ring = Entity(parent=root, model=Quad(radius=0.5), scale=(66 * PX, 66 * PX), color=theme.PURPLE_TEXT)
         self.swatches = []
@@ -1058,6 +1078,42 @@ class MainMenu(Entity):
         self.preview_root = Entity(parent=root)
         self.preview_x = px_
         self._refresh_preview()
+
+    # 한글 입력 (S-064) -------------------------------------------------------------
+    def toggle_hangul(self) -> None:
+        """한/영 바꾸기 (한/영 키, 오른쪽 Alt, 입력칸 옆 버튼). 바꾼 뒤에도 소개 칸에 바로 이어서 칠 수 있게 한다."""
+        if self.hangul is None:
+            return
+        now = _time.monotonic()
+        if now - self._hangul_toggled_at < 0.2:
+            return                   # 한 번 누름이 두 경로(키 상태, 키 이벤트)로 들어와도 한 번만 바꾼다
+        self._hangul_toggled_at = now
+        self._set_hangul(not self.hangul_on)
+        field = self.hangul.field
+        if not field.active:
+            # 버튼을 누르면 입력칸 포커스가 풀리므로, 클릭 처리가 끝난 다음 프레임에 다시 켠다
+            from ursina import invoke
+            invoke(setattr, field, "active", True, delay=0.01)
+
+    def _set_hangul(self, on: bool, sound: bool = True) -> None:
+        self.hangul_on = bool(on)    # 화면을 다시 열어도 마지막 모드를 기억한다 (이번 실행 동안)
+        if self.hangul is not None:
+            self.hangul.set_mode(self.hangul_on)
+        btn = getattr(self, "hangul_button", None)
+        if btn is not None and self.page == "edit":
+            btn.text = "한글" if self.hangul_on else "영문"
+            style_toggle(btn, self.hangul_on)     # 다른 켬/끔 버튼과 같은 색 (켜면 민트 = 한글)
+        if sound:
+            self.shell.audio.play("click")
+
+    def _poll_hangul_key(self) -> None:
+        """한/영 키는 Panda3D 키 이벤트로 오지 않아서 Windows 키 상태를 읽는다. 누르는 순간 한 번만 바꾼다."""
+        if self.hangul is None or self.page != "edit":
+            return
+        down = winime.hangul_key_down()
+        if down and not self._hangul_key_was_down and self.hangul.field.active:
+            self.toggle_hangul()
+        self._hangul_key_was_down = down
 
     def _refresh_preview(self) -> None:
         """프로필 편집 오른쪽 미리 보기 (입력할 때마다 다시 그린다)."""

@@ -15,6 +15,7 @@ from pathlib import Path
 
 from apppaths import APP_ROOT
 from client import audio
+from client.hangul import HANGUL_CHARS
 from core import progression
 from core.levels import LEVELS, MAX_LEVEL, MIN_LEVEL, get_level
 
@@ -26,9 +27,10 @@ CONFIG_PATH = ROOT / "data" / "client.json"
 NICK_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
 NICK_MIN, NICK_MAX = 2, 16
 HOST_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789.-:"
-# 비밀번호와 소개에 쓸 수 있는 글자: 출력 가능한 ASCII (게임 창은 입력기를 꺼서 한글을 칠 수 없다, B-008)
+# 비밀번호에 쓸 수 있는 글자: 출력 가능한 ASCII (게임 창은 입력기를 꺼 둔다, B-008)
 PASSWORD_CHARS = "".join(chr(c) for c in range(33, 127))
-INTRO_CHARS = "".join(chr(c) for c in range(32, 127))
+# 소개: 출력 가능한 ASCII + 한글. 한글은 입력기 대신 게임 안 두벌식 조합기로 친다 (S-064, client/hangul.py)
+INTRO_CHARS = "".join(chr(c) for c in range(32, 127)) + HANGUL_CHARS
 PASSWORD_MIN, PASSWORD_MAX = 4, 64    # net/db.py와 같은 값
 INTRO_MAX = 40
 VOLUME_STEP = 0.1
@@ -614,7 +616,7 @@ def intro_error(intro: str) -> str | None:
     if len(intro.strip()) > INTRO_MAX:
         return f"소개는 {INTRO_MAX}자까지 적을 수 있습니다"
     if any(c not in INTRO_CHARS for c in intro):
-        return "소개는 영문, 숫자, 기호로 적어 주세요"
+        return "소개는 한글, 영문, 숫자, 기호로 적어 주세요"
     return None
 
 

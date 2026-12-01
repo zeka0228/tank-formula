@@ -51,3 +51,27 @@ def game_window_handle() -> int:
         return int(handle.getIntHandle()) if handle is not None else 0
     except Exception:
         return 0
+
+
+VK_HANGUL = 0x15   # 한/영 키 (한국어 자판 배열이 주는 가상 키. 입력기를 떼어 내도 키 상태는 읽힌다)
+
+
+def hangul_key_down(user32: Any = None) -> bool:
+    """한/영 키가 지금 눌려 있는지 (S-064).
+
+    입력기를 떼어 낸 창에서 한/영 키는 Panda3D 키 이벤트로 오지 않으므로 Windows 키 상태를 직접 읽는다.
+    user32는 테스트용 가짜 자리. Windows가 아니거나 실패하면 False.
+    """
+    if user32 is None:
+        if os.name != "nt":
+            return False
+        try:
+            import ctypes
+
+            user32 = ctypes.WinDLL("user32")
+        except (OSError, AttributeError):
+            return False
+    try:
+        return bool(user32.GetAsyncKeyState(VK_HANGUL) & 0x8000)
+    except Exception:
+        return False

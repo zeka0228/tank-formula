@@ -174,7 +174,8 @@ def test_account_input_checks():
     assert mm.password_error("pw1234", "pw1235") == "비밀번호 확인이 다릅니다"
     assert mm.password_error("pw1234", "pw1234") is None
     assert mm.intro_error("formula sniper") is None
-    assert mm.intro_error("x" * 41) and mm.intro_error("한글")
+    assert mm.intro_error("x" * 41) and mm.intro_error("\t탭") and mm.intro_error("한" * 41)
+    assert mm.intro_error("포물선 장인 lv.3 ㅋㅋ") is None     # S-064: 한글도 받는다
     assert mm.parse_xp("400") == 400 and mm.parse_xp("") is None and mm.parse_xp("-1") is None
     assert mm.parse_xp("123456") is None
     assert mm.initial("alpha") == "A" and mm.initial("") == "?"
