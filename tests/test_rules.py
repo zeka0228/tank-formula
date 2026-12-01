@@ -778,3 +778,32 @@ def test_fire_uses_barrel_direction(monkeypatch):
     s, ev = rules.apply(s, Fire(0, ShotSpec("out", "0"), 1), now=2)
     assert seen["yaw"] == pytest.approx(45.0) and seen["elev"] == pytest.approx(20.0)
     assert ev[0].yaw == pytest.approx(45.0) and ev[0].elev == pytest.approx(20.0)
+
+
+# ---------------------------------------------------------------------------
+# 판 설정 (S-067): 커스텀 방의 턴 시간, 비용 한도, 연료, 체력
+# ---------------------------------------------------------------------------
+
+
+def test_match_settings_change_rules():
+    """설정한 체력, 연료로 시작하고 턴 시간과 비용 한도가 규칙에 그대로 쓰인다."""
+    from core.match_settings import MatchSettings
+    ms = MatchSettings(turn_time=20, cost_cap=60, fuel=5, hp=200)
+    s, _ = rules.new_match(1, 1, ["a", "b"], settings=ms)
+    assert all(t.hp == 200 and t.fuel == 5.0 for t in s.tanks)
+    s, _ = rules.apply(s, Ready(0), now=0)
+    s, ev = rules.apply(s, Ready(1), now=10)
+    assert ev[0].settings == ms and ev[1] == Turn(0, 1, 20.0)
+    assert s.deadline == 30
+    assert rules.level_spec(s).cost_cap == 60
+    assert rules.carry_limit(1, 60) == rules.CARRY_MAX
+    # 시간이 지나면 다음 턴도 20초, 연료도 5
+    s, ev = rules.advance_time(s, 30)
+    assert ev[-1] == Turn(1, 2, 20.0) and s.tank(1).fuel == 5.0
+
+
+def test_match_settings_default_is_public_rules():
+    """기본 설정은 공개 매칭 상수와 같다 (레벨 기본 한도 그대로)."""
+    s, _ = rules.new_match(1, 2, ["a", "b"])
+    assert rules.level_spec(s).cost_cap == levels.get_level(2).cost_cap
+    assert rules.max_hp(s) == rules.MAX_HP and rules.turn_time(s) == rules.TURN_TIME_LIMIT

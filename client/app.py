@@ -24,7 +24,7 @@ from core.protocol import (
     Drive, ErrorMsg, Fire, FlightDone, ItemsUpdate, MatchOver, MatchStart, ModuleState, PlayerLeft, QueueStatus,
     Ready, Repair, Reward, ShotFired, ShotRejected, TankStateUpdate, Turn, Turret,
 )
-from core.rules import FUEL_PER_TURN, MAX_HP, GameState, clamp_turret
+from core.rules import GameState, clamp_turret, fuel_per_turn, max_hp
 from core.terrain import Terrain
 from dataclasses import replace
 
@@ -538,6 +538,9 @@ class GameClient(Entity):
         self.seed = state.seed
         self.level_id = state.level_id
         self.level = get_level_or_none(state.level_id)
+        cap = getattr(getattr(state, "settings", None), "cost_cap", 0)
+        if self.level is not None and cap:
+            self.level = replace(self.level, cost_cap=cap)   # 커스텀 방에서 바꾼 비용 한도 (S-067)
         self.terrain = Terrain.for_level(state.seed, state.level_id)
         grid = self.terrain.grid()
         if self.terrain_view is not None:
@@ -1115,7 +1118,7 @@ class GameClient(Entity):
                 dist = math.hypot(t.pos[0] - me.pos[0], t.pos[2] - me.pos[2])
                 ally = bool(state.teams) and state.team_of(t.id) == state.team_of(me.id)
                 label = f"아군 {t.name} · {round(dist)} m" if ally else f"{t.name} · {round(dist)} m"
-                view.set_label(label, self.shown_hp.get(t.id, t.hp) / MAX_HP, theme.ALLY if ally else None)
+                view.set_label(label, self.shown_hp.get(t.id, t.hp) / max_hp(state), theme.ALLY if ally else None)
             else:
                 view.set_label(None)
 
@@ -1130,14 +1133,14 @@ class GameClient(Entity):
         boosts = getattr(state, "boosts", ()) or (0,) * len(state.tanks)
         # 공격력 증가가 남은 탱크는 카드 이름 뒤에 "공격↑n" (15)
         hud_names = [t.name + (f" · {items.boost_tag(boosts[t.id])}" if boosts[t.id] > 0 else "") for t in state.tanks]
-        self.hud.set_values([(t.id, hud_names[t.id], self.shown_hp.get(t.id, t.hp)) for t in state.tanks], MAX_HP,
+        self.hud.set_values([(t.id, hud_names[t.id], self.shown_hp.get(t.id, t.hp)) for t in state.tanks], max_hp(state),
                             center_line(state.phase, state.turn_no, turn_name, winner_name), remaining,
                             level_line(state.level_id, self.level.name if self.level else None,
                                        cap.cost_cap if (cap := turn_level(self.level, self.turn_effects,
                                                                           self.turn_carry)) else None),
                             self.my_id, state.teams,
                             state.turn_player if state.phase in ("aim", "flying") else None)
-        self.fuel.set_values(me.fuel, FUEL_PER_TURN, me.pos, me.yaw, me.turret, me.elev)
+        self.fuel.set_values(me.fuel, fuel_per_turn(state), me.pos, me.yaw, me.turret, me.elev)
         self.status_text.text = armor.status_line(self.modules.get(me.id, ()), self.kits.get(me.id, armor.REPAIR_KITS))
         self.panel.set_enabled_input(self.is_my_turn(state) and self.flight is None)
 

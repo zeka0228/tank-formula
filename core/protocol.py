@@ -27,6 +27,7 @@ from typing import Any, ClassVar, Literal, Union
 from core.armor import ArmorHit
 from core.curve import CurveBonus
 from core.items import ItemDrop, ItemPickup
+from core.match_settings import DEFAULT as DEFAULT_SETTINGS, MatchSettings
 from core.types import FormulaError, Impact, ShotSpec, TankState, Vec3
 
 # 프로토콜 버전. 봉투의 v가 이것과 다르면 호스트가 error {code: "version"}을 보내고 끊는다.
@@ -146,6 +147,28 @@ class Ready:
 
     type: ClassVar[str] = "ready"
     player_id: int
+
+
+@dataclass(frozen=True)
+class RoomReady:
+    """커스텀 방 대기실에서 준비 완료(True)나 준비 취소(False) (S-067).
+
+    방이 가득 차고 모두 준비 완료면 판이 시작된다. 판 안의 ready(Ready)와는 다른 메시지다.
+    """
+
+    type: ClassVar[str] = "room_ready"
+    ready: bool
+
+
+@dataclass(frozen=True)
+class RoomSettings:
+    """커스텀 방의 판 설정 바꾸기 (S-067). 방장만 보낼 수 있다.
+
+    호스트는 값을 고를 수 있는 값으로 다시 맞추고(match_settings.clamp), 바뀌면 모두의 준비를 푼다.
+    """
+
+    type: ClassVar[str] = "room_settings"
+    settings: MatchSettings
 
 
 @dataclass(frozen=True)
@@ -326,6 +349,7 @@ class MatchStart:
     turn_player: int
     teams: tuple[int, ...] = ()      # 탱크별 팀 번호 (S-032). 비어 있으면 개인전 (모두 자기 팀)
     friendly_fire: bool = True       # 아군 피해 여부 (팀전에서만 의미 있음)
+    settings: MatchSettings = DEFAULT_SETTINGS   # 판 설정 (S-067): 턴 시간, 비용 한도, 연료, 체력
 
 
 @dataclass(frozen=True)
@@ -552,7 +576,8 @@ class Reward:
 class RoomInfo:
     """커스텀 방 안내 (S-034). 방을 만들거나 누가 들어오고 나갈 때 방 안 모두에게 보낸다.
 
-    메시지 type 이름은 room. 정원이 차면 판이 바로 시작된다 (match_start).
+    메시지 type 이름은 room. 정원이 차고 모두 준비 완료(room_ready)면 판이 시작된다 (S-067).
+    방장이 설정(room_settings)을 바꿀 때도 보낸다.
     """
 
     type: ClassVar[str] = "room"
@@ -562,6 +587,11 @@ class RoomInfo:
     capacity: int
     owner: str
     friendly_fire: bool = True
+    # 아래는 S-067 (준비 완료와 판 설정)
+    ready: tuple[bool, ...] = ()               # members와 같은 순서로 준비 완료 여부
+    settings: MatchSettings = DEFAULT_SETTINGS  # 방장이 고른 판 설정
+    auto_level: int = 1                        # 설정 레벨이 '자동'일 때 판 레벨 (참가자 중 가장 낮은 레벨)
+    max_level: int = 5                         # 고를 수 있는 가장 높은 레벨 (참가자 모두가 연 레벨)
 
 
 @dataclass(frozen=True)
@@ -599,7 +629,7 @@ Event = Union[MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired, MatchO
               ModuleState, ItemsUpdate]
 
 ClientMessage = Union[Hello, Ready, Drive, Aim, Turret, Repair, Fire, FlightDone, Ping, StatsRequest, HistoryRequest,
-                      Signup, Login, ProfileUpdate, DevSetLevel, DebugRequest]
+                      Signup, Login, ProfileUpdate, DevSetLevel, DebugRequest, RoomReady, RoomSettings]
 HostMessage = Union[
     Welcome, MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired,
     MatchOver, Pong, ErrorMsg, Profile, Stats, QueueStatus, Reward, History, Account, RoomInfo, PlayerLeft,
