@@ -79,7 +79,8 @@ def main() -> int:
     for other, winner in (("charlie", "alpha"), ("delta", "delta"), ("charlie", None)):
         mid = store.start_match(7, 1, [ids["alpha"], ids[other]], "v")
         store.end_match(mid, ids[winner] if winner else None, "hp", {ids["alpha"]: 0, ids[other]: 0})
-    # bravo는 아래에서 개발자 모드로 레벨 2로 올린다 → 온라인 판은 레벨 2 (t**2 사용 가능)
+    # bravo는 레벨 2로 둔다 → 온라인 판은 레벨 2 (t**2 사용 가능)
+    store.set_xp("bravo", 150)
     store.flush()
     loop = asyncio.new_event_loop()
     holder = {}
@@ -89,7 +90,7 @@ def main() -> int:
         asyncio.set_event_loop(loop)
 
         async def go():
-            h = Host(port=0, bind="127.0.0.1", store=store, keep=True, dev_key="devkey")
+            h = Host(port=0, bind="127.0.0.1", store=store, keep=True, debug_port=None)
             await h.start()
             holder["host"] = h
             ready.set()
@@ -133,7 +134,6 @@ def main() -> int:
             time.sleep(0.01)
         step(3)
 
-    shell.dev = True           # 개발자 모드 입구를 보이게 (TANK_DEV=1과 같음)
 
     # 1. 로그인 없이 시작: 계정 화면 → 나중에 → 홈 → 매칭 화면은 로그인 요청
     step(10)
@@ -187,27 +187,35 @@ def main() -> int:
     assert shell.history.intro == "formula sniper" and shell.history.color == 2 and cfg.color == 2
     shot("05_profile")
 
-    # 4. 개발자 모드: bravo를 레벨 2로
+    # 4. 개발자 모드 (S-061): 개발자 표시가 꺼진 계정은 입구가 없고, 호스트도 거절한다
+    assert not shell.dev
     m.open("dev")
     step(2)
-    m.nick_field.text = "bravo"
-    m._dev_fill(150)
-    m.key_field.text = "wrong"
-    m.dev_apply()
+    assert m.page == "home", "개발자가 아닌데 개발자 모드가 열렸다"
+    store.set_dev("alpha", True)          # DB에서 켠다 (main.py dev alpha on과 같음)
+    v0 = shell.history_version
+    shell.refresh_history(force=True)
+    wait_until(lambda: shell.dev and not shell._fetching)
+    assert shell.dev, "DB에서 켰는데 개발자 모드 입구가 안 보인다"
+    m.open("dev")
+    step(2)
+    assert m.page == "dev"
+    m.dev_apply(4)
     wait_until(lambda: not m.busy)
-    assert "열쇠" in m.edit_status.text, m.edit_status.text
-    m.key_field.text = "devkey"
-    m.dev_apply()
-    wait_until(lambda: not m.busy)
-    assert "bravo" in m.edit_status.text and "Lv 2" in m.edit_status.text, m.edit_status.text
+    assert "Lv 4" in m.edit_status.text and cfg.xp == 750, (m.edit_status.text, cfg.xp)
     shot("06_dev")
-    assert store.history("bravo").xp == 150
+    assert store.history("alpha").xp == 750
+    # 되돌린다: 아래 확인은 alpha 레벨 2(200 XP)를 가정한다
+    store.set_xp("alpha", 200)
+    store.set_dev("alpha", False)
+    shell.refresh_history(force=True)
+    wait_until(lambda: not shell.dev and not shell._fetching and cfg.xp == 200)
+    assert not shell.dev and cfg.xp == 200
 
     m.back()
     step(3)
     assert m.page == "home"
     shot("07_home")
-    shell.dev = False          # 개발자 모드는 로컬 레벨도 모두 열므로 아래 잠김 확인 전에 끈다
     for page in ("history", "dex", "settings", "local"):
         m.open(page)
         step(3)

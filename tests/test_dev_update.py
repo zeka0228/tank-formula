@@ -64,14 +64,6 @@ def push_change(dev, name, text, msg="change"):
     return git(dev, "rev-parse", "HEAD")
 
 
-def test_dev_mode_flag():
-    """TANK_DEV가 1/true/yes/on일 때만 개발 모드."""
-    assert dev_update.is_dev_mode({"TANK_DEV": "1"})
-    assert dev_update.is_dev_mode({"TANK_DEV": "On"})
-    assert not dev_update.is_dev_mode({"TANK_DEV": "0"})
-    assert not dev_update.is_dev_mode({})
-
-
 def test_pulls_new_commit_and_asks_restart(repos):
     """원격에 새 커밋이 있으면 받아 적용하고 다시 켜라고 한다. requirements가 그대로면 pip은 안 부른다."""
     _, user, dev = repos

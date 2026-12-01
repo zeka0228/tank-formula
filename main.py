@@ -53,13 +53,13 @@ def build_parser() -> argparse.ArgumentParser:
     host.add_argument("--bind", default="0.0.0.0", help="받을 주소 (기본 모든 주소)")
     host.add_argument("--keep", action="store_true",
                       help="판이 끝나도 끄지 않고 계속 매칭한다 (방 여러 개 동시 진행)")
-    host.add_argument("--dev-key", default=None,
-                      help="개발자 모드 열쇠. 주면 메인 화면 개발자 페이지에서 경험치를 바꿀 수 있다 "
-                           "(없으면 환경 변수 TANK_DEV_KEY, 그것도 없으면 끔)")
+    host.add_argument("--debug-key", default=None,
+                      help="디버그 창 열쇠. --debug-bind가 루프백 밖일 때만 필요 (없으면 환경 변수 TANK_DEBUG_KEY). "
+                           "개발자 모드와는 상관없다: 개발자 모드는 DB의 개발자 계정으로만 연다 (S-061)")
     host.add_argument("--debug-port", type=int, default=None,
                       help="디버그 창(로그, DB, 네트워크 현황)을 이 포트에 연다. 예: 7780 (없으면 열지 않음)")
     host.add_argument("--debug-bind", default="127.0.0.1",
-                      help="디버그 창 주소 (기본 127.0.0.1, 같은 PC만). 다른 주소면 --dev-key가 필요")
+                      help="디버그 창 주소 (기본 127.0.0.1, 같은 PC만). 다른 주소면 --debug-key가 필요")
 
     join = sub.add_parser("join", help="호스트에 접속")
     join.add_argument("ip", help="호스트 주소")
@@ -88,6 +88,12 @@ def build_parser() -> argparse.ArgumentParser:
     xp.add_argument("nickname", help="닉네임")
     xp.add_argument("amount", type=int, help="더할 경험치 (음수면 뺌)")
     xp.add_argument("--db", default="data/tank.db", help="SQLite 파일 경로")
+
+    # 개발자 계정 켜고 끄기 (S-061). 개발자 모드에 들어가는 길은 DB의 이 표시(players.role) 하나뿐이다
+    dev = sub.add_parser("dev", help="관리용: 계정의 개발자 표시를 켜거나 끈다 (호스트를 끈 상태에서)")
+    dev.add_argument("nickname", help="닉네임")
+    dev.add_argument("switch", nargs="?", choices=("on", "off"), default=None, help="on 또는 off (없으면 지금 값만 출력)")
+    dev.add_argument("--db", default="data/tank.db", help="SQLite 파일 경로 (로컬 서버는 data/local.db)")
     return parser
 
 
@@ -125,7 +131,7 @@ def run_host_mode(args: argparse.Namespace) -> int:
     """host: 화면 없는 호스트 서버를 띄운다. ursina 없이 돈다 (EC2용). 담당: 에이전트 E."""
     from net.host import run_host
     run_host(args.port, args.db, level_id=args.level, seed=args.seed, players=args.players,
-             bind=args.bind, keep=args.keep, dev_key=args.dev_key or os.environ.get("TANK_DEV_KEY") or None,
+             bind=args.bind, keep=args.keep, debug_key=args.debug_key or os.environ.get("TANK_DEBUG_KEY") or None,
              debug_port=args.debug_port, debug_bind=args.debug_bind)
     return 0
 
@@ -206,6 +212,28 @@ def run_xp_mode(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_dev_mode(args: argparse.Namespace) -> int:
+    """dev: 계정의 개발자 표시를 보거나 켜고 끈다 (S-061)."""
+    from net.db import ROLE_DEV, Store
+
+    if not Path(args.db).exists():
+        print(f"DB 파일이 없습니다: {args.db}")
+        return 1
+    with Store(args.db) as store:
+        if args.switch is not None:
+            try:
+                store.set_dev(args.nickname, args.switch == "on")
+            except ValueError as exc:
+                print(f"바꿀 수 없습니다: {exc}")
+                return 1
+        role = store.role(args.nickname)
+    if not role:
+        print(f"없는 닉네임입니다: {args.nickname}")
+        return 1
+    print(f"{args.nickname}: 개발자 {'켜짐' if role == ROLE_DEV else '꺼짐'}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """인자를 읽어 모드별로 실행한다. 종료 코드를 돌려준다."""
     args = build_parser().parse_args(argv)
@@ -223,6 +251,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_ping_mode(args)
     if args.mode == "xp":
         return run_xp_mode(args)
+    if args.mode == "dev":
+        return run_dev_mode(args)
     if args.mode == "debug":
         return run_debug_mode(args)
     print(f"'{args.mode}' 모드는 아직 구현 안 됨")

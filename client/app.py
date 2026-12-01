@@ -418,7 +418,7 @@ class GameClient(Entity):
 
     def __init__(self, session: Session, my_id: int | None = None, show_fps: bool = False,
                  audio_player=None, on_exit=None, on_again=None, replay: Sequence = (), on_reward=None,
-                 save_formulas: bool = False):
+                 save_formulas: bool = False, dev_tools: bool = False):
         super().__init__()
         self.session = session
         self.my_id = my_id
@@ -492,9 +492,8 @@ class GameClient(Entity):
         self.fps_text = Text("", parent=camera.ui, position=(window.aspect_ratio / 2 - 0.3, -0.22), scale=0.6,
                              enabled=show_fps)
 
-        # 개발 모드(TANK_DEV=1)에서만 자동 업데이트 버튼
-        from client import dev_update
-        self.dev_panel = DevUpdatePanel() if dev_update.is_dev_mode() else None
+        # 개발자 계정(S-061)으로 들어왔을 때만 자동 업데이트 버튼 (dev_tools는 메인 화면이 넘긴다)
+        self.dev_panel = DevUpdatePanel() if dev_tools else None
 
         session.on_event(self.on_event)
         state = self._state()

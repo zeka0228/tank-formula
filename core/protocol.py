@@ -268,13 +268,18 @@ class ProfileUpdate:
 
 
 @dataclass(frozen=True)
-class DevSetXp:
-    """개발자 모드: 아무 플레이어의 경험치를 정한다 (S-030). 호스트를 --dev-key로 띄웠을 때만 받는다."""
+class DevSetLevel:
+    """개발자 모드: 로그인한 개발자 계정이 자기 레벨을 1~5로 정한다 (S-061). hello 없이 보낸다.
 
-    type: ClassVar[str] = "dev_set_xp"
-    target: str
-    xp: int
-    dev_key: str
+    호스트는 클라이언트를 믿지 않고 DB에서 session이 맞는지, 그 계정의 역할(players.role)이 'dev'인지 확인한다.
+    성공하면 account {ok, xp}: xp는 그 레벨이 시작되는 누적 경험치.
+    (예전의 열쇠 방식 dev_set_xp는 S-061에서 없앴다.)
+    """
+
+    type: ClassVar[str] = "dev_set_level"
+    nickname: str
+    session: str
+    level: int
 
 
 # ---------------------------------------------------------------------------
@@ -456,14 +461,15 @@ class History:
     has_account: bool = False    # 비밀번호가 있는 계정인지 (S-030)
     mmr: int = 1500              # MMR (TrueSkill mu, S-034)
     mmr_sigma: int = 500         # 불확실도. 300보다 크면 배치 중
+    dev: bool = False            # 개발자 계정인지 (S-061, players.role = 'dev'). 클라이언트는 개발자 모드 입구 표시에만 쓴다
 
 
 @dataclass(frozen=True)
 class Account:
-    """signup, login, profile_update, dev_set_xp의 응답 (S-030).
+    """signup, login, profile_update, dev_set_level의 응답 (S-030, S-061).
 
     action은 요청 type. ok가 False면 code와 message에 이유. session은 signup, login에서만 (그 밖에는 "").
-    nickname은 바뀐 뒤의 닉네임, xp는 dev_set_xp에서 정한 값 (그 밖에는 -1).
+    nickname은 바뀐 뒤의 닉네임, xp는 dev_set_level에서 정한 경험치 (그 밖에는 -1).
     """
 
     type: ClassVar[str] = "account"
@@ -558,7 +564,7 @@ Event = Union[MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired, MatchO
               ModuleState, ItemsUpdate]
 
 ClientMessage = Union[Hello, Ready, Drive, Aim, Turret, Repair, Fire, FlightDone, Ping, StatsRequest, HistoryRequest,
-                      Signup, Login, ProfileUpdate, DevSetXp]
+                      Signup, Login, ProfileUpdate, DevSetLevel]
 HostMessage = Union[
     Welcome, MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired,
     MatchOver, Pong, ErrorMsg, Profile, Stats, QueueStatus, Reward, History, Account, RoomInfo, PlayerLeft,

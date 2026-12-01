@@ -162,7 +162,7 @@ def server_text(cfg: "ClientConfig", dev: bool = False) -> str:
     """플레이어에게 보여 줄 접속 서버 이름 (S-055).
 
     주소는 게임이 server.json과 EC2 응답 확인으로 정하므로(S-051) 플레이어가 고칠 일이 없다.
-    그래서 화면에는 서버 종류만 보이고, IP와 포트는 개발 모드(TANK_DEV=1)에서만 붙인다.
+    그래서 화면에는 서버 종류만 보이고, IP와 포트는 개발자 계정으로 로그인했을 때(S-061)만 붙인다.
     """
     kind = cfg.target or ("local" if cfg.host.strip().lower() in LOOPBACK else "ec2")
     name = TARGET_NAMES[kind]

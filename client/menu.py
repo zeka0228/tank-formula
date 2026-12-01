@@ -15,7 +15,7 @@
         ├─ 프로필 편집                ─ 닉네임, 한 줄 소개, 프로필 색, 비밀번호 (호스트 DB에 저장)
         ├─ 설정                       ─ 소리, 배경 음악 고르기, 음량, FPS
         ├─ 계정                       ─ 로그인 / 회원가입 (호스트 주소 포함), 로그아웃 (S-030)
-        └─ 개발자 모드 (TANK_DEV=1)   ─ 아무 플레이어의 경험치·레벨 정하기 (호스트 --dev-key 필요)
+        └─ 개발자 모드 (개발자 계정)  ─ 내 레벨을 1~5로 정하기 (DB에 개발자 표시가 켜진 계정만, S-061)
 
 프로필과 대전 기록은 호스트 DB에서 온다. 매칭 대기열에 들어가지 않는 조회 전용 연결
 (history_request)을 별도 스레드에서 보내고, 받은 값은 Shell.history에 둔다.
@@ -413,7 +413,7 @@ class MainMenu(Entity):
                     on_click=self.logout if self.logged_in else (lambda: self.open("account")), primary=False,
                     text_scale=0.8)
         if self.shell.dev:
-            # TANK_DEV=1일 때만 보이는 개발자 모드 입구
+            # 로그인한 계정이 개발자 계정일 때만 보이는 개발자 모드 입구 (S-061, 호스트 DB의 players.role)
             make_button(root, "개발자 모드", cx + 410, 900 - 60, 180, 46, on_click=lambda: self.open("dev"),
                         col=theme.PURPLE_TEXT, text_scale=0.8)
 
@@ -1078,47 +1078,48 @@ class MainMenu(Entity):
         self.cfg.session = ""
         self.cfg.save()
         self.shell.history = None
+        self.shell.dev = False           # 개발자 모드는 로그인한 개발자 계정에만 (S-061)
         self.notice_text = notice
         self._refresh_header()
         self.account_mode = "login"
         self.open("account")
 
-    # 개발자 모드 (TANK_DEV=1) -----------------------------------------------------------
+    # 개발자 모드 (개발자 계정, S-061) ---------------------------------------------------
     def _page_dev(self, root) -> None:
-        """아무 플레이어의 경험치를 정한다 (S-030). 호스트를 --dev-key로 띄웠을 때만 받아들여진다."""
+        """개발자 계정이 자기 레벨을 1~5로 정한다.
+
+        입구는 호스트가 history에 dev=True를 줄 때만 보이지만, 그것은 화면 표시일 뿐이다.
+        실제로 바꿀지는 호스트가 DB에서 세션과 역할(players.role = 'dev')을 확인해 정한다.
+        """
         x = 48 + 40
         cfg = self.cfg
-        label(root, f"호스트 {cfg.host}:{cfg.port} 의 DB를 바로 바꿉니다. 시연 준비와 테스트용입니다.", x, TOP + 110,
-              scale=0.72, col=theme.TEXT_SUB)
-        label(root, "대상 닉네임", x, TOP + 170, scale=0.72)
-        self.nick_field = self._field(root, x, TOP + 210, mm.NICK_CHARS, cfg.nickname, on_submit=self.dev_apply)
-        label(root, "경험치 (0~99999)", x, TOP + 266, scale=0.72)
-        self.xp_field = self._field(root, x, TOP + 306, "0123456789", str(cfg.xp), w=240, on_submit=self.dev_apply)
+        label(root, f"{cfg.nickname} 계정의 레벨을 바로 정합니다. 시연 준비와 테스트용입니다 "
+                    f"({mm.server_text(cfg, True)} DB에 저장).", x, TOP + 110, scale=0.72, col=theme.TEXT_SUB)
+        self.dev_now = label(root, "", x, TOP + 170, scale=0.9)
+        self._dev_show_level()
+        label(root, "정할 레벨 (그 레벨이 시작되는 경험치로 맞춥니다. 매칭과 로컬 대전, 도감이 이 레벨을 따릅니다)",
+              x, TOP + 230, scale=0.66, col=theme.TEXT_SUB)
         for i, need in enumerate(progression.LEVEL_XP):
-            lv = i + 1
-            make_button(root, f"Lv{lv}", x + 320 + i * 96, TOP + 306, 86, 48,
-                        on_click=(lambda v=need: self._dev_fill(v)), primary=False, text_scale=0.85)
-        label(root, "개발자 열쇠 (호스트 --dev-key, 환경 변수 TANK_DEV_KEY면 자동으로 채움)", x, TOP + 362, scale=0.72)
-        self.key_field = self._field(root, x, TOP + 402, mm.PASSWORD_CHARS, os.environ.get("TANK_DEV_KEY", ""),
-                                     hide=True, on_submit=self.dev_apply)
-        self.edit_status = label(root, "", x, TOP + 462, scale=0.75, col=theme.TEXT_SUB)
-        make_button(root, "적용", x + 110, TOP + 540, 220, 64, on_click=self.dev_apply, text_scale=1.1)
+            lv = progression.MIN_LEVEL + i
+            make_button(root, f"Lv{lv}", x + 60 + i * 140, TOP + 300, 120, 72,
+                        on_click=(lambda v=lv: self.dev_apply(v)), primary=(lv == cfg.level), text_scale=1.1)
+            label(root, f"경험치 {need}", x + 60 + i * 140, TOP + 356, scale=0.58, col=theme.TEXT_SUB,
+                  origin=(0, 0))
+        self.edit_status = label(root, "", x, TOP + 420, scale=0.75, col=theme.TEXT_SUB)
+        label(root, "개발자 표시는 호스트 DB에서만 켜고 끕니다: python -X utf8 -I main.py dev 닉네임 on|off --db <DB 파일>",
+              x, TOP + 480, scale=0.58, col=theme.TEXT_SUB)
 
-    def _dev_fill(self, xp: int) -> None:
-        self.xp_field.text = str(xp)
+    def _dev_show_level(self) -> None:
+        self.dev_now.text = f"지금: {mm.level_title(self.cfg.level)} · 경험치 {self.cfg.xp}"
 
-    def dev_apply(self) -> None:
-        from core.protocol import DevSetXp
+    def dev_apply(self, level: int) -> None:
+        """레벨 버튼: 호스트에 dev_set_level을 보낸다."""
+        from core.protocol import DevSetLevel
         if self.busy:
-            return
-        target = self.nick_field.text.strip()
-        xp = mm.parse_xp(self.xp_field.text)
-        if not target or xp is None:
-            self._say("닉네임과 경험치(0~99999)를 확인해 주세요")
             return
         self._say("호스트에 보내는 중…", wait=True)
         self.busy = True
-        self.shell.account(DevSetXp(target, xp, self.key_field.text), self._dev_done)
+        self.shell.account(DevSetLevel(self.cfg.nickname, self.cfg.session, level), self._dev_done)
 
     def _dev_done(self, res) -> None:
         self.busy = False
@@ -1128,13 +1129,14 @@ class MainMenu(Entity):
         if not res.ok:
             self._say(res.message or res.code)
             return
-        lv = progression.level_for_xp(res.xp)
-        self._say(f"{res.nickname}: 경험치 {res.xp} ({mm.level_title(lv)})", ok=True)
-        if res.nickname == self.cfg.nickname:
-            self.cfg.xp = res.xp
-            self.cfg.save()
-            self._refresh_header()
-            self.shell.refresh_history(force=True)
+        self.cfg.xp = res.xp
+        self.cfg.save()
+        self._say(f"{mm.level_title(self.cfg.level)}로 바꿨습니다 (경험치 {res.xp})", ok=True)
+        if self.page == "dev":
+            self.open("dev", sound=False)      # 버튼 강조를 새 레벨로
+            self._say(f"{mm.level_title(self.cfg.level)}로 바꿨습니다 (경험치 {res.xp})", ok=True)
+        self._refresh_header()
+        self.shell.refresh_history(force=True)
 
     # 퀵슬롯 등록 (S-049) -------------------------------------------------------------
     def _page_slots(self, root) -> None:
@@ -1419,7 +1421,6 @@ class Shell(Entity):
         local_server: 이 프로세스가 띄운 net.endpoint.LocalServer. 창을 닫을 때 멈춘다.
         """
         super().__init__(eternal=True)
-        from client import dev_update
         self.cfg = cfg if cfg is not None else mm.ClientConfig.load()
         self.target = target
         self.local_server = local_server
@@ -1431,7 +1432,8 @@ class Shell(Entity):
                 notice = target.reason
                 if local_server is not None and local_server.error:
                     notice = f"{target.reason}. {local_server.error} (로컬 대전은 할 수 있습니다)"
-        self.dev = dev_update.is_dev_mode()
+        # 개발자 모드 (S-061): 로그인한 계정이 호스트 DB에서 개발자 계정일 때만 True. history를 받으면 정해진다
+        self.dev = False
         self.audio = audio.AudioPlayer()
         if self.cfg.muted and not self.audio.muted:
             self.audio.toggle_mute()
@@ -1523,6 +1525,11 @@ class Shell(Entity):
         self._fetching = False
         if kind == "ok" and value.nickname == self.cfg.nickname:
             self.history = value
+            dev = bool(value.found and value.dev and self.cfg.session)
+            if dev != self.dev:
+                self.dev = dev
+                if isinstance(self.view, MainMenu) and self.view.page == "home":
+                    self.view.open("home", sound=False)   # 개발자 모드 입구를 보이거나 숨긴다
             if value.found and (value.xp, value.color, value.mmr) != (self.cfg.xp, self.cfg.color, self.cfg.mmr):
                 self.cfg.xp = value.xp   # 호스트 DB가 원본
                 self.cfg.color = value.color
@@ -1576,7 +1583,8 @@ class Shell(Entity):
         session = LocalSession(seed=seed, level_id=level, names=["1P", "2P"])
         self.session = session
         self.view = GameClient(session, None, show_fps=self.cfg.show_fps, audio_player=self.audio, save_formulas=True,
-                               on_exit=self._game_exit, on_again=lambda: self.start_local(level))
+                               on_exit=self._game_exit, on_again=lambda: self.start_local(level),
+                               dev_tools=self.dev)
 
     def start_online(self, session, events: list) -> None:
         self._later(lambda: self._run_online(session, events))
@@ -1586,7 +1594,7 @@ class Shell(Entity):
         self._clear()
         self.session = session
         self.view = GameClient(session, session.my_id, show_fps=self.cfg.show_fps, audio_player=self.audio, save_formulas=True,
-                               on_exit=self._game_exit, replay=events, on_reward=self._reward)
+                               on_exit=self._game_exit, replay=events, on_reward=self._reward, dev_tools=self.dev)
 
     def _game_exit(self) -> None:
         """게임 화면에서 나가면 홈으로. 온라인 판이었으면 기록을 새로 받는다."""

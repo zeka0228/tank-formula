@@ -18,6 +18,8 @@ import urllib.request
 
 import pytest
 
+from net.db import DEV_ACCOUNTS
+
 from net import debug
 from net.db import Store, apply_migrations
 from net.host import NetCounters
@@ -80,7 +82,9 @@ def test_host_debug_server_shows_everything(host_factory, sessions, tmp_path):  
         assert d["available"] and d["counts"]["matches"] == 1 and d["counts"]["shots"] >= 1
         (m,) = d["recent_matches"]
         assert m["ended_at"] and m["end_reason"] == "hp" and len(m["players"]) == 2
-        assert {p["nickname"] for p in d["players"]} == {"에이", "비이"}
+        # 심어 둔 개발자 계정(S-061, net/db.DEV_ACCOUNTS)은 판을 하지 않은 계정으로 함께 보인다
+        dev_nicks = {n for n, _ in DEV_ACCOUNTS}
+        assert {p["nickname"] for p in d["players"]} - dev_nicks == {"에이", "비이"}
         assert all(p["mmr"] is not None for p in d["players"])
         assert d["store"]["queue"] >= 0 and d["schema_version"] >= 4
         kinds = {k["kind"] for k in d["log_kinds"]}
@@ -132,7 +136,7 @@ def test_non_loopback_needs_key(host_factory):  # noqa: F811
     with pytest.raises(ValueError):
         asyncio.run(try_start())
 
-    h = host_factory(debug_port=0, debug_bind="0.0.0.0", dev_key="열쇠")
+    h = host_factory(debug_port=0, debug_bind="0.0.0.0", debug_key="열쇠")
     base = f"http://127.0.0.1:{h.host.debug_port}"
     assert get(base + "/api/net")[0] == 403
     assert get(base + "/api/net?key=wrong")[0] == 403
