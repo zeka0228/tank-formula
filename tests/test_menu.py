@@ -373,3 +373,26 @@ def test_dev_players_model():
     assert m.dev_page_text(0, 10, 41) == "1~10 / 전체 41명"
     assert m.dev_page_text(40, 1, 41) == "41~41 / 전체 41명"
     assert m.dev_page_text(0, 0, 0) == "찾은 플레이어 없음"
+
+
+def test_leave_reason():
+    """상대가 나가서 끝난 판의 결과 창 사유 (S-074)."""
+    # 1대1: 상대(1)가 나가 내가(0) 이김
+    assert mm.leave_reason({1}, 0, 0) == "상대방이 나갔습니다"
+    # 나간 사람이 없거나, 무승부거나, 핫시트(my_id None)면 사유 없음
+    assert mm.leave_reason(set(), 0, 0) == ""
+    assert mm.leave_reason({1}, None, 0) == ""
+    assert mm.leave_reason({1}, 0, None) == ""
+    # 4인 개인전: 마지막 남은 상대가 나가 1등
+    assert mm.leave_reason({3}, 2, 2) == "상대방이 나갔습니다"
+    # 4인 개인전: 내가 진 판에서 남이 나간 것은 내 사유가 아님
+    assert mm.leave_reason({3}, 2, 0) == ""
+    # 2대2: 팀 (0,0,1,1). 상대 팀 마지막 사람이 나가 우리 팀 승리
+    teams = (0, 0, 1, 1)
+    assert mm.leave_reason({3}, 0, 1, teams) == "상대 팀이 나갔습니다"
+    # 2대2: 내 팀원이 나가 우리 팀 패배
+    assert mm.leave_reason({1}, 2, 0, teams) == "팀원이 나갔습니다"
+    # 2대2: 진 팀의 다른 사람(3) 입장에서도 팀원(2)이 나간 것
+    assert mm.leave_reason({2}, 0, 3, teams) == "팀원이 나갔습니다"
+    # 2대2: 나 자신이 나간 기록은 팀원 탓이 아님 (나간 사람은 결과 창을 보지 않지만 안전하게)
+    assert mm.leave_reason({3}, 0, 3, teams) == ""
