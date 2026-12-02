@@ -319,3 +319,24 @@ def test_tool_reads_while_store_open(tmp_path, capsys):
         assert tool.main([path, "--format", "jsonl"]) == 0
         s.log_event("b")
     assert '"kind": "a"' in capsys.readouterr().out
+
+
+def test_item_pickup_log_does_not_crash(tmp_path):
+    """B-027: 아이템을 주우면 _log("item_pickup", kind=...)가 _log의 kind 인자와 겹쳐 TypeError로
+    그 플레이어 연결 처리가 죽었다. 부하 테스트(Q-033) 호스트 로그에서 발견. 이제 item_kind로 남긴다."""
+    from core import rules
+    from core.items import ItemDrop, ItemPickup
+    from core.protocol import ItemsUpdate
+    from net.host import Host, Room, Slot
+
+    st = Store(str(tmp_path / "t.db"))
+    host = Host(port=0, store=st)
+    a, b = Slot(id=0, name="aa", token="x"), Slot(id=1, name="bb", token="y")
+    room = Room([a, b], 1)
+    room.state, _ = rules.new_match(1, 1, ["aa", "bb"])
+    pick = ItemPickup(0, 3, "heal", (0.0, 0.0, 0.0), 90, 0)
+    drop = ItemDrop(4, "boost", (1.0, 0.0, 1.0))
+    host._log_events(room, [ItemsUpdate((drop,), (0, 0), (4,), pick)], None)
+    st.close()
+    rows = [r for r in _raw_rows(str(tmp_path / "t.db")) if r[0] == "item_pickup"]
+    assert rows and json.loads(rows[0][-1])["item_kind"] == "heal"
