@@ -260,6 +260,142 @@ class AiSession(LocalSession):
 
 
 # ---------------------------------------------------------------------------
+# DemoSession (시연 게임, S-078)
+# ---------------------------------------------------------------------------
+
+
+class DemoSession(AiSession):
+    """발표용 시연 게임: 대본(core.demo.SCRIPT)대로 도는 AI 대전 (S-078).
+
+    - 판: 대본의 seed, 레벨 5, 대본 체력. AI가 먼저 쏜다.
+    - AI 차례: 계획을 세우지 않고 대본의 이동, 포신 각, 식을 그대로 BotPlan으로 만들어 AiSession과 같은 속도로 보낸다.
+    - 내 차례: 차례가 오면 내 탱크도 대본대로 움직이고 차체를 돌린다. 그동안과 그 뒤에도 사람의 이동(WASD),
+      차체·포탑 돌리기는 받지 않는다 (미리 계산한 식이 맞으려면 위치와 방향이 대본과 같아야 해서).
+      다 움직인 뒤에만 발사를 받고, demo_hint()가 그 라운드의 식을 돌려준다 (화면이 회색 예시로 띄움).
+    - 수리(R)는 언제나 받는다. 라운드 4에 AI가 포신을 부순 뒤 사람이 직접 고치는 것이 시연 순서다.
+    - 대본이 끝난 뒤(라운드 6부터, 사람이 다른 식을 쏴서 판이 길어진 경우)는 보통 AI 대전(어려움)처럼 돈다.
+    """
+
+    START_PAUSE = 0.9        # 내 차례가 시작되고 움직이기 전 잠깐 (차례 알림 글이 보이는 동안)
+    YAW_STEPS = 6            # 차체를 돌릴 때 나눠 보내는 Aim 수 (한 번에 휙 돌지 않게)
+    YAW_TIME = 0.6           # 그동안 걸리는 시간 (초)
+
+    def __init__(self, player_name: str = "플레이어", clock: Callable[[], float] | None = None,
+                 threaded: bool = True, script=None):
+        from core import demo
+
+        self.script = script or demo.SCRIPT
+        super().__init__(seed=self.script.seed, level_id=demo.LEVEL, difficulty="hard", player_name=player_name,
+                         clock=clock, threaded=threaded)
+        # AiSession이 만든 판을 시연 판(대본 체력, 긴 턴 시간, AI 먼저)으로 바꿔 끼운다
+        self.names = [player_name or "플레이어", "AI"]
+        self._state = demo.new_state(self.script, self.names)
+        self._my_queue: list[tuple[float, Command]] = []
+        self._my_planned = 0                # 내 대본 이동을 시작한 턴 번호
+        self._my_ready = 0                  # 내 대본 이동을 마친 턴 번호 (이 턴에는 발사와 예시를 받는다)
+        self._apply(Ready(self.BOT_ID), self._clock())
+
+    @property
+    def is_demo(self) -> bool:
+        """화면이 시연 게임인지 알 때 쓴다 (회색 예시를 대본 식으로)."""
+        return True
+
+    def _script_turn(self, st: GameState | None = None):
+        from core import demo
+        st = st or self._state
+        return demo.turn_script(self.script, st) if st.phase in ("aim", "flying") else None
+
+    def demo_hint(self) -> dict[str, str] | None:
+        """지금 보여 줄 회색 예시 식. 내 차례이고 대본 이동을 마쳤을 때만, 아니면 None."""
+        from core import demo
+        st = self._state
+        if st.phase != "aim" or st.turn_player != self.HUMAN_ID or self._my_ready != st.turn_no:
+            return None
+        ts = self._script_turn(st)
+        return demo.hint_texts(ts) if ts is not None else None
+
+    def demo_round(self) -> int:
+        """지금 라운드 (1~5가 대본, 그 뒤는 6 이상)."""
+        from core import demo
+        return demo.round_of(self._state.turn_no)
+
+    def send(self, cmd: Command, now: float | None = None) -> None:
+        """사람의 Command. 대본 동안 이동, 차체·포탑 돌리기는 버리고, 대본 이동이 끝나기 전 발사도 버린다."""
+        st = self._state
+        pid = getattr(cmd, "player_id", self.HUMAN_ID)
+        if pid == self.HUMAN_ID and self._script_turn(st) is not None:
+            if isinstance(cmd, (Drive, Aim, Turret)):
+                return
+            if isinstance(cmd, Fire) and self._my_ready != st.turn_no:
+                return
+        super().send(cmd, now)
+
+    def tick(self, now: float | None = None) -> None:
+        if now is None:
+            now = self._clock()
+        super().tick(now)
+        self._my_step(now)
+
+    # AI 차례: 대본을 계획으로 ---------------------------------------------------------
+    def _start_plan(self, st: GameState, now: float) -> None:
+        from core import ai, demo
+
+        ts = self._script_turn(st)
+        if ts is None:
+            super()._start_plan(st, now)      # 대본이 끝났으면 보통 AI
+            return
+        self._planned_turn = st.turn_no
+        self._queue = []
+        self._turn_started = now
+        cmds = tuple(demo.move_commands(self.BOT_ID, ts, st.ack_seqs[self.BOT_ID] if st.ack_seqs else 0))
+        plan = ai.BotPlan(cmds, ts.shot, ts.turret, ts.elev, self.HUMAN_ID, 0.0,
+                          f"시연 라운드 {demo.round_of(st.turn_no)}")
+        self._result = (st.turn_no, plan, None)
+
+    # 내 차례: 대본 이동 ----------------------------------------------------------------
+    def _yaw_steps(self, t: float, yaw0: float, yaw1: float) -> list[tuple[float, Command]]:
+        """yaw0에서 yaw1까지 짧은 쪽으로 YAW_STEPS번에 나눠 돌리는 Aim 줄 (마지막 값이 정확히 yaw1)."""
+        d = (yaw1 - yaw0 + 180.0) % 360.0 - 180.0
+        out = []
+        for i in range(1, self.YAW_STEPS + 1):
+            k = i / self.YAW_STEPS
+            yaw = yaw1 if i == self.YAW_STEPS else yaw0 + d * k
+            out.append((t + self.YAW_TIME * k, Aim(self.HUMAN_ID, yaw)))
+        return out
+
+    def _my_step(self, now: float) -> None:
+        from core import demo
+
+        st = self._state
+        if st.phase != "aim" or st.turn_player != self.HUMAN_ID:
+            return
+        ts = self._script_turn(st)
+        if ts is None:
+            return
+        if self._my_planned != st.turn_no:
+            # 대본 이동을 시각이 붙은 Command 줄로: 차체 돌리기(나눠서) → 앞으로 → 쏠 방향으로 차체 돌리기(나눠서)
+            self._my_planned = st.turn_no
+            me = st.tank(self.HUMAN_ID)
+            t = now + self.START_PAUSE
+            queue: list[tuple[float, Command]] = []
+            yaw = me.yaw
+            for cmd in demo.move_commands(self.HUMAN_ID, ts, st.ack_seqs[self.HUMAN_ID] if st.ack_seqs else 0):
+                if isinstance(cmd, Aim):
+                    queue += self._yaw_steps(t, yaw, cmd.yaw)
+                    t += self.YAW_TIME + 0.2
+                    yaw = cmd.yaw
+                else:
+                    t += self.DRIVE_GAP
+                    queue.append((t, cmd))
+            self._my_queue = queue
+        while self._my_queue and self._my_queue[0][0] <= now:
+            _, cmd = self._my_queue.pop(0)
+            self._apply(cmd, now)        # 사람 몫이지만 대본이 보내는 것이라 send의 거름망을 거치지 않는다
+        if not self._my_queue:
+            self._my_ready = st.turn_no
+
+
+# ---------------------------------------------------------------------------
 # RemoteSession (에이전트 E)
 # ---------------------------------------------------------------------------
 # 아래 import는 RemoteSession에서만 쓴다. net은 session을 import하지 않으므로 순환이 없다.

@@ -339,6 +339,9 @@ class FormulaPanel(Entity):
         # 프레임 번호 → (입력칸, 눌린 글자 키들, 실제로 들어온 글자들). B-014 대체 입력용
         self._keys: dict[int, tuple[str, list[str], list[str]]] = {}
         self.level_id = 1
+        # 시연 게임(S-078)이 차례마다 넣는 회색 예시 식. None이면 레벨별 EXAMPLES를 쓴다.
+        # dict면 그 식만 보여 주고 (빈 dict면 아무 예시도 없음), Tab 한 번에 빈 칸 셋을 모두 채운다
+        self.example_override: dict[str, str] | None = None
         # 입력칸 너비: 오른쪽 성분 비용 칸 앞에 퀵슬롯·이전 기록 버튼 줄(130 px)을 두려고 823에서 줄였다 (S-049)
         comp_cost_x = right - 370
         list_btn_x = comp_cost_x - 30 - 65     # 퀵슬롯·이전 기록 버튼 가운데 (px)
@@ -635,17 +638,45 @@ class FormulaPanel(Entity):
         from panda3d.core import ClockObject
         return ClockObject.getGlobalClock().getFrameCount()
 
+    def example(self, comp: str) -> str:
+        """comp 칸의 회색 예시 식. 시연 게임이면 대본 식, 아니면 레벨별 예시."""
+        if self.example_override is not None:
+            return self.example_override.get(comp, "")
+        return example_for(self.level_id, comp)
+
+    def fill_examples(self) -> bool:
+        """시연 게임: 빈 칸 모두에 예시 식을 채운다. 하나라도 채웠으면 True."""
+        filled = False
+        for comp in COMPONENTS:
+            f = self.fields[comp]
+            locked = comp == "z" and not self.z_open()
+            example = self.example(comp)
+            if tab_action(f.text, example, locked) == "fill":
+                f.text = example
+                f.text_field.cursor.x = len(example)
+                f.text_field.cursor.y = 0
+                self._changed(comp)
+                filled = True
+        return filled
+
     def tab_focus(self) -> None:
-        """포커스가 없을 때 Tab: x 칸에 포커스만 준다. 같은 Tab으로 예시까지 채우지 않게 이 프레임을 기록한다."""
+        """포커스가 없을 때 Tab: x 칸에 포커스만 준다. 같은 Tab으로 예시까지 채우지 않게 이 프레임을 기록한다.
+
+        시연 게임(예시 식이 대본에서 옴)이면 포커스 없이 바로 세 칸을 채운다. 그대로 Enter를 누르면 발사된다.
+        """
         self._tab_frame = self._frame()
+        if self.example_override and self.fill_examples():
+            return
         self.focus("x")
 
     def press_tab(self, comp: str) -> None:
         """Tab: 빈 칸에 회색 예시가 보이면 그 식을 채우고, 아니면 다음 칸으로 포커스를 옮긴다."""
         f = self.fields[comp]
         locked = comp == "z" and not self.z_open()
-        example = example_for(self.level_id, comp)
-        if tab_action(f.text, example, locked) == "fill":
+        example = self.example(comp)
+        if self.example_override and tab_action(f.text, example, locked) == "fill":
+            self.fill_examples()        # 시연 게임: 한 번에 세 칸 모두
+        elif tab_action(f.text, example, locked) == "fill":
             f.text = example
             f.text_field.cursor.x = len(example)
             f.text_field.cursor.y = 0
@@ -735,7 +766,7 @@ class FormulaPanel(Entity):
             f.color = theme.FIELD_ACTIVE if f.active else FIELD_COLOR
         for comp, ph in self.placeholders.items():
             locked = comp == "z" and not self.z_open()
-            set_text_if_changed(ph, placeholder_text(example_for(self.level_id, comp), self.fields[comp].text, locked))
+            set_text_if_changed(ph, placeholder_text(self.example(comp), self.fields[comp].text, locked))
         due = self.debouncer.due(self.clock)
         if due:
             self._run_checks(due)
