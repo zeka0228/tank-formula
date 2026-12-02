@@ -341,12 +341,74 @@ def test_party_leave_and_disconnect(social_host):
     assert wait(bob, lambda: last(bob, PartyInfo).members == ())
 
 
+def _make_party(connect, store, a="ann", b="bob"):
+    """a가 파티장, b가 파티원인 파티를 만든다."""
+    _befriend(store, a, b)
+    ca, cb = connect(a), connect(b)
+    ca.send(InviteSend(b, "party"))
+    assert wait(cb, lambda: last(cb, InviteReceived) is not None)
+    cb.send(InviteReply(last(cb, InviteReceived).id, True))
+    assert wait(ca, lambda: last(ca, PartyInfo) is not None and len(last(ca, PartyInfo).members) == 2)
+    return ca, cb
+
+
+def test_party_kick_only_by_leader(social_host):
+    """파티원 내보내기 (S-075): 파티원은 못 하고, 파티장이 하면 파티가 풀리고 내보내진 사람에게 알린다."""
+    from core.protocol import PartyKick
+    h, store, sess, connect = social_host
+    ann, bob = _make_party(connect, store)
+    bob.send(PartyKick("ann"))
+    assert wait(bob, lambda: any(n.action == "party_kick" and not n.ok for n in notices(bob)))
+    ann.send(PartyKick("cid"))
+    assert wait(ann, lambda: any(n.code == "not_member" for n in notices(ann)))
+    ann.send(PartyKick("bob"))
+    assert wait(bob, lambda: last(bob, PartyInfo).members == ())
+    assert wait(ann, lambda: last(ann, PartyInfo).members == ())
+    assert wait(bob, lambda: any("내보냈습니다" in n.message for n in notices(bob)))
+
+
+def test_party_promote_moves_leader(social_host):
+    """파티장 위임 (S-075): 새 파티장이 members 맨 앞에 오고 두 사람 모두 새 PartyInfo를 받는다."""
+    from core.protocol import PartyPromote
+    h, store, sess, connect = social_host
+    ann, bob = _make_party(connect, store)
+    bob.send(PartyPromote("bob"))
+    assert wait(bob, lambda: any(n.code == "not_leader" for n in notices(bob)))
+    ann.send(PartyPromote("bob"))
+    assert wait(ann, lambda: last(ann, PartyInfo).leader == "bob")
+    assert wait(bob, lambda: last(bob, PartyInfo) == PartyInfo(("bob", "ann"), "bob"))
+    # 이제 bob이 파티장: ann은 매칭을 시작하거나 내보낼 수 없고, bob은 다시 넘길 수 있다
+    bob.send(PartyPromote("ann"))
+    assert wait(ann, lambda: last(ann, PartyInfo).leader == "ann")
+
+
 def test_social_messages_rejected_on_game_connection(social_host, sessions):
     h, store, sess, connect = social_host
     s = sessions(h.port, "ann", session=sess["ann"])
     assert s.connect()
     s.net.send(FriendRemove("bob"))
     assert pump([s], lambda: s.last_error is not None and "보낼 수 없는" in s.last_error)
+
+
+def test_party_invite_only_in_team_mode():
+    """파티 초대는 매칭 화면에서 2대2 팀전을 골랐을 때만 (S-073). 다른 모드면 이유 글을 돌려준다."""
+    from client import social_model as sm
+    assert sm.party_invite_block("team") == ""
+    for mode in ("duel", "ffa", ""):
+        assert "2대2 팀전" in sm.party_invite_block(mode)
+
+
+def test_party_mates_under_my_nickname():
+    """매칭 화면의 내 닉네임 밑 글: 나를 뺀 파티원, 파티장이면 (파티장)을 붙인다 (S-073)."""
+    from client import social_model as sm
+    from core.protocol import PartyInfo
+    st = sm.SocialState()
+    assert sm.party_mates(st, "ann") == []
+    st.apply(PartyInfo(("ann", "bob"), "ann"), 0.0)
+    assert sm.party_mates(st, "ann") == ["bob"]
+    assert sm.party_mates(st, "bob") == ["ann (파티장)"]
+    st.apply(PartyInfo((), ""), 0.0)       # 파티가 깨지면 다시 빈 목록
+    assert sm.party_mates(st, "ann") == []
 
 
 def test_gui_friends():
@@ -363,6 +425,32 @@ def test_gui_friends():
     pytest.importorskip("ursina")
     root = Path(__file__).resolve().parent.parent
     script = [sys.executable, "-X", "utf8", "-I", str(root / "tests" / "gui_friends.py")]
+    if os.environ.get("TANK_GUI_TEST") == "1":
+        cmd = script
+    elif sys.platform.startswith("linux") and shutil.which("xvfb-run"):
+        cmd = ["xvfb-run", "-a", "-s", "-screen 0 1600x900x24", *script]
+    else:
+        pytest.skip("화면 테스트 환경 없음 (Linux는 xvfb-run, 그 밖은 TANK_GUI_TEST=1)")
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          timeout=200, cwd=root)
+    lines = [ln.strip() for ln in proc.stdout.splitlines()]
+    assert proc.returncode == 0 and "OK" in lines, (lines[-8:], proc.stderr[-2000:])
+
+
+def test_gui_party():
+    """실제 Ursina 창에서 대전 중 초대 확인 창, 머리 줄 파티 표시, 우클릭 위임과 내보내기 (tests/gui_party.py).
+
+    Linux는 xvfb-run이 있을 때, 다른 OS는 TANK_GUI_TEST=1일 때만 돈다.
+    """
+    import os
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    pytest.importorskip("ursina")
+    root = Path(__file__).resolve().parent.parent
+    script = [sys.executable, "-X", "utf8", "-I", str(root / "tests" / "gui_party.py")]
     if os.environ.get("TANK_GUI_TEST") == "1":
         cmd = script
     elif sys.platform.startswith("linux") and shutil.which("xvfb-run"):

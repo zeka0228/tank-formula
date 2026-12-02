@@ -18,7 +18,7 @@ import asyncio
 import threading
 from typing import TYPE_CHECKING, Callable
 
-from ursina import Button, Entity, InputField, color, destroy
+from ursina import Button, Entity, InputField, camera, color, destroy, window
 from ursina.models.procedural.quad import Quad
 
 from client import menu_model as mm
@@ -230,6 +230,7 @@ class FriendsWindow(Entity):
         st = self.shell.social_state
         me = self.menu.cfg.nickname
         x = self.x0 + 28
+        block = sm.party_invite_block(self.menu.cfg.match_mode)   # 2대2 팀전이 아니면 파티 초대를 막는다
         # 내 파티
         y = self.y0 + 136
         ui.box(root, x, y, PANEL_W - 56, 96, col=theme.SKY_SOFT)
@@ -245,6 +246,9 @@ class FriendsWindow(Entity):
             else:
                 ui.label(root, "파티장이 매칭을 시작하면 함께 들어갑니다", x + 120, y + 26, scale=0.55,
                          col=theme.TEXT_SUB)
+        elif block:
+            # 2대2 팀전이 아니면 파티 초대 버튼이 회색이다. 왜 못 누르는지 여기에 적는다 (S-073)
+            ui.label(root, f"파티 없음 · {block}", x + 20, y + 62, scale=0.58, col=theme.PINK, fit=PANEL_W - 56 - 40)
         else:
             ui.label(root, "파티 없음 · 친구 줄의 '파티 초대'로 같은 팀이 되어 2대2 공개 매칭에 함께 들어갑니다",
                      x + 20, y + 62, scale=0.58, col=theme.TEXT_SUB, fit=PANEL_W - 56 - 40)
@@ -271,8 +275,9 @@ class FriendsWindow(Entity):
                     ("프로필", prof), ("요청 취소", lambda q=nick: self.remove(q))])
             else:
                 online = p.status == "online"
+                # 파티 초대는 접속 중인 친구에게, 2대2 팀전을 골랐을 때만 (그 밖에는 회색 버튼, S-073)
                 party_btn = ("같은 파티", None) if nick in in_party else \
-                    ("파티 초대", (lambda q=nick: self.invite_party(q)) if online else None)
+                    ("파티 초대", (lambda q=nick: self.invite_party(q)) if online and not block else None)
                 room_ok = p.status in ("online",)
                 self._row(root, ry, p, self._sub(p, sm.status_text(p)), [
                     party_btn, ("친선전 초대", (lambda q=nick: self.menu.invite_room(q)) if room_ok else None),
@@ -383,6 +388,12 @@ class FriendsWindow(Entity):
         self._send(FriendRemove(nick))
 
     def invite_party(self, nick: str) -> None:
+        # 회색 버튼은 on_click이 없지만, 다른 길로 불려도 2대2 팀전이 아니면 보내지 않고 이유를 알린다 (S-073)
+        block = sm.party_invite_block(self.menu.cfg.match_mode)
+        if block:
+            self.shell.social_state.apply_notice(block, False)
+            self.shell.audio.play("error")
+            return
         self._send(InviteSend(nick, "party"))
 
     def leave_party(self) -> None:
@@ -438,3 +449,91 @@ class InviteBanner(Entity):
                        on_click=lambda: self.menu.answer_invite(inv.id, True), text_scale=0.72)
         ui.make_button(self.root, "거절", x + w - 60, y + h / 2, 100, 44,
                        on_click=lambda: self.menu.answer_invite(inv.id, False), primary=False, text_scale=0.72)
+
+
+class GameInviteBanner(Entity):
+    """오프라인 대전과 AI 대전 중에 받은 초대 알림 (S-074). 위쪽 가운데에 메인 화면과 같은 모양으로 뜬다.
+
+    대전 중에는 메인 화면(InviteBanner)이 없으므로 Shell이 게임 화면 위에 이것을 따로 띄운다.
+    수락을 누르면 바로 나가지 않고 "지금 대전에서 나갑니다" 확인 창을 먼저 띄운다.
+    확인 → Shell.accept_game_invite (판을 끝내고 메인 화면에서 초대를 따라간다), 취소 → 하던 대전을 계속.
+    온라인 판은 호스트가 "대전 중"으로 보고 초대를 막으므로 여기 오지 않는다.
+    """
+
+    def __init__(self, shell):
+        super().__init__(parent=camera.ui, z=-0.7)
+        self.shell = shell
+        self.root = Entity(parent=self)
+        self.confirm: Entity | None = None      # 나가기 확인 창 (열려 있으면)
+        self.confirm_id: int | None = None      # 확인 창이 묻고 있는 초대 번호
+        self._seen = -1
+
+    def update(self) -> None:
+        st = self.shell.social_state
+        if self._seen == st.version:
+            return
+        self._seen = st.version
+        # 확인 창을 띄운 사이에 초대가 만료(60초)되었으면 창을 닫는다
+        if self.confirm_id is not None and all(i.id != self.confirm_id for i, _ in st.invites):
+            self.close_confirm()
+        destroy(self.root)
+        self.root = Entity(parent=self)
+        if not st.invites:
+            return
+        ui = _ui()
+        inv = st.invites[0][0]
+        W = ui.screen_w_px()
+        w, h = 760, 70
+        x, y = (W - w) / 2, 8
+        ui.box(self.root, x, y, w, h, col=theme.CREAM_SOFT, accent=True, shadow=True)
+        more = f"  (+{len(st.invites) - 1})" if len(st.invites) > 1 else ""
+        ui.label(self.root, sm.invite_text(inv) + more, x + 20, y + h / 2, scale=0.62, fit=w - 20 - 240)
+        ui.make_button(self.root, "수락", x + w - 170, y + h / 2, 100, 44,
+                       on_click=lambda: self.ask_leave(inv.id), text_scale=0.72)
+        ui.make_button(self.root, "거절", x + w - 60, y + h / 2, 100, 44,
+                       on_click=lambda: self.decline(inv.id), primary=False, text_scale=0.72)
+
+    def ask_leave(self, invite_id: int) -> None:
+        """수락을 눌렀다: 나가기 확인 창을 띄운다 (뒤의 게임 화면은 막이 클릭을 받아 눌리지 않는다)."""
+        self.close_confirm()
+        inv = next((i for i, _ in self.shell.social_state.invites if i.id == invite_id), None)
+        if inv is None:
+            return
+        self.shell.audio.play("click")
+        ui = _ui()
+        self.confirm_id = invite_id
+        root = self.confirm = Entity(parent=self, z=-0.05)
+        Button(parent=root, model="quad", scale=(window.aspect_ratio * 2, 2), z=0.01,
+               color=color.rgba32(36, 54, 84, 120), highlight_color=color.rgba32(36, 54, 84, 120),
+               pressed_color=color.rgba32(36, 54, 84, 120), pressed_scale=1)
+        w, h = 700, 260
+        x, y = (ui.screen_w_px() - w) / 2, (900 - h) / 2
+        ui.box(root, x, y, w, h, col=theme.FIELD, accent=True, shadow=True)
+        ui.label(root, "초대를 수락하면 지금 대전에서 나갑니다", x + 40, y + 56, scale=1.05, col=theme.ACCENT_DARK,
+                 fit=w - 80)
+        where = "파티에 들어가 매칭 화면으로" if inv.kind == "party" else f"친구의 커스텀 방 {inv.room}(으)로"
+        ui.label(root, f"하던 판은 여기서 끝나고 {where} 갑니다.", x + 40, y + 108, scale=0.72, col=theme.TEXT,
+                 fit=w - 80)
+        ui.label(root, "정말 나갈까요?", x + 40, y + 146, scale=0.72, col=theme.TEXT, fit=w - 80)
+        ui.make_button(root, "확인 (나가기)", x + w - 330, y + h - 50, 180, 52,
+                       on_click=lambda: self.shell.accept_game_invite(invite_id), text_scale=0.78)
+        ui.make_button(root, "취소", x + w - 120, y + h - 50, 160, 52, on_click=self.cancel, primary=False,
+                       text_scale=0.78)
+
+    def cancel(self) -> None:
+        """취소: 창만 닫고 대전을 계속한다 (초대 알림은 만료될 때까지 남는다)."""
+        self.shell.audio.play("click")
+        self.close_confirm()
+
+    def close_confirm(self) -> None:
+        if self.confirm is not None:
+            destroy(self.confirm)
+            self.confirm = None
+        self.confirm_id = None
+
+    def decline(self, invite_id: int) -> None:
+        from core.protocol import InviteReply
+        if self.shell.social_state.pop_invite(invite_id) is not None:
+            self.shell.social_send(InviteReply(invite_id, False))
+            self.shell.audio.play("click")
+

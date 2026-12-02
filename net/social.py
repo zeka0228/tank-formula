@@ -38,7 +38,9 @@ from core.protocol import (
     Message,
     PartyGo,
     PartyInfo,
+    PartyKick,
     PartyLeave,
+    PartyPromote,
     PartyQueue,
     Ping,
     PlayerList,
@@ -67,7 +69,8 @@ PARTY_MAX = matchmaking.MODES[PARTY_MODE].team_size   # 파티 최대 인원 = �
 INVITE_KINDS = ("party", "room")
 # 친구 연결에서만 받는 요청 type (게임 연결로 오면 호스트가 거절한다)
 SOCIAL_TYPES = frozenset(cls.type for cls in (SocialLogin, PlayerSearch, FriendRequest, FriendReply, FriendRemove,
-                                              InviteSend, InviteReply, PartyLeave, PartyQueue))
+                                              InviteSend, InviteReply, PartyLeave, PartyQueue,
+                                              PartyKick, PartyPromote))
 
 
 @dataclass
@@ -238,6 +241,10 @@ class SocialHub:
             self._leave_party(name, reason="")
         elif isinstance(msg, PartyQueue):
             self._party_queue(name, msg)
+        elif isinstance(msg, PartyKick):
+            self._party_kick(name, msg.nickname.strip())
+        elif isinstance(msg, PartyPromote):
+            self._party_promote(name, msg.nickname.strip())
         else:
             user.conn.send(ErrorMsg("bad_type", f"친구 연결에서는 보낼 수 없는 메시지입니다: {type(msg).type}"))
 
@@ -424,6 +431,41 @@ class SocialHub:
             self._notice(who, "party_event", False, f"{name}님이 {reason + ' ' if reason else ''}파티에서 나갔습니다")
             self._send_party(who)
         self._send_party(name)
+
+    def _leader_target(self, name: str, act: str, target: str) -> Party | None:
+        """파티장 전용 요청(내보내기, 위임)의 공통 검사. 맞으면 그 파티, 아니면 알림을 보내고 None."""
+        party = self.parties.get(name)
+        if party is None or party.leader != name:
+            self._notice(name, act, False, "파티장만 할 수 있습니다", "not_leader")
+            return None
+        if target == name or target not in party.members:
+            self._notice(name, act, False, f"{target}님은 내 파티에 없습니다", "not_member")
+            return None
+        return party
+
+    def _party_kick(self, name: str, target: str) -> None:
+        """파티장이 target을 내보낸다 (S-075). 나가기와 같이 처리하고, 내보내진 사람에게 따로 알린다."""
+        if self._leader_target(name, "party_kick", target) is None:
+            return
+        self.host._log("party_kick", nickname=name, target=target)
+        self._leave_party(target, reason="내보내져")
+        self._notice(target, "party_event", False, f"{name}님이 나를 파티에서 내보냈습니다")
+
+    def _party_promote(self, name: str, target: str) -> None:
+        """파티장을 target에게 넘긴다 (S-075). members의 첫 사람이 파티장이므로 target을 맨 앞으로 옮긴다."""
+        act = "party_promote"
+        party = self._leader_target(name, act, target)
+        if party is None:
+            return
+        if party.ticket is not None:     # 매칭표는 파티장이 만든 것이라, 매칭 중에는 바꾸지 않는다
+            self._notice(name, act, False, "파티 매칭 중에는 파티장을 넘길 수 없습니다", "busy")
+            return
+        party.members.remove(target)
+        party.members.insert(0, target)
+        self.host._log("party_promote", nickname=name, target=target)
+        for who in party.members:
+            self._notice(who, "party_event", True, f"{target}님이 파티장이 되었습니다")
+            self._send_party(who)
 
     def _party_queue(self, name: str, msg: PartyQueue) -> None:
         act = "party_queue"

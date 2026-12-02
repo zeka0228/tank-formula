@@ -446,6 +446,22 @@ class PartyQueue:
 
 
 @dataclass(frozen=True)
+class PartyKick:
+    """파티장이 파티원 한 명을 내보낸다 (S-075). 파티장만 보낼 수 있다."""
+
+    type: ClassVar[str] = "party_kick"
+    nickname: str
+
+
+@dataclass(frozen=True)
+class PartyPromote:
+    """파티장이 다른 파티원에게 파티장을 넘긴다 (S-075). 파티 매칭 중에는 넘길 수 없다."""
+
+    type: ClassVar[str] = "party_promote"
+    nickname: str
+
+
+@dataclass(frozen=True)
 class DevPlayersRequest:
     """개발자 모드 (S-067): 개발자 계정이 플레이어 목록을 본다. hello 없이 보낸다.
 
@@ -899,7 +915,7 @@ ClientMessage = Union[Hello, Ready, Drive, Aim, Turret, Repair, Fire, FlightDone
                       Signup, Login, ProfileUpdate, DevSetLevel, DebugRequest, Leave, RoomReady, RoomSettings, RoomMode,
                       RoomStart,
                       SocialLogin, PlayerSearch, FriendRequest, FriendReply, FriendRemove, InviteSend, InviteReply,
-                      PartyLeave, PartyQueue, DevPlayersRequest, DevPlayerSet]
+                      PartyLeave, PartyQueue, PartyKick, PartyPromote, DevPlayersRequest, DevPlayerSet]
 HostMessage = Union[
     Welcome, MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired,
     MatchOver, Pong, ErrorMsg, Profile, Stats, QueueStatus, Reward, History, Account, RoomInfo, PlayerLeft,

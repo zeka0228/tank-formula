@@ -364,6 +364,9 @@ class MainMenu(Entity):
         self.friends_btn = make_button(ui, "친구", W - 48 - cw - 20 - 75, 70, 150, 56, on_click=self.toggle_friends,
                                        primary=False, text_scale=0.85)
         self._friends_seen = -1
+        # 파티 표시 (S-075): 파티원 동그라미와 왕관, 우클릭 메뉴. 파티가 생기면 '친구' 버튼을 왼쪽으로 민다
+        from client.party_view import PartyHeader
+        self.party_header = PartyHeader(self)
         # 접속 대상 한 줄 (S-051): EC2에 붙었는지, EC2가 응답하지 않아 로컬 서버로 왔는지
         self.conn_label = label(ui, "", W - 48, 124, scale=0.6, col=theme.TEXT_SUB, origin=(0.5, 0))
         self._refresh_header()
@@ -571,17 +574,17 @@ class MainMenu(Entity):
             self.mode_buttons[key] = make_button(root, name, x + 170 + i * 220, TOP + 165, 200, 52,
                                                  on_click=(lambda k=key: self._pick_mode(k)), text_scale=0.85)
         self._pick_mode(cfg.match_mode, sound=False)
-        st = self.shell.social_state
-        if st.in_party:
-            # 파티 (S-071): 공개 매칭은 파티장이 시작하고, 파티원은 같은 팀으로 2대2에 함께 들어간다
-            who = "파티장" if st.is_leader(cfg.nickname) else "파티원"
-            label(root, f"파티 ({who}): {', '.join(st.party)} · 공개 매칭은 2대2로 함께", x + 740, TOP + 165, scale=0.62,
-                  col=theme.ACCENT_DARK, fit=screen_w_px() - 96 - 40 - 740 - 40)
+        # 파티 안내 (S-071): 공개 매칭은 파티장이 시작하고, 파티원은 같은 팀으로 2대2에 함께 들어간다.
+        # 글은 _show_party가 채운다 (매칭 화면을 연 뒤 초대를 수락해도 바로 바뀌게, S-073)
+        self.party_hint = label(root, "", x + 740, TOP + 165, scale=0.62, col=theme.ACCENT_DARK)
         # 내 정보
         bar = progression.xp_bar(cfg.xp)
         label(root, "닉네임", x, TOP + 230, scale=0.7, col=theme.TEXT_SUB)
         label(root, cfg.nickname if self.logged_in else "(로그인 안 함)", x, TOP + 266, scale=1.1,
               col=theme.TEXT if self.logged_in else theme.PINK, fit=310)   # 오른쪽 '레벨' 칸 앞까지
+        # 파티원 닉네임은 내 닉네임 바로 밑에 작게 (S-073). 파티가 없으면 빈 글
+        self.party_label = label(root, "", x, TOP + 302, scale=0.72, col=theme.ACCENT_DARK)
+        self._show_party()
         label(root, "레벨", x + 330, TOP + 230, scale=0.7, col=theme.TEXT_SUB)
         label(root, mm.level_title(bar.level), x + 330, TOP + 266, scale=1.1)
         label(root, "MMR", x + 630, TOP + 230, scale=0.7, col=theme.TEXT_SUB)
@@ -649,6 +652,8 @@ class MainMenu(Entity):
         self.cfg.match_mode = key
         self.cfg.save()
         self._paint_mode_buttons(key)
+        if self.friends_win is not None:
+            self.friends_win._seen = -1     # 파티 초대 버튼은 모드에 따라 켜지고 꺼진다 (S-073)
         if sound:
             self.shell.audio.play("click")
 
@@ -813,9 +818,34 @@ class MainMenu(Entity):
             self.friends_btn.text = sm.header_text(st)
             if self.friends_btn.text_entity is not None:
                 self.friends_btn.text_color = theme.PINK if st.badge() else theme.ACCENT_DARK
+            if st.in_party and self.cfg.match_mode != "team" and self.online_session is None:
+                # 파티는 2대2 팀전용이다 (S-073). 파티가 생기면 (초대를 받아 수락한 쪽도) 모드를 2대2로 맞춘다
+                if self.page == "match":
+                    self._pick_mode("team", sound=False)
+                else:
+                    self.cfg.match_mode = "team"
+                    self.cfg.save()
+            self._show_party()
+            self.party_header.refresh()
         if st.go is not None:
             go, st.go = st.go, None
             self._party_go(go)
+
+    def _show_party(self) -> None:
+        """매칭 화면의 파티 글 두 개(내 닉네임 밑 파티원, 모드 줄 오른쪽 안내)를 지금 파티에 맞춘다 (S-073)."""
+        if self.page != "match" or getattr(self, "party_label", None) is None:
+            return
+        from client import social_model as sm
+        st = self.shell.social_state
+        mates = sm.party_mates(st, self.cfg.nickname)
+        self.party_label.text = ""
+        self.party_hint.text = ""
+        if not mates:
+            return
+        textfit.fit_text(self.party_label, 310 * PX, text="+ " + ", ".join(mates))   # 닉네임 칸 너비까지
+        who = "파티장" if st.is_leader(self.cfg.nickname) else "파티원"
+        hint = f"파티 ({who}) · 공개 매칭은 2대2로 함께 들어갑니다"
+        textfit.fit_text(self.party_hint, (screen_w_px() - 96 - 40 - 740 - 40) * PX, text=hint)
 
     def _party_go(self, go) -> None:
         """파티 매칭표를 받았다: 매칭 화면을 열고 그 표로 2대2 공개 매칭에 들어간다."""
@@ -862,7 +892,17 @@ class MainMenu(Entity):
             return
         self.shell.social_send(InviteReply(invite_id, accept))
         self.shell.audio.play("click")
-        if accept and inv.kind == "room":
+        if accept:
+            self.follow_invite(inv)
+
+    def follow_invite(self, inv) -> None:
+        """수락한 초대를 따라간다. 친선전은 그 방 코드로 들어가고, 파티는 매칭 화면을 연다
+        (파티가 생기면 _poll_social이 모드를 2대2로 맞추고 내 닉네임 밑에 파티원을 보인다)."""
+        if inv.kind == "party":
+            if self.page != "match" and self.online_session is None:
+                self.open("match", sound=False)
+            return
+        if inv.kind == "room":
             if self.online_session is not None:
                 self.cancel_online()      # 공개 매칭 중이었으면 빠져나와 친구 방으로
             if self.page != "match":
@@ -2207,6 +2247,7 @@ class Shell(Entity):
         self.social = None
         self.social_key: tuple | None = None   # 지금 친구 연결의 (주소, 포트, 닉네임, 세션)
         self.social_state = SocialState()
+        self.game_invites = None               # 오프라인·AI 대전 중 초대 알림 (friends_view.GameInviteBanner, S-074)
         # 새 버전 확인 (S-072): 설치한 exe로 켰을 때만 GitHub에 묻는다. 기다리지 않고 다른 스레드에서 하며,
         # 오프라인이면 조용히 넘어간다. 새 버전이 있으면 메인 화면 위에 업데이트 창을 띄운다
         from client import updater
@@ -2242,6 +2283,7 @@ class Shell(Entity):
             self._apply_fetch(*self._fetch_result)
             self._fetch_result = None
         self._social_tick()
+        self._game_invite_tick()
         if self._pending is not None:
             job, self._pending = self._pending, None
             job()
@@ -2271,6 +2313,31 @@ class Shell(Entity):
                 self.social_state.apply(msg, now)
         self.social_state.tick(now)
 
+    def _game_invite_tick(self) -> None:
+        """오프라인 대전이나 AI 대전 중이면 초대 알림 판을 띄워 둔다 (S-074). 온라인 판에는 띄우지 않는다."""
+        if self.game_invites is not None or self.view is None or isinstance(self.view, MainMenu):
+            return
+        from session import LocalSession          # AiSession도 LocalSession이다
+        if isinstance(self.session, LocalSession):
+            from client.friends_view import GameInviteBanner
+            self.game_invites = GameInviteBanner(self)
+
+    def accept_game_invite(self, invite_id: int) -> None:
+        """대전 중 초대를 수락하고 나가기를 확인했다: 수락을 보내고, 판을 끝낸 뒤 메인 화면에서 초대를 따라간다."""
+        from core.protocol import InviteReply
+        inv = self.social_state.pop_invite(invite_id)
+        if inv is None:                            # 그 사이 만료됨: 창만 닫고 대전을 계속
+            if self.game_invites is not None:
+                self.game_invites.close_confirm()
+            return
+        self.social_send(InviteReply(invite_id, True))
+        self.audio.play("click")
+
+        def go():
+            self.show_menu("match" if inv.kind == "party" else "home")
+            self.view.follow_invite(inv)
+        self._later(go)
+
     def social_send(self, msg) -> bool:
         """친구 연결로 보낸다. 연결이 없으면 False."""
         return self.social is not None and self.social.send(msg)
@@ -2294,6 +2361,9 @@ class Shell(Entity):
                 pass
             self.session = None
         self.audio.stop_loops()
+        if self.game_invites is not None:          # 대전 중 초대 알림도 판과 함께 지운다 (S-074)
+            destroy(self.game_invites)
+            self.game_invites = None
         u_scene.clear()
         camera.position = (0, 0, 0)
         camera.rotation = (0, 0, 0)

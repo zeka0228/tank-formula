@@ -95,6 +95,8 @@ SAMPLES = [
     p.InviteReply(invite_id=3, accept=False),
     p.PartyLeave(),
     p.PartyQueue(same_level=True),
+    p.PartyKick("bob"),
+    p.PartyPromote("bob"),
     p.SocialNotice(action="friend_request", ok=False, code="already", message="이미 친구입니다"),
     p.PlayerList(query="ab", players=(p.SocialPlayer("Abc", 2, 1510, 3, "안녕", "friend", "online"),
                                       p.SocialPlayer("abd", 1, 1500, 0, ""))),
