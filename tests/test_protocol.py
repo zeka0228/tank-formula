@@ -61,6 +61,8 @@ SAMPLES = [
                settings=MatchSettings(level=2, turn_time=30, cost_cap=60, fuel=5, hp=200), auto_level=1, max_level=3),
     p.RoomReady(True),
     p.RoomSettings(MatchSettings(turn_time=90, hp=150)),
+    p.RoomMode("team", False),
+    p.RoomStart(),
     p.PlayerLeft(id=3),
     p.ItemsUpdate(items=(ItemDrop(id=0, kind="heal", pos=(1.0, 2.0, 3.0)),), boosts=(0, 2), dropped=(0,),
                   picked=ItemPickup(tank_id=1, item_id=4, kind="boost", pos=(0.5, 1.0, -2.0), hp=60, boost=3)),

@@ -68,9 +68,13 @@ def test_bad_mode_rejected(host_factory, sessions):
 
 
 def _all_ready(ss):
-    """커스텀 방 대기실에서 모두 준비 완료를 누른다 (S-068)."""
-    for s in ss:
+    """커스텀 방 대기실: 방장(ss[0])을 뺀 모두가 준비 완료를 누르고, 방장이 그걸 본 뒤 게임 시작을 누른다 (S-076)."""
+    owner, guests = ss[0], ss[1:]
+    for s in guests:
         s.room_ready(True)
+    assert pump(ss, lambda: owner.room_info is not None and all(owner.room_info.ready[1:])
+                and len(owner.room_info.ready) == owner.room_info.capacity)
+    owner.room_start()
 
 
 def test_custom_room_create_and_join(host_factory, sessions):
@@ -149,13 +153,28 @@ def test_custom_room_ready_and_settings(host_factory, sessions):
     a.room_settings(MatchSettings(level=5, turn_time=30, cost_cap=60, fuel=40, hp=300))
     assert pump([a], lambda: a.room_info.settings.level == 1 and a.room_info.max_level == 1)
     # 준비 취소도 된다
+    b.room_ready(True)
+    assert pump([a], lambda: a.room_info.ready == (False, True))
+    b.room_ready(False)
+    assert pump([a], lambda: a.room_info.ready == (False, False))
+    # 방장은 준비 완료가 없다 (보내도 표시되지 않음, S-076)
     a.room_ready(True)
-    assert pump([b], lambda: b.room_info.ready == (True, False))
-    a.room_ready(False)
-    assert pump([b], lambda: b.room_info.ready == (False, False))
+    time.sleep(0.2)
+    assert pump([a], lambda: a.room_info.ready == (False, False))
+    # 손님이 준비하지 않았으면 게임 시작은 거절된다 (S-076)
+    a.last_error = None
+    a.room_start()
+    assert pump([a], lambda: a.last_error is not None and "준비" in a.last_error)
+    # 손님이 준비해도 저절로 시작하지 않는다. 방장이 눌러야 한다
+    b.room_ready(True)
+    assert pump([a], lambda: a.room_info.ready == (False, True))
     time.sleep(0.2)
     assert h.call(lambda: len(h.host.rooms)) == 0
-    _all_ready([a, b])
+    # 손님은 게임 시작을 누를 수 없다
+    b.last_error = None
+    b.room_start()
+    assert pump([b], lambda: b.last_error is not None and "방장" in b.last_error)
+    a.room_start()
     assert pump([a, b], _started([a, b]))
     st = a.state
     assert st.settings.turn_time == 30 and st.settings.cost_cap == 60
@@ -167,24 +186,83 @@ def test_custom_room_ready_and_settings(host_factory, sessions):
     assert start.settings.hp == 300
 
 
+def test_custom_room_owner_changes_mode(host_factory, sessions):
+    """S-076 (B-029): 방장은 방을 만든 뒤에도 대기실에서 모드를 바꾼다. 손님은 못 바꾸고,
+    인원이 새 정원보다 많으면 거절, 바뀌면 준비가 풀리고 그 모드로 판이 열린다."""
+    h = host_factory(keep=True, level_id=None)
+    a = sessions(h.port, "maker", room="new")          # 1대1로 만든 방
+    assert a.connect() and pump([a], lambda: a.room_info is not None)
+    assert a.room_info.mode == "duel" and a.room_info.capacity == 2
+    code = a.room_info.code
+    b = sessions(h.port, "buddy", room=code)
+    assert b.connect() and pump([a, b], lambda: len(a.room_info.members) == 2)
+    b.room_ready(True)
+    assert pump([a], lambda: a.room_info.ready == (False, True))
+    # 손님은 바꿀 수 없다
+    b.room_mode("ffa")
+    assert pump([b], lambda: b.last_error is not None and "방장" in b.last_error)
+    # 1대1 → 2대2 팀전 (아군 피해 끔): 정원 4, 준비 풀림
+    a.room_mode("team", False)
+    assert pump([a, b], lambda: b.room_info.mode == "team" and b.room_info.capacity == 4
+                and b.room_info.friendly_fire is False and b.room_info.ready == (False, False))
+    assert h.call(lambda: [s.mode for s in h.host.lobbies[code].slots]) == ["team", "team"]
+    # 이제 4자리라 두 명 더 들어올 수 있다
+    cs = [sessions(h.port, f"late{i}", room=code) for i in range(2)]
+    _connect_all(cs)
+    ss = [a, b] + cs
+    assert pump(ss, lambda: all(s.room_info is not None and len(s.room_info.members) == 4 for s in ss))
+    # 4명이 있으면 1대1로 못 바꾼다 (누구도 내보내지 않음)
+    a.last_error = None
+    a.room_mode("duel")
+    assert pump([a], lambda: a.last_error is not None and "4명" in a.last_error)
+    assert h.call(lambda: h.host.lobbies[code].mode) == "team"
+    # 같은 인원이면 4인 개인전으로는 바뀐다
+    a.room_mode("ffa")
+    assert pump(ss, lambda: all(s.room_info.mode == "ffa" for s in ss))
+    # 모르는 모드는 거절
+    a.last_error = None
+    a.room_mode("battle")
+    assert pump([a], lambda: a.last_error is not None and "모드" in a.last_error)
+    _all_ready(ss)
+    assert pump(ss, _started(ss))
+    assert a.state.teams == () and len(a.state.tanks) == 4
+    assert h.call(lambda: [(r.mode, r.code) for r in h.host.rooms]) == [("ffa", code)]
+
+
 def test_custom_room_ready_resets_when_member_leaves(host_factory, sessions):
     """준비한 사람이 나가면 그 표시는 사라지고, 새로 들어온 사람은 준비 전이라 바로 시작하지 않는다."""
     h = host_factory(keep=True, level_id=None)
     a = sessions(h.port, "host1", room="new")
     assert a.connect() and pump([a], lambda: a.room_info is not None)
     code = a.room_info.code
-    a.room_ready(True)
     b = sessions(h.port, "leaver", room=code)
     assert b.connect() and pump([a], lambda: len(a.room_info.members) == 2)
+    b.room_ready(True)
+    assert pump([a], lambda: a.room_info.ready == (False, True))
     b.close()
-    assert pump([a], lambda: a.room_info.members == ("host1",) and a.room_info.ready == (True,))
+    assert pump([a], lambda: a.room_info.members == ("host1",) and a.room_info.ready == (False,))
     c = sessions(h.port, "newbie", room=code)
     assert c.connect() and pump([a, c], lambda: c.room_info is not None and len(c.room_info.members) == 2)
-    assert c.room_info.ready == (True, False)
-    time.sleep(0.2)
+    assert c.room_info.ready == (False, False)
+    a.last_error = None
+    a.room_start()                       # 새로 들어온 사람은 준비 전이라 시작할 수 없다
+    assert pump([a], lambda: a.last_error is not None)
     assert h.call(lambda: len(h.host.rooms)) == 0
-    c.room_ready(True)
+    _all_ready([a, c])
     assert pump([a, c], _started([a, c]))
+
+
+def test_custom_room_new_owner_after_owner_leaves(host_factory, sessions):
+    """S-076: 방장이 나가면 다음 사람이 방장이 되고, 그 사람의 준비 표시는 지워진다 (방장은 게임 시작을 누름)."""
+    h = host_factory(keep=True, level_id=None)
+    a = sessions(h.port, "boss1", mode="ffa", room="new")
+    assert a.connect() and pump([a], lambda: a.room_info is not None)
+    b = sessions(h.port, "next1", room=a.room_info.code)
+    assert b.connect()
+    b.room_ready(True)
+    assert pump([a, b], lambda: b.room_info is not None and b.room_info.ready == (False, True))
+    a.close()
+    assert pump([b], lambda: b.room_info.owner == "next1" and b.room_info.ready == (False,))
 
 
 def test_ffa_leaver_is_destroyed_and_match_continues(host_factory, sessions):
