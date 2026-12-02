@@ -141,6 +141,14 @@ def test_launch_installer_detached(tmp_path):
     args, kw = calls[0]
     assert args == [str(tmp_path / "s.exe")]
     assert kw.get("start_new_session") or kw.get("creationflags")
+    assert kw["env"]["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
+
+
+def test_clean_env_drops_pyinstaller_vars():
+    """B-031: 설치 프로그램이 옛 게임의 임시 폴더 위치를 물려받지 않게 한다."""
+    env = u.clean_env({"PATH": "x", "_PYI_APPLICATION_HOME_DIR": "C:/t/_MEI1", "_PYI_ARCHIVE_FILE": "a.exe",
+                       "_PYI_PARENT_PROCESS_LEVEL": "1", "_MEIPASS2": "C:/t/_MEI1"})
+    assert env == {"PATH": "x", "PYINSTALLER_RESET_ENVIRONMENT": "1"}
 
 
 def _wait(checker, states, limit=5.0):
