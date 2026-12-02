@@ -319,7 +319,7 @@ class ResultPanel(Entity):
     ROW_H = 34                                  # 순위표 한 줄 높이 (px)
     COLS = (-262, -200, 70, 160, 250)           # 순위표 칸 가운데/왼쪽 x (px, 창 가운데 기준)
 
-    def __init__(self, on_menu, on_again=None, rows=None, **kwargs):
+    def __init__(self, on_menu, on_again=None, rows=None, reason: str = "", **kwargs):
         from ursina import Button
         from ursina.models.procedural.quad import Quad
         from client import theme
@@ -329,15 +329,20 @@ class ResultPanel(Entity):
         self.PX = PX
         rows = list(rows or [])
         table_h = (40 + self.ROW_H * len(rows)) if rows else 0
-        lift = table_h / 2                      # 위쪽 글을 올리는 양 (창이 위아래로 같은 만큼 커진다)
-        w, h = (680 if rows else 620), 330 + table_h
+        reason_h = 34 if reason else 0          # 사유 줄(S-077)이 있으면 제목 아래에 그만큼 자리를 낸다
+        top = (table_h + reason_h) / 2          # 창 위·아래 가장자리가 늘어나는 양 (제목과 버튼이 따라 움직인다)
+        lift = table_h / 2 - reason_h / 2       # 글 줄과 막대를 옮기는 양 (사유 줄만큼 아래로)
+        w, h = (680 if rows else 620), 330 + table_h + reason_h
         # 화면 전체를 옅게 덮어 결과 창에 눈이 가게 한다
         Entity(parent=self, model="quad", scale=(window.aspect_ratio + 0.1, 1.1), color=theme.rgb(30, 60, 110, 70),
                z=0.01)
         theme.panel(self, (0, 0), (w * PX, h * PX), origin=(0, 0))
         self.text_w = (w - 60) * PX             # 제목과 글 줄의 최대 너비 (창 양옆 30 px 여백)
-        self.title = Text("", parent=self, position=(0, (100 + lift) * PX, -0.02), origin=(0, 0), scale=2.0,
-                          color=theme.ACCENT_DARK)
+        self.title = Text("", parent=self, position=(0, (100 + top) * PX, -0.02), origin=(0, 0),
+                          scale=2.0, color=theme.ACCENT_DARK)
+        # 승리/패배 사유: 제목과 경험치 줄 사이 (예: "상대방이 나갔습니다", S-077)
+        self.reason = Text(reason, parent=self, position=(0, (50 + top) * PX, -0.02), origin=(0, 0),
+                           scale=0.9, color=theme.TEXT_SUB, use_tags=False, enabled=bool(reason))
         self.lines = [Text("", parent=self, position=(0, (40 - i * 36 + lift) * PX, -0.02), origin=(0, 0),
                            scale=0.85, color=theme.TEXT, use_tags=False) for i in range(3)]
         bar_y = -78 + lift
@@ -357,7 +362,7 @@ class ResultPanel(Entity):
         for i, (text, cb, primary) in enumerate(buttons):
             bw = 250
             x = (i - (n - 1) / 2) * (bw + 20) * PX
-            b = Button(text=text, parent=self, position=(x, (-128 - lift) * PX, -0.03), scale=(bw * PX, 52 * PX),
+            b = Button(text=text, parent=self, position=(x, (-128 - top) * PX, -0.03), scale=(bw * PX, 52 * PX),
                        model=Quad(radius=0.3, aspect=bw / 52),
                        color=theme.ACCENT if primary else theme.rgb(226, 240, 255))
             b.text_color = theme.TEXT_ON_ACCENT if primary else theme.ACCENT_DARK
@@ -494,6 +499,8 @@ class GameClient(Entity):
         self.reward: Reward | None = None
         self.stats = mm_ShotStats()                 # 탱크별 발사, 명중, 준 피해 (결과 창 순위표, S-048)
         self.places: tuple[int, ...] = ()       # 판 종료 때 받은 탱크별 순위 (4인 개인전 결과 문구)
+        self.left_recent: set[int] = set()       # 마지막 발사 뒤에 나간 탱크 (판이 나가서 끝났는지 보기, S-077)
+        self.reason: str = ""                    # 결과 창 승리/패배 사유 ("상대방이 나갔습니다" 등)
         self.result: ResultPanel | None = None
         self.confirm: ExitConfirm | None = None
 
@@ -604,6 +611,7 @@ class GameClient(Entity):
             self.modules, self.kits = {}, {}        # 새 판: 부위 파손과 수리 키트를 처음으로
             self.stats = mm_ShotStats()
             self.message = None
+            self.left_recent, self.reason = set(), ""
             self.audio.play("start")
         elif isinstance(ev, Turn):
             self._turn_end = _time.monotonic() + ev.deadline
@@ -635,9 +643,12 @@ class GameClient(Entity):
         elif isinstance(ev, PlayerLeft):
             # 재접속 시간(10초) 넘게 돌아오지 않았거나 나간 플레이어는 격파 처리되고 판은 계속된다 (S-034)
             self.shown_hp[ev.id] = 0
+            self.left_recent.add(ev.id)          # 이 뒤에 바로 MatchOver가 오면 나가서 끝난 판이다
             if state is not None:
                 self.panel.flash(f"{state.tanks[ev.id].name} 님이 나가 격파 처리되었습니다")
         elif isinstance(ev, ShotFired):
+            # 발사가 있었으면 그 전에 나간 사람은 판을 끝낸 이유가 아니다 (4인에서 한 명 나가고 계속한 경우)
+            self.left_recent.clear()
             self._record_shot(ev, state)
             self.stats.add(ev.shooter, ev.damages, tuple(state.teams) if state is not None else ())
             self._start_flight(ev, state)
@@ -888,6 +899,9 @@ class GameClient(Entity):
             self.message = mm.winner_title(ev.winner, [t.name for t in state.tanks], tuple(state.teams))
         else:
             self.message = "판이 끝났습니다"
+        # 상대가 나가서(나가기 버튼, 끊김) 끝난 판이면 사유를 결과 창 제목 아래에 띄운다 (S-077)
+        teams = tuple(state.teams) if state is not None else ()
+        self.reason = mm.leave_reason(self.left_recent, ev.winner, self.my_id, teams)
 
     # 결과 창과 나가기 ------------------------------------------------------------
     def _fill_result(self) -> None:
@@ -920,7 +934,8 @@ class GameClient(Entity):
             return
         self._close_confirm()
         self.panel.blur()
-        self.result = ResultPanel(on_menu=self.exit_to_menu, on_again=self.on_again, rows=self.rank_rows())
+        self.result = ResultPanel(on_menu=self.exit_to_menu, on_again=self.on_again, rows=self.rank_rows(),
+                                  reason=self.reason)
         self._fill_result()
 
     def rank_rows(self) -> list:

@@ -363,6 +363,34 @@ def outcome_for(winner: int | None, my_id: int | None, places: tuple[int, ...] =
     return "승리" if winner == my_id else "패배"
 
 
+def leave_reason(left: set[int] | frozenset[int], winner: int | None, my_id: int | None,
+                 teams: tuple[int, ...] = ()) -> str:
+    """판이 누군가 나가서 끝났을 때 결과 창에 띄울 사유 한 줄 (S-077). 아니면 "".
+
+    left는 판을 끝낸 PlayerLeft의 탱크 id들이다 (마지막 발사 뒤에 나간 사람만, app이 모은다).
+    나가기 버튼, 10초 넘는 끊김, 긴 끊김 3번 뒤 또 끊김이 모두 호스트에서 같은 PlayerLeft로 오므로
+    여기서는 구분하지 않고 "나갔습니다"로 묶는다.
+    - 내 편(나 또는 내 팀)이 이겼고 나간 사람이 상대면: "상대방이 나갔습니다" (팀전은 "상대 팀이 나갔습니다")
+    - 내 팀이 졌고 나간 사람이 내 팀원이면: "팀원이 나갔습니다"
+    - 무승부, 관전/핫시트(my_id None), 나간 사람이 없으면 ""
+    """
+    if not left or winner is None or my_id is None:
+        return ""
+
+    def side(i: int) -> int:
+        """같은 편 비교용 번호. 개인전은 탱크 id가 곧 편이다."""
+        return teams[i] if teams and i < len(teams) else i
+
+    mine = side(my_id)
+    if side(winner) == mine:
+        if any(side(i) != mine for i in left):
+            return "상대 팀이 나갔습니다" if teams else "상대방이 나갔습니다"
+        return ""
+    if teams and any(side(i) == mine and i != my_id for i in left):
+        return "팀원이 나갔습니다"
+    return ""
+
+
 # 모드 표시 이름 (core/matchmaking.MODES와 같은 키)
 MODE_NAMES = {"duel": "1대1", "ffa": "4인 개인전", "team": "2대2 팀전"}
 TEAM_NAMES = ("A팀", "B팀", "C팀", "D팀")
