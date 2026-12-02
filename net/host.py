@@ -647,7 +647,7 @@ class Host:
                 if ev.picked is not None:
                     who = room.slots[ev.picked.tank_id] if 0 <= ev.picked.tank_id < len(room.slots) else None
                     self._log("item_pickup", slot=who, room=room, turn_no=st.turn_no if st else None,
-                              item=ev.picked.item_id, kind=ev.picked.kind, hp=ev.picked.hp,
+                              item=ev.picked.item_id, item_kind=ev.picked.kind, hp=ev.picked.hp,
                               boost=ev.picked.boost)
             elif isinstance(ev, ErrorMsg):
                 self._log("game_error", slot=sender, room=room, level="warn", code=ev.code, message=ev.message)
