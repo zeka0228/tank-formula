@@ -376,7 +376,7 @@ def test_dev_players_model():
 
 
 def test_leave_reason():
-    """상대가 나가서 끝난 판의 결과 창 사유 (S-074)."""
+    """상대가 나가서 끝난 판의 결과 창 사유 (S-077)."""
     # 1대1: 상대(1)가 나가 내가(0) 이김
     assert mm.leave_reason({1}, 0, 0) == "상대방이 나갔습니다"
     # 나간 사람이 없거나, 무승부거나, 핫시트(my_id None)면 사유 없음

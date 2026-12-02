@@ -329,7 +329,7 @@ class ResultPanel(Entity):
         self.PX = PX
         rows = list(rows or [])
         table_h = (40 + self.ROW_H * len(rows)) if rows else 0
-        reason_h = 34 if reason else 0          # 사유 줄(S-074)이 있으면 제목 아래에 그만큼 자리를 낸다
+        reason_h = 34 if reason else 0          # 사유 줄(S-077)이 있으면 제목 아래에 그만큼 자리를 낸다
         top = (table_h + reason_h) / 2          # 창 위·아래 가장자리가 늘어나는 양 (제목과 버튼이 따라 움직인다)
         lift = table_h / 2 - reason_h / 2       # 글 줄과 막대를 옮기는 양 (사유 줄만큼 아래로)
         w, h = (680 if rows else 620), 330 + table_h + reason_h
@@ -340,7 +340,7 @@ class ResultPanel(Entity):
         self.text_w = (w - 60) * PX             # 제목과 글 줄의 최대 너비 (창 양옆 30 px 여백)
         self.title = Text("", parent=self, position=(0, (100 + top) * PX, -0.02), origin=(0, 0),
                           scale=2.0, color=theme.ACCENT_DARK)
-        # 승리/패배 사유: 제목과 경험치 줄 사이 (예: "상대방이 나갔습니다", S-074)
+        # 승리/패배 사유: 제목과 경험치 줄 사이 (예: "상대방이 나갔습니다", S-077)
         self.reason = Text(reason, parent=self, position=(0, (50 + top) * PX, -0.02), origin=(0, 0),
                            scale=0.9, color=theme.TEXT_SUB, use_tags=False, enabled=bool(reason))
         self.lines = [Text("", parent=self, position=(0, (40 - i * 36 + lift) * PX, -0.02), origin=(0, 0),
@@ -499,7 +499,7 @@ class GameClient(Entity):
         self.reward: Reward | None = None
         self.stats = mm_ShotStats()                 # 탱크별 발사, 명중, 준 피해 (결과 창 순위표, S-048)
         self.places: tuple[int, ...] = ()       # 판 종료 때 받은 탱크별 순위 (4인 개인전 결과 문구)
-        self.left_recent: set[int] = set()       # 마지막 발사 뒤에 나간 탱크 (판이 나가서 끝났는지 보기, S-074)
+        self.left_recent: set[int] = set()       # 마지막 발사 뒤에 나간 탱크 (판이 나가서 끝났는지 보기, S-077)
         self.reason: str = ""                    # 결과 창 승리/패배 사유 ("상대방이 나갔습니다" 등)
         self.result: ResultPanel | None = None
         self.confirm: ExitConfirm | None = None
@@ -899,7 +899,7 @@ class GameClient(Entity):
             self.message = mm.winner_title(ev.winner, [t.name for t in state.tanks], tuple(state.teams))
         else:
             self.message = "판이 끝났습니다"
-        # 상대가 나가서(나가기 버튼, 끊김) 끝난 판이면 사유를 결과 창 제목 아래에 띄운다 (S-074)
+        # 상대가 나가서(나가기 버튼, 끊김) 끝난 판이면 사유를 결과 창 제목 아래에 띄운다 (S-077)
         teams = tuple(state.teams) if state is not None else ()
         self.reason = mm.leave_reason(self.left_recent, ev.winner, self.my_id, teams)
 

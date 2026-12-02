@@ -365,7 +365,7 @@ def outcome_for(winner: int | None, my_id: int | None, places: tuple[int, ...] =
 
 def leave_reason(left: set[int] | frozenset[int], winner: int | None, my_id: int | None,
                  teams: tuple[int, ...] = ()) -> str:
-    """판이 누군가 나가서 끝났을 때 결과 창에 띄울 사유 한 줄 (S-074). 아니면 "".
+    """판이 누군가 나가서 끝났을 때 결과 창에 띄울 사유 한 줄 (S-077). 아니면 "".
 
     left는 판을 끝낸 PlayerLeft의 탱크 id들이다 (마지막 발사 뒤에 나간 사람만, app이 모은다).
     나가기 버튼, 10초 넘는 끊김, 긴 끊김 3번 뒤 또 끊김이 모두 호스트에서 같은 PlayerLeft로 오므로
