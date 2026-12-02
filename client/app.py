@@ -456,6 +456,9 @@ class GameClient(Entity):
         self.session = session
         self.my_id = my_id
         self.vs_ai = bool(getattr(session, "is_ai", False))   # AI 대전 (18): 서버 없음, 경험치 없음
+        # 시연 게임 (S-078): 대본 AI 대전. 내 차례마다 대본 식을 회색 예시로 띄우고 Tab 한 번에 채운다
+        self.demo = bool(getattr(session, "is_demo", False))
+        self._demo_turn = 0                          # 대본 식을 마지막으로 띄운 턴 번호
         self.seed: int | None = None
         self.level: LevelSpec | None = None
         self.level_id = 1
@@ -1040,6 +1043,23 @@ class GameClient(Entity):
             self.session.send(Turret(me.id, turret, elev))
             self._preview_dirty = True
 
+    def _demo_update(self, state: GameState) -> None:
+        """시연 게임 (S-078): 대본 이동이 끝나 식이 준비되면 입력칸을 비우고 그 식을 회색 예시로 띄운다.
+
+        예시는 session.demo_hint()가 준다 (내 차례이고 대본 이동을 마쳤을 때만). 그 밖에는 예시를 비워
+        움직이는 중이나 AI 차례에 Tab으로 엉뚱한 식이 채워지지 않게 한다.
+        """
+        hint = self.session.demo_hint()
+        if hint is not None and self._demo_turn != state.turn_no:
+            self._demo_turn = state.turn_no
+            self.panel.set_texts({})            # 지난 라운드 식을 지워야 회색 예시가 보인다
+            k = self.session.demo_round()
+            if "barrel" in self.turn_effects or "turret" in self.turn_effects or "tracks" in self.turn_effects:
+                self.panel.flash(f"부위 파손: R로 수리 → Tab → Enter (Lv{k} 식)", 8.0)
+            else:
+                self.panel.flash(f"시연 {k}라운드: Lv{k} 식 준비 · Tab → Enter", 6.0)
+        self.panel.example_override = hint if hint is not None else {}
+
     # 미리보기 ------------------------------------------------------------------
     def _recompute_preview(self, state: GameState, tank: TankState) -> None:
         """지금 식을 컴파일해 포신 방향과 미리보기 궤적을 다시 구한다."""
@@ -1175,7 +1195,7 @@ class GameClient(Entity):
 
         # HUD
         remaining = None
-        if state.phase == "aim" and self._turn_end is not None:
+        if state.phase == "aim" and self._turn_end is not None and not self.demo:   # 시연 게임은 시간 표시 없음
             remaining = max(0.0, self._turn_end - now)
         turn_name = state.tank(state.turn_player).name
         winner_name = state.tank(state.winner).name if state.winner is not None else None
@@ -1194,6 +1214,8 @@ class GameClient(Entity):
         self.fuel.set_values(me.fuel, fuel_per_turn(state), me.pos, me.yaw, me.turret, me.elev)
         self.status_text.text = armor.status_line(self.modules.get(me.id, ()), self.kits.get(me.id, armor.REPAIR_KITS))
         self.panel.set_enabled_input(self.is_my_turn(state) and self.flight is None)
+        if self.demo:
+            self._demo_update(state)
 
         # 미니맵
         self.minimap.set_tanks([(t.id, color_index(t.id, state.teams), t.pos, t.yaw) for t in state.tanks

@@ -499,6 +499,9 @@ class MainMenu(Entity):
                         col=theme.PURPLE_TEXT, text_scale=0.75)
             make_button(root, "디버깅 보기", xs[3], 900 - 60, bw, 46, on_click=self.open_debug,
                         col=theme.PURPLE_TEXT, text_scale=0.75)
+            # 디버깅 보기 바로 위: 발표용 시연 게임 (S-078). 대본대로 도는 AI 대전, 레벨 1~5 식을 차례로 보여 준다
+            make_button(root, "시연 게임", xs[3], 900 - 60 - 56, bw, 46, on_click=self.start_demo,
+                        col=theme.PURPLE_TEXT, text_scale=0.75)
         else:
             make_button(root, "종료", cx + 70, 900 - 60, 140, 46, on_click=self.shell.quit, primary=False,
                         text_scale=0.8)
@@ -1570,6 +1573,13 @@ class MainMenu(Entity):
         self.account_mode = "login"
         self.open("account")
 
+    # 시연 게임 (개발자 계정, S-078) ---------------------------------------------------
+    def start_demo(self) -> None:
+        """홈 화면의 시연 게임 버튼. 개발자가 아니게 됐으면(로그아웃 등) 아무것도 하지 않는다."""
+        if not self.shell.dev:
+            return
+        self.shell.start_demo()
+
     # 디버깅 보기 (개발자 계정, S-062) --------------------------------------------------
     def open_debug(self) -> None:
         """홈 화면의 디버깅 보기 버튼: 브라우저에 디버그 창(네트워크, DB, 로그)을 연다.
@@ -2334,6 +2344,22 @@ class Shell(Entity):
                                save_formulas=True, on_exit=self._game_exit,
                                on_again=lambda: self.start_ai(level, difficulty, preview), dev_tools=self.dev,
                                preview_choice=preview)
+
+    def start_demo(self) -> None:
+        """시연 게임 시작 (S-078). 개발자 계정의 홈 화면 버튼에서만 들어온다."""
+        self._later(self._run_demo)
+
+    def _run_demo(self) -> None:
+        """시연 게임: 대본(core.demo.SCRIPT)대로 도는 AI 대전. 레벨 5 판이라 레벨 잠금을 보지 않고,
+        미리보기는 관객이 궤적을 볼 수 있게 늘 "전체"로 그린다."""
+        from session import DemoSession
+        from client.app import GameClient
+        self._clear()
+        session = DemoSession(player_name=self.cfg.nickname if self.logged_in_any() else "플레이어")
+        self.session = session
+        self.view = GameClient(session, DemoSession.HUMAN_ID, show_fps=self.cfg.show_fps, audio_player=self.audio,
+                               save_formulas=False, on_exit=self._game_exit, on_again=self.start_demo,
+                               dev_tools=self.dev, preview_choice="full")
 
     def logged_in_any(self) -> bool:
         """로그인해 있으면 True (AI 대전에서 내 탱크 이름을 닉네임으로)."""
