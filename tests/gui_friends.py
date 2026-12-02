@@ -180,6 +180,27 @@ def main() -> int:
     wait_until(lambda: st.friends and st.friends[0].status == "online", limit=15, what="bob 메뉴로")
 
     # 5. 파티 → 2대2 매칭 → 같은 팀
+    # 5-1. 1대1을 고른 채로는 파티 초대가 막힌다 (S-073): 버튼은 회색, 불러도 보내지 않고 이유를 알린다
+    m.open("match")
+    step(2)
+    m._pick_mode("duel", sound=False)
+    m.open("home")
+    step(2)
+    m.toggle_friends()
+    step(3)
+    shot("08a_party_blocked")
+    n_before = sum(1 for x in bob_got if isinstance(x, InviteReceived) and x.kind == "party")
+    m.friends_win.invite_party("bob")
+    step(3)
+    assert st.notice is not None and "2대2 팀전" in st.notice.text, st.notice
+    time.sleep(0.3)
+    bob_got.extend(bob.poll())
+    assert sum(1 for x in bob_got if isinstance(x, InviteReceived) and x.kind == "party") == n_before
+    # 5-2. 2대2 팀전을 고르면 초대할 수 있다
+    m.close_friends()
+    m.open("match")
+    step(2)
+    m._pick_mode("team", sound=False)
     m.open("home")
     step(2)
     m.toggle_friends()
@@ -190,6 +211,12 @@ def main() -> int:
     wait_until(lambda: st.party == ("ann", "bob"), what="파티 결성")
     step(3)
     shot("08_party")
+    # 5-3. 매칭 화면: 내 닉네임 밑에 파티원 닉네임 (S-073)
+    m.open("match")
+    step(3)
+    assert "bob" in m.party_label.text and m.party_label.y > m.online_status.y   # 화면 y는 위가 크다: 닉네임 밑, 접속 안내 위, m.party_label.text
+    assert "파티장" in m.party_hint.text, m.party_hint.text
+    shot("08b_party_on_match")
     gos: list = []
     m.party_match()
     wait_until(lambda: m.online_session is not None and m.page == "match", what="파티 매칭 시작")

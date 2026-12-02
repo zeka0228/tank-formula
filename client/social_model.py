@@ -114,6 +114,26 @@ class SocialState:
         return sum(1 for p in self.by_relation("friend") if p.status not in ("", "offline"))
 
 
+PARTY_MODE = "team"         # 파티는 2대2 팀전(같은 팀 2명)에서만 쓴다 (S-073)
+PARTY_MODE_BLOCK = "파티 초대는 2대2 팀전에서만 할 수 있습니다. 매칭 화면에서 2대2 팀전을 골라 주세요"
+
+
+def party_invite_block(mode: str) -> str:
+    """파티 초대를 막는 이유 (막지 않으면 ""). 매칭 화면에서 고른 모드가 2대2 팀전이 아니면 막는다.
+
+    파티는 같은 팀 2명이 함께 2대2 공개 매칭에 들어가는 기능이라, 1대1이나 4인 개인전을 고른 채로는
+    파티를 만들 까닭이 없다. 화면(친구 창)의 버튼과 초대 함수가 모두 이것을 본다.
+    """
+    return "" if mode == PARTY_MODE else PARTY_MODE_BLOCK
+
+
+def party_mates(state: SocialState, me: str) -> list[str]:
+    """매칭 화면의 내 닉네임 밑에 보일 파티원 글 (나를 뺀 파티원, 파티장이면 표시)."""
+    if not state.in_party:
+        return []
+    return [f"{n} (파티장)" if n == state.leader else n for n in state.party if n != me]
+
+
 def status_text(p: SocialPlayer) -> str:
     return STATUS_TEXT.get(p.status, "")
 
