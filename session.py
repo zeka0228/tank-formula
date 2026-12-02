@@ -389,11 +389,11 @@ class RemoteSession(Session):
         self.net.send(RoomSettings(settings))
 
     def room_start(self) -> None:
-        """커스텀 방 방장의 게임 시작 (S-073). 다른 모두가 준비 완료가 아니면 호스트가 not_ready로 거절한다."""
+        """커스텀 방 방장의 게임 시작 (S-076). 다른 모두가 준비 완료가 아니면 호스트가 not_ready로 거절한다."""
         self.net.send(RoomStart())
 
     def room_mode(self, mode: str, friendly_fire: bool = True) -> None:
-        """커스텀 방의 대전 모드를 바꾼다 (방장만, S-073). 바뀐 모드는 room 안내로 돌아온다."""
+        """커스텀 방의 대전 모드를 바꾼다 (방장만, S-076). 바뀐 모드는 room 안내로 돌아온다."""
         self.net.send(RoomMode(mode, bool(friendly_fire)))
 
     def request_stats(self) -> None:

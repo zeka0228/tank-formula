@@ -68,7 +68,7 @@ def test_bad_mode_rejected(host_factory, sessions):
 
 
 def _all_ready(ss):
-    """커스텀 방 대기실: 방장(ss[0])을 뺀 모두가 준비 완료를 누르고, 방장이 그걸 본 뒤 게임 시작을 누른다 (S-073)."""
+    """커스텀 방 대기실: 방장(ss[0])을 뺀 모두가 준비 완료를 누르고, 방장이 그걸 본 뒤 게임 시작을 누른다 (S-076)."""
     owner, guests = ss[0], ss[1:]
     for s in guests:
         s.room_ready(True)
@@ -157,11 +157,11 @@ def test_custom_room_ready_and_settings(host_factory, sessions):
     assert pump([a], lambda: a.room_info.ready == (False, True))
     b.room_ready(False)
     assert pump([a], lambda: a.room_info.ready == (False, False))
-    # 방장은 준비 완료가 없다 (보내도 표시되지 않음, S-073)
+    # 방장은 준비 완료가 없다 (보내도 표시되지 않음, S-076)
     a.room_ready(True)
     time.sleep(0.2)
     assert pump([a], lambda: a.room_info.ready == (False, False))
-    # 손님이 준비하지 않았으면 게임 시작은 거절된다 (S-073)
+    # 손님이 준비하지 않았으면 게임 시작은 거절된다 (S-076)
     a.last_error = None
     a.room_start()
     assert pump([a], lambda: a.last_error is not None and "준비" in a.last_error)
@@ -187,7 +187,7 @@ def test_custom_room_ready_and_settings(host_factory, sessions):
 
 
 def test_custom_room_owner_changes_mode(host_factory, sessions):
-    """S-073 (B-029): 방장은 방을 만든 뒤에도 대기실에서 모드를 바꾼다. 손님은 못 바꾸고,
+    """S-076 (B-029): 방장은 방을 만든 뒤에도 대기실에서 모드를 바꾼다. 손님은 못 바꾸고,
     인원이 새 정원보다 많으면 거절, 바뀌면 준비가 풀리고 그 모드로 판이 열린다."""
     h = host_factory(keep=True, level_id=None)
     a = sessions(h.port, "maker", room="new")          # 1대1로 만든 방
@@ -253,7 +253,7 @@ def test_custom_room_ready_resets_when_member_leaves(host_factory, sessions):
 
 
 def test_custom_room_new_owner_after_owner_leaves(host_factory, sessions):
-    """S-073: 방장이 나가면 다음 사람이 방장이 되고, 그 사람의 준비 표시는 지워진다 (방장은 게임 시작을 누름)."""
+    """S-076: 방장이 나가면 다음 사람이 방장이 되고, 그 사람의 준비 표시는 지워진다 (방장은 게임 시작을 누름)."""
     h = host_factory(keep=True, level_id=None)
     a = sessions(h.port, "boss1", mode="ffa", room="new")
     assert a.connect() and pump([a], lambda: a.room_info is not None)

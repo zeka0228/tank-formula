@@ -49,7 +49,7 @@ PX = theme.PX
 MENU_SEED = 20261130      # 메인 화면 배경 지형 시드 (늘 같은 풍경)
 CONNECT_TIMEOUT = 10.0    # 온라인 접속을 기다리는 최대 시간 (초)
 TOP = 130                 # 제목 줄 아래, 화면 본문이 시작하는 높이 (px)
-ROOM_ROW = 52             # 커스텀 방 대기실 판의 줄 간격 (px, S-068). 대전 모드 줄이 늘어 58 → 52 (S-073)
+ROOM_ROW = 52             # 커스텀 방 대기실 판의 줄 간격 (px, S-068). 대전 모드 줄이 늘어 58 → 52 (S-076)
 HISTORY_ROWS = 10         # 대전 기록 화면에 보이는 줄 수
 HOME_ROWS = 5             # 홈 화면 '최근 대전'에 보이는 줄 수
 TILE_STEP = 92            # 홈 화면 메뉴 칸 한 줄 높이 (칸 80 + 틈 12, px)
@@ -616,7 +616,7 @@ class MainMenu(Entity):
                                            on_click=lambda: self.start_online(room="new"), primary=False,
                                            text_scale=0.85)
         # 아군 피해 켬/끔은 공개 매칭에는 쓰이지 않는다(공개 2대2는 늘 켬). 그래서 이 화면에서 빼고
-        # 방을 만든 뒤 대기실의 '대전 모드' 줄에서 방장이 고른다 (S-073). 새 방은 켬으로 시작한다
+        # 방을 만든 뒤 대기실의 '대전 모드' 줄에서 방장이 고른다 (S-076). 새 방은 켬으로 시작한다
         label(root, "방 코드", cx, TOP + 560, scale=0.72, col=theme.TEXT_SUB)
         self.code_field = self._field(root, cx + 90, TOP + 560, "ABCDEFGHJKLMNPQRSTUVWXYZ23456789abcdefghjkmnpqrstuvwxyz",
                                       cfg.room_code, w=160, on_submit=self._join_code)
@@ -633,7 +633,7 @@ class MainMenu(Entity):
     def _pick_mode(self, key: str, sound: bool = True) -> None:
         """매칭 모드를 고른다 (공개 매칭과 새 커스텀 방에 쓰인다). 공개 매칭 중에는 바꾸지 않는다.
 
-        커스텀 방 대기실에 있을 때는 방장이면 그 방의 모드를 바꾼다 (S-073, B-029). 예전에는 방을 만든 뒤
+        커스텀 방 대기실에 있을 때는 방장이면 그 방의 모드를 바꾼다 (S-076, B-029). 예전에는 방을 만든 뒤
         이 버튼을 눌러도 아무 일이 없어, 방을 만들기 전에 고른 모드로 고정되었다.
         """
         if key not in mm.MODE_NAMES:
@@ -885,7 +885,7 @@ class MainMenu(Entity):
         me = self.cfg.nickname
         owner = info.owner == me
         x = 48 + 40
-        # 위쪽 모드 버튼도 방의 모드를 가리키게 한다 (방장은 그 버튼으로도 모드를 바꿀 수 있다, S-073)
+        # 위쪽 모드 버튼도 방의 모드를 가리키게 한다 (방장은 그 버튼으로도 모드를 바꿀 수 있다, S-076)
         self._paint_mode_buttons(info.mode)
         label(root, f"커스텀 방 {info.code}", x, TOP + 305, scale=1.25, col=theme.ACCENT_DARK)
         label(root, "친구에게 방 코드를 알려 주세요 (MMR, 경험치 변화 없음)", x + 300, TOP + 305, scale=0.72,
@@ -895,7 +895,7 @@ class MainMenu(Entity):
         # 왼쪽: 판 설정
         label(root, "판 설정" + ("" if owner else " (방장만 바꿀 수 있음)"), x, TOP + 390, scale=0.8)
         w = 620
-        # 첫 줄: 대전 모드와 아군 피해 (S-073). 지금 인원보다 정원이 적은 모드는 화살표가 건너뛴다
+        # 첫 줄: 대전 모드와 아군 피해 (S-076). 지금 인원보다 정원이 적은 모드는 화살표가 건너뛴다
         y = TOP + 435
         box(root, x, y - 25, w, 50, col=theme.PANEL_SOFT)
         label(root, "대전 모드", x + 24, y, scale=0.85)
@@ -919,7 +919,7 @@ class MainMenu(Entity):
         label(root, "참가자", rx, TOP + 390, scale=0.8)
         for i, seat in enumerate(mm.room_seats(info, me)):
             y = TOP + 435 + i * ROOM_ROW
-            # 2대2는 A팀 빨강, B팀 파랑으로 자리 바탕과 팀 글자를 칠한다 (S-073). 준비 여부는 오른쪽 글자 색으로 본다
+            # 2대2는 A팀 빨강, B팀 파랑으로 자리 바탕과 팀 글자를 칠한다 (S-076). 준비 여부는 오른쪽 글자 색으로 본다
             team_col, team_soft = mm.room_team_colors(seat.team)
             bg = team_soft if team_soft is not None else (theme.MINT_SOFT if seat.ready else theme.PANEL_SOFT)
             box(root, rx, y - 25, rw, 50, col=bg)
@@ -933,7 +933,7 @@ class MainMenu(Entity):
             tags += " · 나" if seat.me else ""
             label(root, seat.name + tags, nx, y, scale=0.82, col=theme.TEXT, fit=rw - (nx - rx) - 150)
             if seat.owner:
-                # 방장은 준비 완료가 없다 (게임 시작을 누른다, S-073)
+                # 방장은 준비 완료가 없다 (게임 시작을 누른다, S-076)
                 label(root, "방장", rx + rw - 24, y, scale=0.78, col=theme.ACCENT_DARK, origin=(0.5, 0))
                 continue
             label(root, "준비 완료" if seat.ready else "준비 중", rx + rw - 24, y, scale=0.78,
@@ -941,7 +941,7 @@ class MainMenu(Entity):
         # 아래 버튼: 방장은 게임 시작, 다른 사람은 준비 완료 / 준비 취소. 그리고 방 나가기
         by = TOP + 435 + 4 * ROOM_ROW + 6      # 참가자는 4줄까지라 다섯째 줄 자리에 버튼을 둔다 (줄과 붙지 않게 6px 띄움)
         if owner:
-            # 방장 (S-073): 정원이 차고 다른 모두가 준비 완료여야 색이 들어오고 누를 수 있다. 그 전에는 회색이며
+            # 방장 (S-076): 정원이 차고 다른 모두가 준비 완료여야 색이 들어오고 누를 수 있다. 그 전에는 회색이며
             # on_click을 달지 않는다 (Ursina Button.disabled는 겉모습만 바꾸고 클릭은 그대로 넘기기 때문, B-018)
             can = mm.room_can_start(info)
             self.room_ready_btn = make_button(root, "게임 시작", rx + 150, by, 300, 56,
@@ -1028,7 +1028,7 @@ class MainMenu(Entity):
         self.shell.audio.play("click")
 
     def _room_start(self) -> None:
-        """방장: 게임 시작 (S-073). 다시 확인한 뒤 보낸다 (회색일 때 눌린 클릭이 새어 들어와도 무시)."""
+        """방장: 게임 시작 (S-076). 다시 확인한 뒤 보낸다 (회색일 때 눌린 클릭이 새어 들어와도 무시)."""
         s = self.online_session
         info = s.room_info if s is not None else None
         if info is None or info.owner != self.cfg.nickname or not mm.room_can_start(info):

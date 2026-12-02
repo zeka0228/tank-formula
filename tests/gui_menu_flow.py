@@ -469,7 +469,7 @@ def main() -> int:
     step(1)
     m.open("match")
     step(2)
-    assert m.match_btn.enabled and not hasattr(m, "ff_btn")   # 아군 피해 버튼은 대기실로 옮김 (S-073)
+    assert m.match_btn.enabled and not hasattr(m, "ff_btn")   # 아군 피해 버튼은 대기실로 옮김 (S-076)
     # 4-1. 커스텀 방 (S-034): 2대2를 골라 방을 만들고 코드 안내를 확인한 뒤 나간다
     m._pick_mode("team")
     m.start_online(room="new")
@@ -495,11 +495,11 @@ def main() -> int:
     step(3)
     info = m.online_session.room_info
     assert info.settings.turn_time == 45 and info.settings.hp >= 150 and info.ready == (False,), info
-    # 방장은 준비 완료 대신 게임 시작 (S-073). 혼자라 회색이고 눌러도 시작하지 않는다
+    # 방장은 준비 완료 대신 게임 시작 (S-076). 혼자라 회색이고 눌러도 시작하지 않는다
     assert m.room_ready_btn.text == "게임 시작" and m.room_ready_btn.disabled, m.room_ready_btn.text
     assert getattr(m.room_ready_btn, "on_click", None) is None
     shot("10b_custom_room_lobby")
-    # 4-3. 대기실에서 모드 바꾸기 (S-073, B-029): 위쪽 모드 버튼(1대1)과 '대전 모드' 줄 화살표
+    # 4-3. 대기실에서 모드 바꾸기 (S-076, B-029): 위쪽 모드 버튼(1대1)과 '대전 모드' 줄 화살표
     m._pick_mode("duel")
     end = time.monotonic() + 5
     while time.monotonic() < end and m.online_session.room_info.mode != "duel":
@@ -519,7 +519,7 @@ def main() -> int:
     info = m.online_session.room_info
     assert info.mode == "team" and info.friendly_fire is False and info.capacity == 4, info
     shot("10c_custom_room_mode_team")
-    # 4-4. 게임 시작 버튼 (S-073): 1대1로 되돌리고 손님 charlie가 들어와 준비하면 방장 버튼에 색이 들어온다
+    # 4-4. 게임 시작 버튼 (S-076): 1대1로 되돌리고 손님 charlie가 들어와 준비하면 방장 버튼에 색이 들어온다
     m._pick_mode("duel")
     end = time.monotonic() + 5
     while time.monotonic() < end and m.online_session.room_info.mode != "duel":

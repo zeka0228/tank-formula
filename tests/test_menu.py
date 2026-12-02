@@ -251,7 +251,7 @@ def test_room_lobby_rows():
     assert seats[3].name == ""
     assert mm.my_ready(info, "fox") and not mm.my_ready(info, "dog") and not mm.my_ready(info, "nobody")
     text = mm.room_status(info, "dog")
-    # 방장(cat)의 준비는 세지 않는다 (S-073): 손님 dog, fox 중 fox만 준비
+    # 방장(cat)의 준비는 세지 않는다 (S-076): 손님 dog, fox 중 fox만 준비
     assert "3/4명" in text and "준비 1/2명" in text and "1명 더 들어오고" in text and "방장만" in text
     assert not mm.room_can_start(info)
     full = RoomInfo(code="AB3K", mode="duel", members=("cat", "dog"), capacity=2, owner="cat", ready=(True, False))
@@ -263,7 +263,7 @@ def test_room_lobby_rows():
 
 
 def test_room_mode_row_and_team_colors():
-    """S-073: 대기실 '대전 모드' 줄 글자와 화살표 이동 (인원보다 정원이 적은 모드는 건너뜀), 팀 색."""
+    """S-076: 대기실 '대전 모드' 줄 글자와 화살표 이동 (인원보다 정원이 적은 모드는 건너뜀), 팀 색."""
     from client import theme
     from core.protocol import RoomInfo
     one = RoomInfo(code="AB3K", mode="duel", members=("cat",), capacity=2, owner="cat")

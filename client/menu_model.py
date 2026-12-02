@@ -525,7 +525,7 @@ def room_settings_rows(info) -> list[tuple[str, str, str]]:
     return rows
 
 
-# 커스텀 방 대기실의 '대전 모드' 줄 (S-073): 화살표로 이 순서대로 옮긴다. (모드, 아군 피해)
+# 커스텀 방 대기실의 '대전 모드' 줄 (S-076): 화살표로 이 순서대로 옮긴다. (모드, 아군 피해)
 # 아군 피해는 2대2 팀전에서만 의미가 있어 팀전만 켬/끔 두 칸이다.
 ROOM_MODE_CHOICES: tuple[tuple[str, bool], ...] = (
     ("duel", True),
@@ -564,7 +564,7 @@ def room_mode_step(info, d: int, current: tuple[str, bool] | None = None) -> tup
 
 
 def room_team_colors(team: str):
-    """대기실 자리의 (팀 글자 색, 자리 바탕 색). A팀 빨강, B팀 파랑 (S-073). 팀이 없으면 (보조 글자 색, None)."""
+    """대기실 자리의 (팀 글자 색, 자리 바탕 색). A팀 빨강, B팀 파랑 (S-076). 팀이 없으면 (보조 글자 색, None)."""
     from client import theme
     if team == "A팀":
         return theme.TEAM_A, theme.TEAM_A_SOFT
@@ -588,7 +588,7 @@ def room_seats(info, me: str) -> list[RoomSeat]:
 
 
 def room_can_start(info) -> bool:
-    """방장이 게임 시작을 누를 수 있는지: 정원이 찼고 방장을 뺀 모두가 준비 완료 (S-073, 호스트 Lobby.all_ready와 같음)."""
+    """방장이 게임 시작을 누를 수 있는지: 정원이 찼고 방장을 뺀 모두가 준비 완료 (S-076, 호스트 Lobby.all_ready와 같음)."""
     ready = tuple(info.ready) + (False,) * (len(info.members) - len(info.ready))
     return len(info.members) >= info.capacity and all(ready[1:len(info.members)])
 
@@ -596,7 +596,7 @@ def room_can_start(info) -> bool:
 def room_status(info, me: str) -> str:
     """커스텀 방 안내 한 줄: 몇 명 모였고 몇 명 준비했는지, 무엇을 기다리는지.
 
-    방장은 준비 완료를 누르지 않으므로 준비 수는 방장을 뺀 인원으로 센다 (S-073).
+    방장은 준비 완료를 누르지 않으므로 준비 수는 방장을 뺀 인원으로 센다 (S-076).
     """
     n, cap = len(info.members), info.capacity
     guests = max(0, n - 1)
