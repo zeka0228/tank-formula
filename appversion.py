@@ -12,4 +12,4 @@ GitHub Release의 태그(v1.0, v1.1 …)와 같은 숫자를 적는다. 게임�
 커밋 해시(build_version.txt)는 이것과 별개로 서버와 맞춰 보는 코드 버전이다 (net/host.code_version).
 """
 
-APP_VERSION = "1.1"
+APP_VERSION = "1.2"
