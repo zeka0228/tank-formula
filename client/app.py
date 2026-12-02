@@ -1100,8 +1100,11 @@ class GameClient(Entity):
         fg = window_in_foreground()
         if fg is None:
             return
-        if fg and self.audio.background:
+        # 돌아온 순간을 소리 상태가 아니라 지난 프레임의 포커스로 안다
+        # (설정 "백그라운드에서 소리 끄기"가 꺼져 있으면 audio.background는 늘 False라서, B-030)
+        if fg and getattr(self, "_was_foreground", True) is False:
             winime.disable_ime(winime.game_window_handle())
+        self._was_foreground = fg
         self.audio.set_background(not fg)
 
     # 매 프레임 -------------------------------------------------------------------
@@ -1251,7 +1254,14 @@ class GameClient(Entity):
 
 
 def window_in_foreground() -> bool | None:
-    """게임 창이 앞에 있어 키보드 포커스를 가지면 True, 아니면 False. 창 정보를 못 읽으면 None."""
+    """게임 창이 앞에 있어 키보드 포커스를 가지면 True, 아니면 False. 창 정보를 못 읽으면 None.
+
+    Windows에서는 Win32로 맨 앞 창을 직접 비교한다 (B-030). Panda3D 창 속성만 보면
+    설치본에서 창이 뒤로 가도 소리가 꺼지지 않았다. 그 밖의 OS는 Panda3D 속성을 쓴다.
+    """
+    fg = winime.is_foreground(winime.game_window_handle())
+    if fg is not None:
+        return fg
     try:
         win = application.base.win
         props = win.getProperties()
