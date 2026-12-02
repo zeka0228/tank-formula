@@ -37,6 +37,10 @@ UninstallDisplayIcon={app}\TankFormula.exe
 UninstallDisplayName=수식 탱크 대전
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+; 게임이 켜져 있으면 덮어쓸 수 없다. 파일 하나짜리 exe는 창 없는 실행기 프로세스가 하나 더 있어서
+; Restart Manager가 정상 종료를 못 시키는 일이 있다 (2026-12-02 확인, B-023). 강제로 닫고, [Code]에서 한 번 더 끈다
+CloseApplications=force
+RestartApplications=no
 
 [Languages]
 Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
@@ -56,3 +60,24 @@ Filename: "{app}\TankFormula.exe"; Description: "지금 게임 실행"; WorkingD
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\data"
 Type: filesandordirs; Name: "{app}\logs"
+
+[Code]
+// 설치·제거 전에 남아 있는 게임 프로세스를 끈다 (B-023). 실패해도 설치는 계속한다
+procedure KillGame();
+var
+  Code: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM TankFormula.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  KillGame();
+  Result := '';
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  KillGame();
+  Result := True;
+end;
