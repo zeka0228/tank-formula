@@ -251,10 +251,39 @@ def test_room_lobby_rows():
     assert seats[3].name == ""
     assert mm.my_ready(info, "fox") and not mm.my_ready(info, "dog") and not mm.my_ready(info, "nobody")
     text = mm.room_status(info, "dog")
-    assert "3/4명" in text and "준비 2/3명" in text and "1명 더 들어오면" in text and "방장만" in text
+    # 방장(cat)의 준비는 세지 않는다 (S-073): 손님 dog, fox 중 fox만 준비
+    assert "3/4명" in text and "준비 1/2명" in text and "1명 더 들어오고" in text and "방장만" in text
+    assert not mm.room_can_start(info)
     full = RoomInfo(code="AB3K", mode="duel", members=("cat", "dog"), capacity=2, owner="cat", ready=(True, False))
-    assert "1명이 더 준비하면" in mm.room_status(full, "cat")
+    assert "1명이 더 준비하면" in mm.room_status(full, "cat") and not mm.room_can_start(full)
+    go = RoomInfo(code="AB3K", mode="duel", members=("cat", "dog"), capacity=2, owner="cat", ready=(False, True))
+    assert mm.room_can_start(go)
+    assert "게임 시작을 눌러" in mm.room_status(go, "cat") and "기다립니다" in mm.room_status(go, "dog")
     assert mm.room_seats(full, "cat")[0].team == ""
+
+
+def test_room_mode_row_and_team_colors():
+    """S-073: 대기실 '대전 모드' 줄 글자와 화살표 이동 (인원보다 정원이 적은 모드는 건너뜀), 팀 색."""
+    from client import theme
+    from core.protocol import RoomInfo
+    one = RoomInfo(code="AB3K", mode="duel", members=("cat",), capacity=2, owner="cat")
+    assert mm.room_mode_text(one) == "1대1"
+    assert mm.room_mode_step(one, 1) == ("ffa", True)
+    assert mm.room_mode_step(one, -1) is None                       # 맨 앞
+    assert mm.room_mode_step(one, 1, ("team", True)) == ("team", False)   # 답을 기다리는 값에서 이어 감
+    team = RoomInfo(code="AB3K", mode="team", members=("a", "b", "c"), capacity=4, owner="a",
+                    friendly_fire=False)
+    assert mm.room_mode_text(team) == "2대2 팀전 · 아군 피해 끔"
+    assert mm.room_mode_step(team, 1) is None
+    assert mm.room_mode_step(team, -1) == ("team", True)
+    # 3명이면 1대1(2명)은 건너뛰고 4인 개인전에서 멈춘다
+    ffa = RoomInfo(code="AB3K", mode="ffa", members=("a", "b", "c"), capacity=4, owner="a")
+    assert mm.room_mode_step(ffa, -1) is None
+    two = RoomInfo(code="AB3K", mode="ffa", members=("a", "b"), capacity=4, owner="a")
+    assert mm.room_mode_step(two, -1) == ("duel", True)
+    assert mm.room_team_colors("A팀") == (theme.TEAM_A, theme.TEAM_A_SOFT)
+    assert mm.room_team_colors("B팀") == (theme.TEAM_B, theme.TEAM_B_SOFT)
+    assert mm.room_team_colors("")[1] is None
 
 
 def test_mmr_text_and_mode_rows():

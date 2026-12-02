@@ -469,10 +469,9 @@ def main() -> int:
     step(1)
     m.open("match")
     step(2)
-    assert m.match_btn.enabled and m.ff_btn is not None
+    assert m.match_btn.enabled and not hasattr(m, "ff_btn")   # 아군 피해 버튼은 대기실로 옮김 (S-073)
     # 4-1. 커스텀 방 (S-034): 2대2를 골라 방을 만들고 코드 안내를 확인한 뒤 나간다
     m._pick_mode("team")
-    assert m.ff_btn.enabled, "2대2에서 아군 피해 버튼이 꺼져 있다"
     m.start_online(room="new")
     end = time.monotonic() + 10
     while time.monotonic() < end and (m.online_session is None or m.online_session.room_info is None):
@@ -490,21 +489,68 @@ def main() -> int:
     while time.monotonic() < end and m.online_session.room_info.settings.turn_time != 45:
         step(1)
     m._room_step("hp", 1)
-    step(3)
-    m._room_toggle_ready()
     end = time.monotonic() + 5
-    while time.monotonic() < end and not m.online_session.room_info.ready[0]:
+    while time.monotonic() < end and m.online_session.room_info.settings.hp < 150:
         step(1)
     step(3)
     info = m.online_session.room_info
-    assert info.settings.turn_time == 45 and info.settings.hp >= 150 and info.ready == (True,), info
-    assert m.room_ready_btn.text == "준비 취소", m.room_ready_btn.text
+    assert info.settings.turn_time == 45 and info.settings.hp >= 150 and info.ready == (False,), info
+    # 방장은 준비 완료 대신 게임 시작 (S-073). 혼자라 회색이고 눌러도 시작하지 않는다
+    assert m.room_ready_btn.text == "게임 시작" and m.room_ready_btn.disabled, m.room_ready_btn.text
+    assert getattr(m.room_ready_btn, "on_click", None) is None
     shot("10b_custom_room_lobby")
+    # 4-3. 대기실에서 모드 바꾸기 (S-073, B-029): 위쪽 모드 버튼(1대1)과 '대전 모드' 줄 화살표
+    m._pick_mode("duel")
+    end = time.monotonic() + 5
+    while time.monotonic() < end and m.online_session.room_info.mode != "duel":
+        step(1)
+    step(3)
+    info = m.online_session.room_info
+    assert info.mode == "duel" and info.capacity == 2, info
+    assert m.cfg.match_mode == "team"          # 방 모드만 바뀌고 내가 고른 매칭 모드는 그대로
+    m._room_mode_step(1)                       # 1대1 → 4인 개인전
+    m._room_mode_step(1)                       # → 2대2 아군 피해 켬 (답을 기다리지 않고 이어 감)
+    m._room_mode_step(1)                       # → 2대2 아군 피해 끔
+    end = time.monotonic() + 5
+    while time.monotonic() < end and not (m.online_session.room_info.mode == "team"
+                                          and not m.online_session.room_info.friendly_fire):
+        step(1)
+    step(3)
+    info = m.online_session.room_info
+    assert info.mode == "team" and info.friendly_fire is False and info.capacity == 4, info
+    shot("10c_custom_room_mode_team")
+    # 4-4. 게임 시작 버튼 (S-073): 1대1로 되돌리고 손님 charlie가 들어와 준비하면 방장 버튼에 색이 들어온다
+    m._pick_mode("duel")
+    end = time.monotonic() + 5
+    while time.monotonic() < end and m.online_session.room_info.mode != "duel":
+        step(1)
+    guest = RemoteSession("127.0.0.1", port, "charlie", room=m.online_session.room_info.code)
+    assert guest.connect()
+    end = time.monotonic() + 5
+    while time.monotonic() < end and len(m.online_session.room_info.members) < 2:
+        guest.tick(time.monotonic())
+        step(1)
+    step(3)
+    assert m.room_ready_btn.disabled, "손님이 준비 전인데 게임 시작에 색이 들어옴"
+    guest.room_ready(True)
+    end = time.monotonic() + 5
+    while time.monotonic() < end and not m.online_session.room_info.ready[1:2] == (True,):
+        guest.tick(time.monotonic())
+        step(1)
+    step(3)
+    assert m.room_ready_btn.text == "게임 시작" and not m.room_ready_btn.disabled
+    assert getattr(m.room_ready_btn, "on_click", None) is not None
+    shot("10d_custom_room_start_ready")
+    guest.close()
+    end = time.monotonic() + 5
+    while time.monotonic() < end and len(m.online_session.room_info.members) > 1:
+        step(1)
+    step(3)
     m.cancel_online()
     step(3)
     assert m.room_root is None and m.match_lower.enabled
     m._pick_mode("duel")
-    assert not m.ff_btn.enabled and m.match_btn.enabled
+    assert m.match_btn.enabled
     time.sleep(0.3)          # 호스트가 나간 연결을 정리할 시간
     step(3)
     m.start_online()

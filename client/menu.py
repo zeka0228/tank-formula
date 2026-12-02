@@ -49,7 +49,7 @@ PX = theme.PX
 MENU_SEED = 20261130      # 메인 화면 배경 지형 시드 (늘 같은 풍경)
 CONNECT_TIMEOUT = 10.0    # 온라인 접속을 기다리는 최대 시간 (초)
 TOP = 130                 # 제목 줄 아래, 화면 본문이 시작하는 높이 (px)
-ROOM_ROW = 58             # 커스텀 방 대기실 판의 줄 간격 (px, S-068)
+ROOM_ROW = 52             # 커스텀 방 대기실 판의 줄 간격 (px, S-068). 대전 모드 줄이 늘어 58 → 52 (S-073)
 HISTORY_ROWS = 10         # 대전 기록 화면에 보이는 줄 수
 HOME_ROWS = 5             # 홈 화면 '최근 대전'에 보이는 줄 수
 TILE_STEP = 92            # 홈 화면 메뉴 칸 한 줄 높이 (칸 80 + 틈 12, px)
@@ -567,9 +567,6 @@ class MainMenu(Entity):
         # 모드 고르기
         label(root, "모드", x, TOP + 165, scale=0.75, col=theme.TEXT_SUB)
         self.mode_buttons = {}
-        # 이전에 연 매칭 화면의 버튼은 페이지와 함께 지워졌다. 남은 참조로 _pick_mode가 글자를 바꾸면
-        # Panda3D가 지워진 노드라며 멈추므로 (B-019), 새 버튼을 만들기 전까지 비워 둔다
-        self.ff_btn = None
         for i, (key, name) in enumerate(mm.MODE_NAMES.items()):
             self.mode_buttons[key] = make_button(root, name, x + 170 + i * 220, TOP + 165, 200, 52,
                                                  on_click=(lambda k=key: self._pick_mode(k)), text_scale=0.85)
@@ -618,9 +615,8 @@ class MainMenu(Entity):
         self.room_create_btn = make_button(root, "방 만들기", cx + 90, TOP + 490, 180, 52,
                                            on_click=lambda: self.start_online(room="new"), primary=False,
                                            text_scale=0.85)
-        self.ff_btn = make_button(root, "", cx + 300, TOP + 490, 200, 52, on_click=self._toggle_ff, primary=False,
-                                  text_scale=0.75)
-        self._toggle_ff(flip=False)
+        # 아군 피해 켬/끔은 공개 매칭에는 쓰이지 않는다(공개 2대2는 늘 켬). 그래서 이 화면에서 빼고
+        # 방을 만든 뒤 대기실의 '대전 모드' 줄에서 방장이 고른다 (S-073). 새 방은 켬으로 시작한다
         label(root, "방 코드", cx, TOP + 560, scale=0.72, col=theme.TEXT_SUB)
         self.code_field = self._field(root, cx + 90, TOP + 560, "ABCDEFGHJKLMNPQRSTUVWXYZ23456789abcdefghjkmnpqrstuvwxyz",
                                       cfg.room_code, w=160, on_submit=self._join_code)
@@ -635,28 +631,32 @@ class MainMenu(Entity):
                         primary=False)
 
     def _pick_mode(self, key: str, sound: bool = True) -> None:
-        """매칭 모드를 고른다 (공개 매칭과 새 커스텀 방에 쓰인다). 매칭 중에는 바꾸지 않는다."""
-        if self.online_session is not None or key not in mm.MODE_NAMES:
+        """매칭 모드를 고른다 (공개 매칭과 새 커스텀 방에 쓰인다). 공개 매칭 중에는 바꾸지 않는다.
+
+        커스텀 방 대기실에 있을 때는 방장이면 그 방의 모드를 바꾼다 (S-073, B-029). 예전에는 방을 만든 뒤
+        이 버튼을 눌러도 아무 일이 없어, 방을 만들기 전에 고른 모드로 고정되었다.
+        """
+        if key not in mm.MODE_NAMES:
+            return
+        s = self.online_session
+        if s is not None:
+            info = s.room_info
+            if info is not None and info.owner == self.cfg.nickname:
+                # 팀전으로 갈 때 아군 피해는 지금 방 값을 이어 간다 (다른 모드면 켬)
+                ff = info.friendly_fire if info.mode == "team" else True
+                self._room_set_mode((key, ff))
             return
         self.cfg.match_mode = key
         self.cfg.save()
-        for k, b in self.mode_buttons.items():
-            b.color = theme.ACCENT if k == key else theme.BUTTON_SOFT
-            b.text_color = theme.TEXT_ON_ACCENT if k == key else theme.ACCENT_DARK
-        if getattr(self, "ff_btn", None) is not None:
-            self._toggle_ff(flip=False)
+        self._paint_mode_buttons(key)
         if sound:
             self.shell.audio.play("click")
 
-    def _toggle_ff(self, flip: bool = True) -> None:
-        """새 커스텀 방의 아군 피해 켜고 끄기 (2대2에서만 보인다)."""
-        if flip:
-            self.cfg.friendly_fire = not self.cfg.friendly_fire
-            self.cfg.save()
-            self.shell.audio.play("click")
-        self.ff_btn.text = "아군 피해 켬" if self.cfg.friendly_fire else "아군 피해 끔"
-        self.ff_btn.enabled = self.cfg.match_mode == "team"
-        style_toggle(self.ff_btn, self.cfg.friendly_fire, self.ff_btn.enabled)
+    def _paint_mode_buttons(self, key: str) -> None:
+        """위쪽 모드 버튼 셋 중 key만 진하게 칠한다."""
+        for k, b in getattr(self, "mode_buttons", {}).items():
+            b.color = theme.ACCENT if k == key else theme.BUTTON_SOFT
+            b.text_color = theme.TEXT_ON_ACCENT if k == key else theme.ACCENT_DARK
 
     def _toggle_level(self, flip: bool = True) -> None:
         """공개 매칭의 "레벨 다른 사람과 매칭하지 않기" 켜고 끄기 (S-059). 매칭 중에는 바꾸지 않는다."""
@@ -704,7 +704,7 @@ class MainMenu(Entity):
         cfg = self.cfg
         self.online_events = []
         s = RemoteSession(cfg.host, cfg.port, cfg.nickname, version=code_version(), session=cfg.session,
-                          mode="team" if party else cfg.match_mode, room=room, friendly_fire=cfg.friendly_fire,
+                          mode="team" if party else cfg.match_mode, room=room,
                           same_level=cfg.same_level, party=party)
         s.on_event(self.online_events.append)
         s.net.start()
@@ -885,16 +885,27 @@ class MainMenu(Entity):
         me = self.cfg.nickname
         owner = info.owner == me
         x = 48 + 40
-        ff = "" if info.mode != "team" else (" · 아군 피해 켬" if info.friendly_fire else " · 아군 피해 끔")
+        # 위쪽 모드 버튼도 방의 모드를 가리키게 한다 (방장은 그 버튼으로도 모드를 바꿀 수 있다, S-073)
+        self._paint_mode_buttons(info.mode)
         label(root, f"커스텀 방 {info.code}", x, TOP + 305, scale=1.25, col=theme.ACCENT_DARK)
-        label(root, f"{mm.MODE_NAMES.get(info.mode, info.mode)}{ff} · 친구에게 방 코드를 알려 주세요 "
-                    f"(MMR, 경험치 변화 없음)", x + 300, TOP + 305, scale=0.72, col=theme.TEXT_SUB)
+        label(root, "친구에게 방 코드를 알려 주세요 (MMR, 경험치 변화 없음)", x + 300, TOP + 305, scale=0.72,
+              col=theme.TEXT_SUB)
         self.room_status_label = label(root, mm.room_status(info, me), x, TOP + 345, scale=0.72,
                                        col=theme.TEXT_SUB, wordwrap=120)
         # 왼쪽: 판 설정
         label(root, "판 설정" + ("" if owner else " (방장만 바꿀 수 있음)"), x, TOP + 390, scale=0.8)
         w = 620
-        for i, (key, title, text) in enumerate(mm.room_settings_rows(info)):
+        # 첫 줄: 대전 모드와 아군 피해 (S-073). 지금 인원보다 정원이 적은 모드는 화살표가 건너뛴다
+        y = TOP + 435
+        box(root, x, y - 25, w, 50, col=theme.PANEL_SOFT)
+        label(root, "대전 모드", x + 24, y, scale=0.85)
+        if owner:
+            arrow_button(root, x + 250, y, -1, lambda: self._room_mode_step(-1))
+            arrow_button(root, x + w - 40, y, 1, lambda: self._room_mode_step(1))
+        label(root, mm.room_mode_text(info), x + (250 + w - 40) / 2, y, scale=0.82, col=theme.ACCENT_DARK,
+              origin=(0, 0), fit=w - 250 - 100)
+        # 나머지 줄: 판 설정 (S-068)
+        for i, (key, title, text) in enumerate(mm.room_settings_rows(info), start=1):
             y = TOP + 435 + i * ROOM_ROW
             box(root, x, y - 25, w, 50, col=theme.PANEL_SOFT)
             label(root, title, x + 24, y, scale=0.85)
@@ -908,9 +919,12 @@ class MainMenu(Entity):
         label(root, "참가자", rx, TOP + 390, scale=0.8)
         for i, seat in enumerate(mm.room_seats(info, me)):
             y = TOP + 435 + i * ROOM_ROW
-            box(root, rx, y - 25, rw, 50, col=theme.MINT_SOFT if seat.ready else theme.PANEL_SOFT)
+            # 2대2는 A팀 빨강, B팀 파랑으로 자리 바탕과 팀 글자를 칠한다 (S-073). 준비 여부는 오른쪽 글자 색으로 본다
+            team_col, team_soft = mm.room_team_colors(seat.team)
+            bg = team_soft if team_soft is not None else (theme.MINT_SOFT if seat.ready else theme.PANEL_SOFT)
+            box(root, rx, y - 25, rw, 50, col=bg)
             if seat.team:
-                label(root, seat.team, rx + 20, y, scale=0.66, col=theme.TEXT_SUB)
+                label(root, seat.team, rx + 20, y, scale=0.72, col=team_col)
             nx = rx + (90 if seat.team else 24)
             if not seat.name:
                 label(root, "빈 자리", nx, y, scale=0.8, col=theme.TEXT_SUB)
@@ -918,14 +932,30 @@ class MainMenu(Entity):
             tags = " (방장)" if seat.owner else ""
             tags += " · 나" if seat.me else ""
             label(root, seat.name + tags, nx, y, scale=0.82, col=theme.TEXT, fit=rw - (nx - rx) - 150)
+            if seat.owner:
+                # 방장은 준비 완료가 없다 (게임 시작을 누른다, S-073)
+                label(root, "방장", rx + rw - 24, y, scale=0.78, col=theme.ACCENT_DARK, origin=(0.5, 0))
+                continue
             label(root, "준비 완료" if seat.ready else "준비 중", rx + rw - 24, y, scale=0.78,
                   col=theme.TOGGLE_ON if seat.ready else theme.TEXT_SUB, origin=(0.5, 0))
-        # 아래 버튼: 준비 완료 / 준비 취소, 방 나가기
-        mine = mm.my_ready(info, me)
-        by = TOP + 435 + 4 * ROOM_ROW          # 참가자는 4줄까지라 다섯째 줄 자리에 버튼을 둔다
-        # 준비 전이면 진한 '준비 완료', 준비한 뒤면 옅은 '준비 취소'
-        self.room_ready_btn = make_button(root, "준비 취소" if mine else "준비 완료", rx + 150, by, 300, 56,
-                                          on_click=self._room_toggle_ready, primary=not mine, text_scale=1.05)
+        # 아래 버튼: 방장은 게임 시작, 다른 사람은 준비 완료 / 준비 취소. 그리고 방 나가기
+        by = TOP + 435 + 4 * ROOM_ROW + 6      # 참가자는 4줄까지라 다섯째 줄 자리에 버튼을 둔다 (줄과 붙지 않게 6px 띄움)
+        if owner:
+            # 방장 (S-073): 정원이 차고 다른 모두가 준비 완료여야 색이 들어오고 누를 수 있다. 그 전에는 회색이며
+            # on_click을 달지 않는다 (Ursina Button.disabled는 겉모습만 바꾸고 클릭은 그대로 넘기기 때문, B-018)
+            can = mm.room_can_start(info)
+            self.room_ready_btn = make_button(root, "게임 시작", rx + 150, by, 300, 56,
+                                              on_click=self._room_start if can else None, primary=can,
+                                              text_scale=1.05)
+            if not can:
+                self.room_ready_btn.disabled = True
+                self.room_ready_btn.color = theme.FIELD_LOCKED
+                self.room_ready_btn.text_color = theme.TEXT_SUB
+        else:
+            mine = mm.my_ready(info, me)
+            # 준비 전이면 진한 '준비 완료', 준비한 뒤면 옅은 '준비 취소'
+            self.room_ready_btn = make_button(root, "준비 취소" if mine else "준비 완료", rx + 150, by, 300, 56,
+                                              on_click=self._room_toggle_ready, primary=not mine, text_scale=1.05)
         make_button(root, "방 나가기", rx + 430, by, 220, 56, on_click=self.cancel_online, primary=False)
 
     def _hide_room(self) -> None:
@@ -935,6 +965,8 @@ class MainMenu(Entity):
             self.room_root = None
         self._room_drawn = None
         self._room_pending = None
+        self._room_mode_pending = None
+        self._paint_mode_buttons(self.cfg.match_mode)   # 방을 나오면 내가 고른 모드로 되돌린다
         if getattr(self, "match_lower", None) is not None:
             self.match_lower.enabled = True
 
@@ -956,6 +988,54 @@ class MainMenu(Entity):
             s.room_settings(new)
             self._room_pending = (new, _time.monotonic())
             self.shell.audio.play("click")
+
+    def _room_mode_step(self, d: int) -> None:
+        """방장: '대전 모드' 줄 화살표. 1대1 → 4인 개인전 → 2대2(아군 피해 켬) → 2대2(끔) 순서로 옮긴다."""
+        s = self.online_session
+        info = s.room_info if s is not None else None
+        if info is None or info.owner != self.cfg.nickname:
+            return
+        # 판 설정 화살표와 같은 까닭으로, 답이 오기 전 다시 누르면 마지막으로 보낸 값에서 이어 간다
+        pending = getattr(self, "_room_mode_pending", None)
+        cur = None
+        if pending is not None and _time.monotonic() - pending[1] < 2.0:
+            cur = pending[0]
+        nxt = mm.room_mode_step(info, d, cur)
+        if nxt is None:
+            self.shell.audio.play("error")   # 끝이거나, 인원이 많아 갈 수 있는 모드가 없다
+            return
+        self._room_set_mode(nxt)
+
+    def _room_set_mode(self, choice: tuple[str, bool]) -> None:
+        """방장: 커스텀 방 모드를 (모드, 아군 피해)로 바꿔 달라고 호스트에 보낸다. 화면은 돌아온 방 안내로 바뀐다."""
+        s = self.online_session
+        info = s.room_info if s is not None else None
+        if info is None:
+            return
+        from core import matchmaking
+        if matchmaking.MODES[choice[0]].players < len(info.members):
+            # 호스트도 거절하지만, 이유를 바로 보여 준다
+            self.room_status_label.text = (f"지금 {len(info.members)}명이 있어 "
+                                           f"{mm.MODE_NAMES[choice[0]]}로 바꿀 수 없습니다")
+            self.room_status_label.color = theme.DANGER
+            self.shell.audio.play("error")
+            return
+        cur = (info.mode, info.friendly_fire if info.mode == "team" else True)
+        if choice == cur:
+            return
+        s.room_mode(*choice)
+        self._room_mode_pending = (choice, _time.monotonic())
+        self.shell.audio.play("click")
+
+    def _room_start(self) -> None:
+        """방장: 게임 시작 (S-073). 다시 확인한 뒤 보낸다 (회색일 때 눌린 클릭이 새어 들어와도 무시)."""
+        s = self.online_session
+        info = s.room_info if s is not None else None
+        if info is None or info.owner != self.cfg.nickname or not mm.room_can_start(info):
+            self.shell.audio.play("error")
+            return
+        s.room_start()
+        self.shell.audio.play("click")
 
     def _room_toggle_ready(self) -> None:
         """준비 완료 ↔ 준비 취소."""
