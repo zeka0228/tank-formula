@@ -60,7 +60,6 @@ class ClientConfig:
     match_mode: str = "duel"       # 매칭 화면에서 마지막으로 고른 모드 'duel', 'ffa', 'team' (S-034)
     mmr: int = 1500                # 마지막으로 호스트에게 받은 MMR (표시용 사본)
     room_code: str = ""            # 마지막으로 입력한 커스텀 방 코드
-    friendly_fire: bool = True     # 커스텀 방을 만들 때 아군 피해
     same_level: bool = False       # 공개 매칭에서 레벨 다른 사람과 매칭하지 않기 (S-059)
     # 접속 대상 (S-051): "ec2" 또는 "local". 위의 host~mmr은 지금 대상의 값이고,
     # 다른 대상의 계정(닉네임, 세션, 경험치 사본)은 profiles에 따로 둔다. EC2 DB와 로컬 DB의 계정은 서로 다르기 때문
@@ -363,6 +362,34 @@ def outcome_for(winner: int | None, my_id: int | None, places: tuple[int, ...] =
     return "승리" if winner == my_id else "패배"
 
 
+def leave_reason(left: set[int] | frozenset[int], winner: int | None, my_id: int | None,
+                 teams: tuple[int, ...] = ()) -> str:
+    """판이 누군가 나가서 끝났을 때 결과 창에 띄울 사유 한 줄 (S-077). 아니면 "".
+
+    left는 판을 끝낸 PlayerLeft의 탱크 id들이다 (마지막 발사 뒤에 나간 사람만, app이 모은다).
+    나가기 버튼, 10초 넘는 끊김, 긴 끊김 3번 뒤 또 끊김이 모두 호스트에서 같은 PlayerLeft로 오므로
+    여기서는 구분하지 않고 "나갔습니다"로 묶는다.
+    - 내 편(나 또는 내 팀)이 이겼고 나간 사람이 상대면: "상대방이 나갔습니다" (팀전은 "상대 팀이 나갔습니다")
+    - 내 팀이 졌고 나간 사람이 내 팀원이면: "팀원이 나갔습니다"
+    - 무승부, 관전/핫시트(my_id None), 나간 사람이 없으면 ""
+    """
+    if not left or winner is None or my_id is None:
+        return ""
+
+    def side(i: int) -> int:
+        """같은 편 비교용 번호. 개인전은 탱크 id가 곧 편이다."""
+        return teams[i] if teams and i < len(teams) else i
+
+    mine = side(my_id)
+    if side(winner) == mine:
+        if any(side(i) != mine for i in left):
+            return "상대 팀이 나갔습니다" if teams else "상대방이 나갔습니다"
+        return ""
+    if teams and any(side(i) == mine and i != my_id for i in left):
+        return "팀원이 나갔습니다"
+    return ""
+
+
 # 모드 표시 이름 (core/matchmaking.MODES와 같은 키)
 MODE_NAMES = {"duel": "1대1", "ffa": "4인 개인전", "team": "2대2 팀전"}
 TEAM_NAMES = ("A팀", "B팀", "C팀", "D팀")
@@ -526,6 +553,54 @@ def room_settings_rows(info) -> list[tuple[str, str, str]]:
     return rows
 
 
+# 커스텀 방 대기실의 '대전 모드' 줄 (S-076): 화살표로 이 순서대로 옮긴다. (모드, 아군 피해)
+# 아군 피해는 2대2 팀전에서만 의미가 있어 팀전만 켬/끔 두 칸이다.
+ROOM_MODE_CHOICES: tuple[tuple[str, bool], ...] = (
+    ("duel", True),
+    ("ffa", True),
+    ("team", True),
+    ("team", False),
+)
+
+
+def room_mode_text(info) -> str:
+    """대전 모드 줄에 보일 글자 (예: '2대2 팀전 · 아군 피해 끔')."""
+    name = MODE_NAMES.get(info.mode, info.mode)
+    if info.mode != "team":
+        return name
+    return f"{name} · 아군 피해 {'켬' if info.friendly_fire else '끔'}"
+
+
+def room_mode_step(info, d: int, current: tuple[str, bool] | None = None) -> tuple[str, bool] | None:
+    """방장이 화살표를 눌렀을 때 옮겨 갈 (모드, 아군 피해). 갈 곳이 없으면 None.
+
+    지금 들어온 사람보다 정원이 적은 모드는 건너뛴다 (예: 3명이 있으면 1대1은 고를 수 없다).
+    current를 주면 그 값에서 옮긴다 (빠르게 여러 번 누를 때 호스트 답을 기다리지 않게).
+    """
+    from core import matchmaking
+    cur = current or (info.mode, info.friendly_fire if info.mode == "team" else True)
+    choices = list(ROOM_MODE_CHOICES)
+    i = choices.index(cur) if cur in choices else 0
+    n = len(info.members)
+    j = i + d
+    while 0 <= j < len(choices):
+        mode = choices[j][0]
+        if matchmaking.MODES[mode].players >= n:
+            return choices[j]
+        j += d
+    return None
+
+
+def room_team_colors(team: str):
+    """대기실 자리의 (팀 글자 색, 자리 바탕 색). A팀 빨강, B팀 파랑 (S-076). 팀이 없으면 (보조 글자 색, None)."""
+    from client import theme
+    if team == "A팀":
+        return theme.TEAM_A, theme.TEAM_A_SOFT
+    if team == "B팀":
+        return theme.TEAM_B, theme.TEAM_B_SOFT
+    return theme.TEXT_SUB, None
+
+
 def room_seats(info, me: str) -> list[RoomSeat]:
     """커스텀 방 참가자 줄. 정원만큼 (모자란 자리는 빈 자리). 팀전은 들어온 순서로 A, B, A, B."""
     ready = tuple(info.ready) + (False,) * (len(info.members) - len(info.ready))
@@ -540,18 +615,30 @@ def room_seats(info, me: str) -> list[RoomSeat]:
     return out
 
 
+def room_can_start(info) -> bool:
+    """방장이 게임 시작을 누를 수 있는지: 정원이 찼고 방장을 뺀 모두가 준비 완료 (S-076, 호스트 Lobby.all_ready와 같음)."""
+    ready = tuple(info.ready) + (False,) * (len(info.members) - len(info.ready))
+    return len(info.members) >= info.capacity and all(ready[1:len(info.members)])
+
+
 def room_status(info, me: str) -> str:
-    """커스텀 방 안내 한 줄: 몇 명 모였고 몇 명 준비했는지, 무엇을 기다리는지."""
+    """커스텀 방 안내 한 줄: 몇 명 모였고 몇 명 준비했는지, 무엇을 기다리는지.
+
+    방장은 준비 완료를 누르지 않으므로 준비 수는 방장을 뺀 인원으로 센다 (S-076).
+    """
     n, cap = len(info.members), info.capacity
-    ready = sum(1 for r in info.ready if r)
+    guests = max(0, n - 1)
+    ready = sum(1 for name, r in zip(info.members, info.ready) if r and name != info.owner)
     if n < cap:
-        wait = f"{cap - n}명 더 들어오면"
-    elif ready < n:
-        wait = f"{n - ready}명이 더 준비하면"
+        wait = f"{cap - n}명 더 들어오고 모두 준비하면 방장이 시작할 수 있습니다."
+    elif ready < guests:
+        wait = f"{guests - ready}명이 더 준비하면 방장이 시작할 수 있습니다."
+    elif info.owner == me:
+        wait = "모두 준비했습니다. 게임 시작을 눌러 주세요."
     else:
-        wait = "곧"
+        wait = "모두 준비했습니다. 방장이 시작하기를 기다립니다."
     owner = "설정은 방장만 바꿀 수 있습니다." if info.owner != me else "설정을 바꾸면 모두의 준비가 풀립니다."
-    return f"{n}/{cap}명 · 준비 {ready}/{n}명 · {wait} 시작합니다. {owner}"
+    return f"{n}/{cap}명 · 준비 {ready}/{guests}명 · {wait} {owner}"
 
 
 def my_ready(info, me: str) -> bool:

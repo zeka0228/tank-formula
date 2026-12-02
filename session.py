@@ -279,8 +279,10 @@ from core.protocol import (  # noqa: E402
     QueueStatus,
     Reward,
     RoomInfo,
+    RoomMode,
     RoomReady,
     RoomSettings,
+    RoomStart,
     ShotFired,
     Stats,
     StatsRequest,
@@ -385,6 +387,14 @@ class RemoteSession(Session):
     def room_settings(self, settings) -> None:
         """커스텀 방의 판 설정을 바꾼다 (방장만, S-068). 바뀐 값은 room 안내로 돌아온다."""
         self.net.send(RoomSettings(settings))
+
+    def room_start(self) -> None:
+        """커스텀 방 방장의 게임 시작 (S-076). 다른 모두가 준비 완료가 아니면 호스트가 not_ready로 거절한다."""
+        self.net.send(RoomStart())
+
+    def room_mode(self, mode: str, friendly_fire: bool = True) -> None:
+        """커스텀 방의 대전 모드를 바꾼다 (방장만, S-076). 바뀐 모드는 room 안내로 돌아온다."""
+        self.net.send(RoomMode(mode, bool(friendly_fire)))
 
     def request_stats(self) -> None:
         """내 통계를 요청한다. 답은 self.stats에 들어온다."""

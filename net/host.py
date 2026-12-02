@@ -71,8 +71,10 @@ from core.protocol import (
     Ready,
     Reward,
     RoomInfo,
+    RoomMode,
     RoomReady,
     RoomSettings,
+    RoomStart,
     ModuleState,
     ItemsUpdate,
     ShotFired,
@@ -361,8 +363,9 @@ class Room:
 class Lobby:
     """커스텀 방의 대기실 (S-034). 코드를 아는 사람만 들어온다.
 
-    정원이 차고 모두 준비 완료(room_ready)를 누르면 판(Room)이 된다 (S-068). 그 전까지 방장은
-    판 설정(턴 시간, 레벨, 비용 한도, 연료, 체력)을 바꿀 수 있고, 설정이 바뀌면 모두의 준비가 풀린다.
+    정원이 차고 방장을 뺀 모두가 준비 완료(room_ready)를 누른 뒤 방장이 게임 시작(room_start)을 누르면
+    판(Room)이 된다 (S-068, S-076). 그 전까지 방장은 판 설정(턴 시간, 레벨, 비용 한도, 연료, 체력)과
+    대전 모드를 바꿀 수 있고, 바뀌면 모두의 준비가 풀린다. 방장은 준비 완료를 누르지 않는다.
 
     slots의 순서가 들어온 순서이자 판의 자리 순서다. 팀전이면 1, 3번째가 A팀, 2, 4번째가 B팀.
     """
@@ -400,8 +403,8 @@ class Lobby:
         return match_settings.resolve_level(self.settings, self.auto_level)
 
     def all_ready(self) -> bool:
-        """정원이 다 찼고 모두 준비 완료인지."""
-        return len(self.slots) >= self.capacity and all(s.name in self.ready for s in self.slots)
+        """정원이 다 찼고 방장을 뺀 모두가 준비 완료인지 (방장이 게임 시작을 누를 수 있는지, S-076)."""
+        return len(self.slots) >= self.capacity and all(s.name in self.ready for s in self.slots[1:])
 
     def info(self) -> RoomInfo:
         """방 안내 메시지. 방장은 가장 먼저 들어와 남아 있는 사람."""
@@ -880,16 +883,17 @@ class Host:
                 return code
 
     def _lobby_changed(self, lobby: Lobby) -> None:
-        """커스텀 방 인원, 준비, 설정이 바뀌었다.
+        """커스텀 방 인원, 준비, 설정, 모드가 바뀌었다.
 
-        비었으면 없애고, 정원이 차고 모두 준비 완료면 판을 열고(S-068), 아니면 모두에게 안내한다.
+        비었으면 없애고, 아니면 모두에게 안내한다. 판은 저절로 열지 않고 방장이 게임 시작을 눌러야 연다 (S-076).
         """
         if not lobby.slots:
             self.lobbies.pop(lobby.code, None)
             log.info("커스텀 방 %s를 닫습니다 (빈 방)", lobby.code)
             return
-        # 나간 사람의 준비 표시는 지운다. 낮은 레벨 사람이 들어오면 고른 레벨을 모두가 연 레벨로 낮춘다
-        lobby.ready &= {s.name for s in lobby.slots}
+        # 나간 사람의 준비 표시는 지운다. 방장은 준비 표시가 없다 (방장이 나가 새 방장이 되면 그 표시도 지움, S-076).
+        # 낮은 레벨 사람이 들어오면 고른 레벨을 모두가 연 레벨로 낮춘다
+        lobby.ready &= {s.name for s in lobby.slots[1:]}
         fixed = match_settings.clamp(lobby.settings, lobby.max_level)
         if fixed != lobby.settings:
             lobby.settings = fixed
@@ -903,25 +907,30 @@ class Host:
         for s in lobby.slots:
             if s.conn is not None:
                 s.conn.send(info)
-        if lobby.all_ready() and len(self.rooms) < MAX_ROOMS:
-            self.lobbies.pop(lobby.code, None)
-            spec = matchmaking.MODES[lobby.mode]
-            # 들어온 순서대로 팀을 번갈아 (A, B, A, B). 개인전은 팀 없음
-            teams = tuple(i % spec.n_teams for i in range(spec.players)) if spec.team_size > 1 else ()
-            group = list(lobby.slots)
-            for s in group:
-                s.lobby = None
-            self._create_room(group, lobby.mode, teams, ranked=False, friendly_fire=lobby.friendly_fire,
-                              code=lobby.code, settings=lobby.settings, level_id=lobby.level_id())
 
-    def _room_message(self, slot: Slot, msg: RoomReady | RoomSettings) -> None:
-        """커스텀 방 대기실의 준비 완료와 설정 바꾸기 (S-068)."""
+    def _start_lobby(self, lobby: Lobby) -> None:
+        """방장이 게임 시작을 눌렀다: 대기실을 판(Room)으로 바꾼다 (S-076, 확인은 부르는 쪽에서)."""
+        self.lobbies.pop(lobby.code, None)
+        spec = matchmaking.MODES[lobby.mode]
+        # 들어온 순서대로 팀을 번갈아 (A, B, A, B). 개인전은 팀 없음
+        teams = tuple(i % spec.n_teams for i in range(spec.players)) if spec.team_size > 1 else ()
+        group = list(lobby.slots)
+        for s in group:
+            s.lobby = None
+        self._create_room(group, lobby.mode, teams, ranked=False, friendly_fire=lobby.friendly_fire,
+                          code=lobby.code, settings=lobby.settings, level_id=lobby.level_id())
+
+    def _room_message(self, slot: Slot, msg: RoomReady | RoomSettings | RoomMode | RoomStart) -> None:
+        """커스텀 방 대기실의 준비 완료와 설정 바꾸기 (S-068), 모드 바꾸기 (S-076)."""
         lobby = slot.lobby
         if lobby is None or slot.conn is None:
             if slot.conn is not None:
                 slot.conn.send(ErrorMsg("no_room", "커스텀 방 대기실에 있을 때만 할 수 있습니다"))
             return
         if isinstance(msg, RoomReady):
+            if lobby.slots and lobby.slots[0] is slot:
+                slot.conn.send(lobby.info())   # 방장은 준비 완료가 없다 (게임 시작을 누른다, S-076). 화면만 맞춘다
+                return
             if msg.ready:
                 lobby.ready.add(slot.name)
             else:
@@ -932,6 +941,20 @@ class Host:
         if not lobby.slots or lobby.slots[0] is not slot:
             slot.conn.send(ErrorMsg("not_owner", "방장만 판 설정을 바꿀 수 있습니다"))
             return
+        if isinstance(msg, RoomMode):
+            self._room_mode(slot, lobby, msg)
+            return
+        if isinstance(msg, RoomStart):
+            # 게임 시작 (S-076): 정원이 차고 다른 모두가 준비 완료일 때만
+            if not lobby.all_ready():
+                slot.conn.send(ErrorMsg("not_ready", "모두 들어와 준비 완료를 눌러야 시작할 수 있습니다"))
+                return
+            if len(self.rooms) >= MAX_ROOMS:
+                slot.conn.send(ErrorMsg("full", "진행 중인 판이 너무 많습니다. 잠시 뒤 다시 눌러 주세요"))
+                return
+            self._log("room_start", slot=slot, code=lobby.code, mode=lobby.mode)
+            self._start_lobby(lobby)
+            return
         new = match_settings.clamp(msg.settings, lobby.max_level)
         if new == lobby.settings:
             slot.conn.send(lobby.info())   # 고칠 것이 없어도 지금 값을 다시 알려 준다 (화면을 맞추게)
@@ -939,6 +962,35 @@ class Host:
         lobby.settings = new
         lobby.ready.clear()                # 바뀐 설정을 모두 다시 확인하도록 준비를 푼다
         self._log("room_settings", slot=slot, code=lobby.code, settings=dataclasses.asdict(new))
+        self._lobby_changed(lobby)
+
+    def _room_mode(self, slot: Slot, lobby: Lobby, msg: RoomMode) -> None:
+        """방장이 대기실에서 대전 모드(1대1, 4인 개인전, 2대2 팀전)와 아군 피해를 바꾼다 (S-076, B-029).
+
+        - 이미 들어온 사람이 새 모드 정원보다 많으면 거절한다. 누구를 내보낼지 호스트가 고르지 않는다
+          (방장이 직접 인원을 맞춘 뒤 다시 바꾸면 된다).
+        - 팀은 따로 저장하지 않는다. 들어온 순서(1, 3번째 A팀 / 2, 4번째 B팀)로 정해지므로 모드만 바꾸면 된다.
+        - 바뀌면 모두의 준비를 푼다 (설정 바꾸기와 같은 원칙: 바뀐 판을 모두 다시 확인하도록).
+        """
+        spec = matchmaking.MODES.get(msg.mode)
+        if spec is None:
+            slot.conn.send(ErrorMsg("bad_mode", f"모르는 모드입니다: {msg.mode}"))
+            return
+        if len(lobby.slots) > spec.players:
+            slot.conn.send(ErrorMsg("room_too_many",
+                                    f"지금 {len(lobby.slots)}명이 있어 {spec.name}({spec.players}명)로 바꿀 수 없습니다"))
+            slot.conn.send(lobby.info())   # 방장 화면을 지금 모드로 되돌리게
+            return
+        ff = bool(msg.friendly_fire)
+        if msg.mode == lobby.mode and ff == lobby.friendly_fire:
+            slot.conn.send(lobby.info())
+            return
+        lobby.mode = msg.mode
+        lobby.friendly_fire = ff
+        for s in lobby.slots:
+            s.mode = msg.mode              # 디버그 창 등에서 보는 자리별 모드도 맞춘다
+        lobby.ready.clear()
+        self._log("room_mode", slot=slot, code=lobby.code, mode=msg.mode, friendly_fire=ff)
         self._lobby_changed(lobby)
 
     def _send_profile(self, slot: Slot) -> None:
@@ -1261,8 +1313,8 @@ class Host:
         if isinstance(msg, DEV_PLAYER_TYPES):
             self._spawn(self._send_dev_players(msg, conn))
             return
-        if isinstance(msg, (RoomReady, RoomSettings)):
-            self._room_message(slot, msg)   # 커스텀 방 대기실 (S-068)
+        if isinstance(msg, (RoomReady, RoomSettings, RoomMode, RoomStart)):
+            self._room_message(slot, msg)   # 커스텀 방 대기실 (S-068, 모드는 S-076)
             return
         # 여기부터 Command. player_id는 접속별 id로 덮어쓴다 (클라이언트 값을 믿지 않음, S-001)
         cmd: Command = replace(msg, player_id=slot.id)

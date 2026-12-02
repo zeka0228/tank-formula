@@ -251,10 +251,39 @@ def test_room_lobby_rows():
     assert seats[3].name == ""
     assert mm.my_ready(info, "fox") and not mm.my_ready(info, "dog") and not mm.my_ready(info, "nobody")
     text = mm.room_status(info, "dog")
-    assert "3/4명" in text and "준비 2/3명" in text and "1명 더 들어오면" in text and "방장만" in text
+    # 방장(cat)의 준비는 세지 않는다 (S-076): 손님 dog, fox 중 fox만 준비
+    assert "3/4명" in text and "준비 1/2명" in text and "1명 더 들어오고" in text and "방장만" in text
+    assert not mm.room_can_start(info)
     full = RoomInfo(code="AB3K", mode="duel", members=("cat", "dog"), capacity=2, owner="cat", ready=(True, False))
-    assert "1명이 더 준비하면" in mm.room_status(full, "cat")
+    assert "1명이 더 준비하면" in mm.room_status(full, "cat") and not mm.room_can_start(full)
+    go = RoomInfo(code="AB3K", mode="duel", members=("cat", "dog"), capacity=2, owner="cat", ready=(False, True))
+    assert mm.room_can_start(go)
+    assert "게임 시작을 눌러" in mm.room_status(go, "cat") and "기다립니다" in mm.room_status(go, "dog")
     assert mm.room_seats(full, "cat")[0].team == ""
+
+
+def test_room_mode_row_and_team_colors():
+    """S-076: 대기실 '대전 모드' 줄 글자와 화살표 이동 (인원보다 정원이 적은 모드는 건너뜀), 팀 색."""
+    from client import theme
+    from core.protocol import RoomInfo
+    one = RoomInfo(code="AB3K", mode="duel", members=("cat",), capacity=2, owner="cat")
+    assert mm.room_mode_text(one) == "1대1"
+    assert mm.room_mode_step(one, 1) == ("ffa", True)
+    assert mm.room_mode_step(one, -1) is None                       # 맨 앞
+    assert mm.room_mode_step(one, 1, ("team", True)) == ("team", False)   # 답을 기다리는 값에서 이어 감
+    team = RoomInfo(code="AB3K", mode="team", members=("a", "b", "c"), capacity=4, owner="a",
+                    friendly_fire=False)
+    assert mm.room_mode_text(team) == "2대2 팀전 · 아군 피해 끔"
+    assert mm.room_mode_step(team, 1) is None
+    assert mm.room_mode_step(team, -1) == ("team", True)
+    # 3명이면 1대1(2명)은 건너뛰고 4인 개인전에서 멈춘다
+    ffa = RoomInfo(code="AB3K", mode="ffa", members=("a", "b", "c"), capacity=4, owner="a")
+    assert mm.room_mode_step(ffa, -1) is None
+    two = RoomInfo(code="AB3K", mode="ffa", members=("a", "b"), capacity=4, owner="a")
+    assert mm.room_mode_step(two, -1) == ("duel", True)
+    assert mm.room_team_colors("A팀") == (theme.TEAM_A, theme.TEAM_A_SOFT)
+    assert mm.room_team_colors("B팀") == (theme.TEAM_B, theme.TEAM_B_SOFT)
+    assert mm.room_team_colors("")[1] is None
 
 
 def test_mmr_text_and_mode_rows():
@@ -373,3 +402,26 @@ def test_dev_players_model():
     assert m.dev_page_text(0, 10, 41) == "1~10 / 전체 41명"
     assert m.dev_page_text(40, 1, 41) == "41~41 / 전체 41명"
     assert m.dev_page_text(0, 0, 0) == "찾은 플레이어 없음"
+
+
+def test_leave_reason():
+    """상대가 나가서 끝난 판의 결과 창 사유 (S-077)."""
+    # 1대1: 상대(1)가 나가 내가(0) 이김
+    assert mm.leave_reason({1}, 0, 0) == "상대방이 나갔습니다"
+    # 나간 사람이 없거나, 무승부거나, 핫시트(my_id None)면 사유 없음
+    assert mm.leave_reason(set(), 0, 0) == ""
+    assert mm.leave_reason({1}, None, 0) == ""
+    assert mm.leave_reason({1}, 0, None) == ""
+    # 4인 개인전: 마지막 남은 상대가 나가 1등
+    assert mm.leave_reason({3}, 2, 2) == "상대방이 나갔습니다"
+    # 4인 개인전: 내가 진 판에서 남이 나간 것은 내 사유가 아님
+    assert mm.leave_reason({3}, 2, 0) == ""
+    # 2대2: 팀 (0,0,1,1). 상대 팀 마지막 사람이 나가 우리 팀 승리
+    teams = (0, 0, 1, 1)
+    assert mm.leave_reason({3}, 0, 1, teams) == "상대 팀이 나갔습니다"
+    # 2대2: 내 팀원이 나가 우리 팀 패배
+    assert mm.leave_reason({1}, 2, 0, teams) == "팀원이 나갔습니다"
+    # 2대2: 진 팀의 다른 사람(3) 입장에서도 팀원(2)이 나간 것
+    assert mm.leave_reason({2}, 0, 3, teams) == "팀원이 나갔습니다"
+    # 2대2: 나 자신이 나간 기록은 팀원 탓이 아님 (나간 사람은 결과 창을 보지 않지만 안전하게)
+    assert mm.leave_reason({3}, 0, 3, teams) == ""

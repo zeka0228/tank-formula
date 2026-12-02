@@ -173,6 +173,31 @@ class RoomSettings:
 
 
 @dataclass(frozen=True)
+class RoomStart:
+    """커스텀 방 방장의 '게임 시작' (S-076). 방장만 보낼 수 있다.
+
+    방장은 준비 완료를 누르지 않는다. 정원이 차고 방장을 뺀 모두가 준비 완료일 때만 받아들이고,
+    그 전에는 not_ready 오류로 거절한다. 예전(S-068)처럼 모두 준비하면 저절로 시작하지는 않는다.
+    """
+
+    type: ClassVar[str] = "room_start"
+
+
+@dataclass(frozen=True)
+class RoomMode:
+    """커스텀 방의 대전 모드 바꾸기 (S-076). 방장만 보낼 수 있다.
+
+    방을 만든 뒤에도 대기실에서 1대1, 4인 개인전, 2대2 팀전을 오갈 수 있다. 이미 들어온 사람이
+    새 모드 정원보다 많으면 호스트가 거절한다(room_too_many). 바뀌면 모두의 준비를 푼다.
+    friendly_fire는 2대2 팀전에서만 의미가 있다.
+    """
+
+    type: ClassVar[str] = "room_mode"
+    mode: str                    # 'duel', 'ffa', 'team'
+    friendly_fire: bool = True
+
+
+@dataclass(frozen=True)
 class Drive:
     """차체 이동과 회전. 20 Hz로 보낸다."""
 
@@ -757,8 +782,9 @@ class Reward:
 class RoomInfo:
     """커스텀 방 안내 (S-034). 방을 만들거나 누가 들어오고 나갈 때 방 안 모두에게 보낸다.
 
-    메시지 type 이름은 room. 정원이 차고 모두 준비 완료(room_ready)면 판이 시작된다 (S-068).
-    방장이 설정(room_settings)을 바꿀 때도 보낸다.
+    메시지 type 이름은 room. 정원이 차고 방장을 뺀 모두가 준비 완료(room_ready)면 방장이
+    게임 시작(room_start)을 눌러 판을 연다 (S-068, S-076). 방장의 ready 값은 늘 False다.
+    방장이 설정(room_settings)이나 모드(room_mode, S-076)를 바꿀 때도 보낸다.
     """
 
     type: ClassVar[str] = "room"
@@ -886,7 +912,8 @@ Event = Union[MatchStart, TankStateUpdate, Turn, ShotRejected, ShotFired, MatchO
               ModuleState, ItemsUpdate]
 
 ClientMessage = Union[Hello, Ready, Drive, Aim, Turret, Repair, Fire, FlightDone, Ping, StatsRequest, HistoryRequest,
-                      Signup, Login, ProfileUpdate, DevSetLevel, DebugRequest, Leave, RoomReady, RoomSettings,
+                      Signup, Login, ProfileUpdate, DevSetLevel, DebugRequest, Leave, RoomReady, RoomSettings, RoomMode,
+                      RoomStart,
                       SocialLogin, PlayerSearch, FriendRequest, FriendReply, FriendRemove, InviteSend, InviteReply,
                       PartyLeave, PartyQueue, PartyKick, PartyPromote, DevPlayersRequest, DevPlayerSet]
 HostMessage = Union[
