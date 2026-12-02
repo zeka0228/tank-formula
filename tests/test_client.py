@@ -6,6 +6,7 @@
 """
 
 import math
+import os
 import random
 
 import pytest
@@ -821,3 +822,29 @@ def test_set_text_if_changed_skips_same_text():
     assert t.sets == 1
     input_panel.set_text_if_changed(t, "= 2*t")
     assert t.sets == 2 and t.text == "= 2*t"
+
+
+class _FakeUser32:
+    """winime.is_foreground 테스트용 가짜 user32 (B-030). 창 번호로 맨 앞 창과 부모 관계를 흉내 낸다."""
+
+    def __init__(self, front, parents=None):
+        self.front = front
+        self.parents = parents or {}
+
+    def GetForegroundWindow(self):
+        return self.front
+
+    def GetAncestor(self, hwnd, flag):
+        return self.parents.get(hwnd, hwnd)
+
+
+def test_is_foreground_compares_root_windows():
+    """맨 앞 창이 게임 창(또는 그 자식)이면 True, 다른 프로그램이면 False, 판단 못 하면 None (B-030)."""
+    from client import winime
+    assert winime.is_foreground(100, _FakeUser32(100)) is True
+    assert winime.is_foreground(100, _FakeUser32(200)) is False
+    assert winime.is_foreground(100, _FakeUser32(101, {101: 100})) is True   # 게임 창의 자식이 앞
+    assert winime.is_foreground(100, _FakeUser32(0)) is False                # 맨 앞 창 없음
+    assert winime.is_foreground(0, _FakeUser32(100)) is None                 # 창 핸들 없음
+    if os.name != "nt":
+        assert winime.is_foreground(100) is None                             # Windows가 아니면 판단 안 함

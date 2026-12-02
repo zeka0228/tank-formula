@@ -75,3 +75,40 @@ def hangul_key_down(user32: Any = None) -> bool:
         return bool(user32.GetAsyncKeyState(VK_HANGUL) & 0x8000)
     except Exception:
         return False
+
+
+GA_ROOT = 2   # GetAncestor: 맨 위 부모 창
+
+
+def is_foreground(hwnd: int, user32: Any = None) -> bool | None:
+    """hwnd 창이 지금 Windows의 맨 앞 창(키보드 포커스를 가진 창)이면 True, 아니면 False (B-030).
+
+    Panda3D 창 속성의 foreground 값은 Windows에서 바뀌지 않거나 비어 있어서(설치본에서 백그라운드여도
+    소리가 계속 남), Windows에서는 GetForegroundWindow로 직접 비교한다. 자식 창이 앞일 수도 있어
+    둘 다 맨 위 부모 창(GA_ROOT)으로 바꿔서 비교한다.
+    user32는 테스트용 가짜 자리. Windows가 아니거나, 창 핸들이 없거나, 실패하면 None (판단 못 함).
+    """
+    if not hwnd:
+        return None
+    if user32 is None:
+        if os.name != "nt":
+            return None
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            user32 = ctypes.WinDLL("user32")
+            user32.GetForegroundWindow.restype = wintypes.HWND
+            user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+            user32.GetAncestor.restype = wintypes.HWND
+        except (OSError, AttributeError):
+            return None
+    try:
+        fg = user32.GetForegroundWindow()
+        if not fg:
+            return False          # 맨 앞 창이 없음 (잠금 화면, 창 전환 중): 우리 창이 앞이 아니다
+        mine = user32.GetAncestor(hwnd, GA_ROOT) or hwnd
+        front = user32.GetAncestor(fg, GA_ROOT) or fg
+        return int(front) == int(mine)
+    except Exception:
+        return None
