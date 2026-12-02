@@ -174,12 +174,27 @@ def _remove(path: Path) -> None:
         pass
 
 
+def clean_env(env: dict | None = None) -> dict:
+    """게임(파일 하나짜리 exe) 밖으로 띄우는 프로그램에 넘길 환경 변수 (B-031).
+
+    PyInstaller 실행기는 자식에게 `_PYI_*`(압축을 푼 임시 폴더 _MEIxxxx 위치 등)를 남긴다.
+    설치 프로그램이 이를 물려받아 끝에 새 게임을 띄우면, 새 게임이 자기를 그 자식으로 착각해
+    이미 지워진 옛 임시 폴더의 python311.dll을 찾다가 "Failed to load Python DLL"로 멈춘다.
+    `_PYI_*`를 빼고 PYINSTALLER_RESET_ENVIRONMENT=1을 넣어 새로 시작하는 프로그램으로 다루게 한다.
+    """
+    env = dict(os.environ if env is None else env)
+    for key in [k for k in env if k.upper().startswith("_PYI_") or k.upper() == "_MEIPASS2"]:
+        del env[key]
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return env
+
+
 def launch_installer(path: Path, popen: Callable = subprocess.Popen) -> None:
     """설치 프로그램을 게임과 분리해 띄운다. 게임이 끝나도 설치 프로그램은 계속 돈다.
 
     설치 마법사를 그대로 보여 준다 (설치 끝 화면의 '지금 게임 실행'으로 새 버전이 켜진다).
     """
-    kwargs: dict = {"close_fds": True}
+    kwargs: dict = {"close_fds": True, "env": clean_env()}
     if os.name == "nt":
         kwargs["creationflags"] = (getattr(subprocess, "DETACHED_PROCESS", 0)
                                    | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))

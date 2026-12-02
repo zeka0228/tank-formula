@@ -62,6 +62,18 @@ Type: filesandordirs; Name: "{app}\data"
 Type: filesandordirs; Name: "{app}\logs"
 
 [Code]
+// B-031: 게임 안 업데이트로 켜진 설치 프로그램은 옛 게임(PyInstaller 파일 하나짜리)의 _PYI_* 환경 변수를 물려받는다.
+// 그대로 끝 화면의 '지금 게임 실행'을 하면 새 게임이 지워진 옛 임시 폴더(_MEIxxxx)의 python311.dll을 찾다 멈춘다.
+// 이 값을 켜면 PyInstaller 실행기가 물려받은 값을 무시하고 새로 시작한다. v1.1~v1.2 게임의 업데이트도 이것으로 막는다
+function SetEnvironmentVariable(lpName, lpValue: String): Boolean;
+  external 'SetEnvironmentVariableW@kernel32.dll stdcall';
+
+function InitializeSetup(): Boolean;
+begin
+  SetEnvironmentVariable('PYINSTALLER_RESET_ENVIRONMENT', '1');
+  Result := True;
+end;
+
 // 설치·제거 전에 남아 있는 게임 프로세스를 끈다 (B-023). 실패해도 설치는 계속한다
 procedure KillGame();
 var
